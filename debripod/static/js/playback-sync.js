@@ -23,10 +23,8 @@
     serverRecent: [],
     serverLoaded: false,
     lastfmEnabled: false,
-    playbackStreamingMode: "http",
     preloadEnabled: true,
     gaplessEnabled: false,
-    preloadBytes: 2097152,
     shuffleEnabled: false,
     playOrder: null,
     orderPos: 0,
@@ -612,10 +610,8 @@
       const audio=gaplessAudioApi();if(audio && audio.setGap)audio.setGap(state.gaplessEnabled?0:0.12);
       preloadNextAudio();
     }
-    state.preloadBytes = js.preload_bytes || state.preloadBytes;
     state.roots = js.roots || [];
     state.lastfmEnabled = !!js.lastfm_enabled;
-    state.playbackStreamingMode = (String(js.playback_streaming_mode || "http").toLowerCase() === "hls") ? "hls" : "http";
     wheelRotationMaxDegrees = normalizeWheelRotationMaxDegrees(js.wheel_rotation_max_degrees);
     applyLiquidGlassStyleOptions();
     initLiquidGlass();

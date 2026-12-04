@@ -103,7 +103,7 @@ test("normalizes object-shaped cached artwork without stringifying it", () => {
   );
 });
 
-test("readiness rejection is observable and HLS installs its source synchronously", async () => {
+test("readiness rejection is observable and HLS-capable players ask for HLS", async () => {
   const context = loadLoader();
   const failed = new FakeMedia();
   failed.readyState = 0;
@@ -112,12 +112,11 @@ test("readiness rejection is observable and HLS installs its source synchronousl
   failed.listeners.get("error")();
   await assert.rejects(request.ready, /MEDIA_ERR_DECODE/);
 
-  context.state.playbackStreamingMode = "hls";
   const hlsMedia = new FakeMedia();
   hlsMedia.readyState = 0;
-  hlsMedia.canPlayType = ()=>"probably";
-  const hlsRequest = context.beginPlaybackLoad(hlsMedia, "root", "next.mp3", "audio");
-  assert.equal(hlsMedia.src, "/hls/manifest?root_id=root&rel=next.mp3");
+  hlsMedia.canPlayType = (type)=>type === "application/vnd.apple.mpegurl" ? "probably" : "";
+  const hlsRequest = context.beginPlaybackLoad(hlsMedia, "root", "next.flac", "audio");
+  assert.equal(hlsMedia.src, "/stream/root/next.flac?hls=1");
   hlsMedia.play();
   hlsMedia.listeners.get("loadedmetadata")();
   await hlsRequest.ready;

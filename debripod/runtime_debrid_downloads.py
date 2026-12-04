@@ -13,7 +13,6 @@ from .Services.debrid import DebridFile, DebridProviderError, get_provider
 from .Services.http import HttpClient
 from .Services.debrid.identifiers import first_identifier, normalize_identifier, normalize_identifier_list
 from .runtime_state import *
-from .runtime_video_post import enqueue_video_postprocess
 from .settings import ensure_app_settings
 
 
@@ -209,7 +208,6 @@ async def _download_from_queue(task_id: str) -> list[str]:
                         raise
                     resolved = await provider.resolve_file_url(file)
             _update_task_file_entry(task_id, "debrid_files", file_id, state="complete", error="")
-            enqueue_video_postprocess(task_id, out_path)
         except CancelledFile:
             try:
                 if out_path and os.path.exists(out_path):
@@ -328,10 +326,7 @@ async def worker(task_id: str) -> None:
         failed = any(str(item.get("state") or "").lower() == "failed" for item in entries)
         all_ok = bool(entries) and all(str(item.get("state") or "").lower() in {"complete", "canceled"} for item in entries)
         set_task(task_id, downloaded_files=completed, current_file="", current_done=0, current_total=None, downloads_complete=all_ok and not failed)
-        current = get_task(task_id)
-        if current and current.video_post_total > current.video_post_done and current.state not in {"error", "canceled"}:
-            set_task(task_id, state="postprocessing", message="Downloaded. Processing videos for browser compatibility")
-        elif failed:
+        if failed:
             set_task(task_id, state="error", message="Some files failed. You can retry failed files.")
         else:
             set_task(task_id, state="done", message="Finished")

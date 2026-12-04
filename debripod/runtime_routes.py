@@ -66,6 +66,7 @@ from .runtime_downloads import *
 from .settings import APP_SETTING_KEYS, DEFAULT_APP_SETTINGS, DEFAULT_UI_SETTINGS, DEVICE_SETTING_KEYS, SECRET_SETTING_KEYS, SERVER_SETTING_KEYS, SETTING_DESCRIPTORS, default_app_settings, executable_status, ensure_app_settings, masked_settings, migrate_owner_server_settings, migrate_user_secrets, pick_system_path, save_app_settings, save_server_settings, settings_fingerprint
 from .settings import adopt_global_secrets_for_owner
 from .playback.state import load_playback_runtime
+from .playback import hls as hls_play
 
 # =========================
 # aiohttp runtime state
@@ -438,7 +439,6 @@ def _pwa_shell_assets() -> list[str]:
         f"/static/debripod.css?v={ASSET_VERSION}",
         f"/static/debripod.js?v={ASSET_VERSION}",
         f"/static/vendor/sfgl/sfgl.iife.js?v={ASSET_VERSION}",
-        f"/static/vendor/hls-local.js?v={ASSET_VERSION}",
     ]
     js_dir = Path(__file__).resolve().parent / "static" / "js"
     try:
@@ -1360,10 +1360,8 @@ async def api_library_config(request: web.Request):
             "aggregate_root": {"id": LIBRARY_ALL_ROOT_ID, "name": "Library", "mode": "metadata"},
             "preload_enabled": bool(PRELOAD_NEXT_FOR_GAPLESS),
             "gapless_enabled": bool(ENABLE_GAPLESS_PLAYBACK and PRELOAD_NEXT_FOR_GAPLESS),
-            "preload_bytes": int(PRELOAD_NEXT_CHUNK_BYTES),
             "lastfm_enabled": bool(lastfm and lastfm.enabled()),
             "wheel_rotation_max_degrees": float(WHEEL_ROTATION_MAX_DEGREES),
-            "playback_streaming_mode": str(PLAYBACK_STREAMING_MODE or "http").strip().lower() or "http",
             "library_versions": versions,
         }
     )
@@ -3209,168 +3207,69 @@ async def art(request: web.Request):
 
 
 
-def hls_cache_dir() -> str:
-    p = os.path.join(cache_dir(), "hls")
+def _hls_url_for(key: str, access_token: str):
+    base = "/hls/" + quote(key, safe="") + "/"
+    query = "?access_token=" + quote(access_token, safe="")
+    return lambda rel: base + quote(rel, safe="/._-") + query
+
+
+def _client_wants_hls(request: web.Request) -> bool:
+    return str(request.query.get("hls") or "") == "1"
+
+
+async def _hls_master_response(request: web.Request, root_id: str, abs_path: str) -> Optional[web.Response]:
+    """The HLS master playlist for a file that should stream as HLS, else None."""
     try:
-        os.makedirs(p, exist_ok=True)
-    except OSError:
-        pass
-    return p
-
-
-def _hls_stream_key_for_path(src_path: str) -> str:
-    ap = os.path.abspath(src_path)
-    try:
-        st = os.stat(ap)
-        sig = f"{ap}|{int(st.st_mtime)}|{int(st.st_size)}"
-    except OSError:
-        sig = ap
-    return sha1_text(sig)
-
-
-def _hls_build_args(src_path: str, out_dir: str) -> List[str]:
-    manifest_path = os.path.join(out_dir, "stream.m3u8")
-    seg_pat = os.path.join(out_dir, "seg_%05d.m4s")
-    init_path = os.path.join(out_dir, "init.mp4")
-    return [
-        FFMPEG_PATH, "-y", "-hide_banner", "-loglevel", "error",
-        "-i", src_path,
-        "-map", "0:v:0?",
-        "-map", "0:a:0?",
-        "-c", "copy",
-        "-f", "hls",
-        "-hls_time", "6",
-        "-hls_list_size", "0",
-        "-hls_playlist_type", "vod",
-        "-hls_flags", "independent_segments",
-        "-hls_segment_type", "fmp4",
-        "-hls_fmp4_init_filename", init_path,
-        "-hls_segment_filename", seg_pat,
-        manifest_path,
-    ]
-
-
-def _hls_cache_entry_for_path(src_path: str) -> Tuple[str, str]:
-    key = _hls_stream_key_for_path(src_path)
-    out_dir = os.path.join(hls_cache_dir(), key)
-    manifest_path = os.path.join(out_dir, "stream.m3u8")
-    lock = lock_for_key("hls:" + key)
-    with lock:
-        try:
-            src_m = os.path.getmtime(src_path)
-        except OSError:
-            raise web.HTTPNotFound()
-        ok = False
-        if os.path.exists(manifest_path):
-            try:
-                ok = os.path.getmtime(manifest_path) >= src_m and os.path.getsize(manifest_path) > 0
-            except OSError:
-                ok = False
-        if not ok:
-            if os.path.isdir(out_dir):
-                try:
-                    shutil.rmtree(out_dir)
-                except Exception:
-                    pass
-            os.makedirs(out_dir, exist_ok=True)
-            args = _hls_build_args(src_path, out_dir)
-            code, out, err = run_cmd(args)
-            if code != 0 or not os.path.exists(manifest_path):
-                raise RuntimeError((err or out or "ffmpeg HLS packaging failed").strip())
-    return key, manifest_path
-
-
-def _resolve_stream_source_for_hls(root_id: str, relpath: str, runtime: UserRuntime) -> str:
-    if root_id == SEARCH_STREAM_ROOT_ID:
-        it = _search_stream_get_or_restore(unquote(relpath), runtime)
-        if not it:
-            raise web.HTTPNotFound()
-        if str(it.get("source") or "").strip().lower() == 'youtube':
-            try:
-                return _prepare_youtube_stream_file(str(it.get('youtube_url') or it.get('url') or ''), it)
-            except Exception:
-                raise RuntimeError("Unable to fetch stream")
-        raise web.HTTPBadRequest()
-    r = root_by_id(root_id, runtime.user_id)
-    if not r:
-        raise web.HTTPNotFound()
-    _, _, root_abs, _ = r
-    rel = unquote(relpath)
-    try:
-        abs_path = safe_path_join(root_abs, rel)
-    except ValueError:
-        raise web.HTTPBadRequest()
-    if not os.path.exists(abs_path) or not os.path.isfile(abs_path):
-        raise web.HTTPNotFound()
-    try:
-        return transcode_if_needed(abs_path)
+        session = await asyncio.to_thread(hls_play.session_for, abs_path)
     except Exception as e:
-        info = last_ffmpeg_error()
-        msg = str(e)
         try:
-            if isinstance(info, dict) and info.get("src") == abs_path:
-                msg = msg + "\n\nLast ffmpeg error:\n" + json.dumps(info, indent=2)
+            print("HLS PLAN ERROR:", e)
         except Exception:
             pass
-        raise RuntimeError(msg)
+        return None
+    if session is None:
+        return None
+    plan = session.plan
+    # Start making the first segments now, so they are ready when the player asks.
+    await asyncio.to_thread(session.start, plan.variants[0].name)
+    token = _new_hls_access_token(_current_user_id(request), root_id, plan.key)
+    text = hls_play.master_playlist(plan, _hls_url_for(plan.key, token))
+    return web.Response(
+        text=text,
+        content_type="application/vnd.apple.mpegurl",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
-def _rewrite_hls_manifest_text(text: str, key: str, access_token: str) -> str:
-    base = "/hls/file/" + quote(key, safe="") + "/"
-    query = "?access_token=" + quote(access_token, safe="")
-    out: List[str] = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line:
-            out.append(raw)
-            continue
-        if line.startswith("#EXT-X-MAP:"):
-            line = re.sub(r'URI="([^"]+)"', lambda m: 'URI="' + base + quote(os.path.basename(m.group(1)), safe="/._-") + query + '"', line)
-            out.append(line)
-            continue
-        if line.startswith("#"):
-            out.append(raw)
-            continue
-        out.append(base + quote(line, safe="/._-") + query)
-    return "\n".join(out) + "\n"
-
-
-@routes.get("/hls/manifest")
-async def hls_manifest(request: web.Request):
-    root_id = str(request.query.get("root_id") or "")
-    rel = str(request.query.get("rel") or "")
-    if not root_id or not rel:
-        raise web.HTTPBadRequest()
-    try:
-        playable = await asyncio.to_thread(_resolve_stream_source_for_hls, root_id, rel, user_runtime_for(request))
-        key, manifest_path = await asyncio.to_thread(_hls_cache_entry_for_path, playable)
-        raw = await asyncio.to_thread(Path(manifest_path).read_text, encoding="utf-8", errors="replace")
-        access_token = _new_hls_access_token(_current_user_id(request), root_id, key)
-        return web.Response(text=_rewrite_hls_manifest_text(raw, key, access_token), content_type="application/vnd.apple.mpegurl")
-    except RuntimeError:
-        return web.Response(text="Unable to prepare stream", status=500, content_type="text/plain")
-
-
-@routes.get("/hls/file/{key}/{name:.*}")
+@routes.get("/hls/{key}/{variant}/{name}")
 async def hls_file(request: web.Request):
-    key = request.match_info["key"]
-    name = request.match_info["name"]
-    key2 = re.sub(r"[^a-fA-F0-9]", "", str(key or ""))[:64]
-    if not key2:
+    key = re.sub(r"[^a-fA-F0-9]", "", str(request.match_info["key"] or ""))[:64]
+    variant = str(request.match_info["variant"] or "")
+    name = str(request.match_info["name"] or "")
+    token = str(request.query.get("access_token") or "")
+    if not key or not _hls_access_allowed(token, _current_user_id(request), key):
         raise web.HTTPNotFound()
-    if not _hls_access_allowed(str(request.query.get("access_token") or ""), _current_user_id(request), key2):
+    session = hls_play.session_by_key(key)
+    if session is None or session.plan.variant(variant) is None:
         raise web.HTTPNotFound()
-    base = os.path.join(hls_cache_dir(), key2)
-    try:
-        path = safe_path_join(base, unquote(name))
-    except ValueError:
-        raise web.HTTPBadRequest()
-    if not os.path.exists(path) or not os.path.isfile(path):
-        raise web.HTTPNotFound()
-    mime = pick_mime(path)
-    if request.method.upper() == "HEAD":
-        return web.Response(status=200, headers={"Content-Length": str(os.path.getsize(path))}, content_type=mime)
-    return await range_response(request, path)
+    if name == "index.m3u8":
+        await asyncio.to_thread(session.start, variant)
+        text = hls_play.media_playlist(session.plan, variant, _hls_url_for(key, token))
+        return web.Response(text=text, content_type="application/vnd.apple.mpegurl", headers={"Cache-Control": "no-store"})
+    if name == "init.mp4":
+        path = await asyncio.to_thread(session.wait_init, variant)
+    else:
+        m = re.fullmatch(r"(\d+)\.m4s", name)
+        if not m:
+            raise web.HTTPNotFound()
+        path = await asyncio.to_thread(session.wait_segment, variant, int(m.group(1)))
+    if not path or not os.path.isfile(path):
+        return web.Response(text="Segment not available", status=503, headers={"Retry-After": "1"}, content_type="text/plain")
+    response = web.FileResponse(path)
+    response.content_type = "video/mp4" if session.plan.kind == "video" else "audio/mp4"
+    # Segments of a file never change, so the player may keep them.
+    response.headers["Cache-Control"] = "private, max-age=86400, immutable"
+    return response
 
 
 def _proxy_url_allowed(raw_url: str, *, trusted_provider_stream: bool = False) -> bool:
@@ -3458,23 +3357,11 @@ async def stream(request: web.Request):
     if not os.path.exists(abs_path) or not os.path.isfile(abs_path):
         raise web.HTTPNotFound()
 
-    try:
-        playable = await asyncio.to_thread(transcode_if_needed, abs_path)
-    except Exception as e:
-        info = last_ffmpeg_error()
-        msg = str(e)
-        try:
-            if isinstance(info, dict) and info.get("src") == abs_path:
-                msg = msg + "\n\nLast ffmpeg error:\n" + json.dumps(info, indent=2)
-        except Exception:
-            pass
-        try:
-            print("STREAM ERROR:", msg)
-        except Exception:
-            pass
-        return web.Response(text="Unable to prepare stream", status=500, content_type="text/plain")
-
-    return await range_response(request, playable)
+    if _client_wants_hls(request) and request.method != "HEAD":
+        master = await _hls_master_response(request, root_id, abs_path)
+        if master is not None:
+            return master
+    return await range_response(request, abs_path)
 
 
 async def _library_reconciliation_loop() -> None:

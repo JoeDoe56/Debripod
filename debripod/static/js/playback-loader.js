@@ -2,9 +2,6 @@
   var npBufferedFill = document.getElementById("npBufferedFill");
   var activeAudio = audioMain;
   var standbyAudio = null;
-  var activeAudioHls = null;
-  var activeVideoHls = null;
-  var preloadAudioHls = null;
 var preloadAudioEl = null;
 var preloadRequestNonce = 0;
 var gaplessBufferCache = new Map();
@@ -128,23 +125,6 @@ function unlockPlaybackMediaAudio(){
   }catch(e){}
 }
 
-function destroyHlsController(which){
-  try{
-    if(which === "audio" && activeAudioHls){
-      try{ activeAudioHls.destroy(); }catch(e){}
-      activeAudioHls = null;
-    }
-    if(which === "video" && activeVideoHls){
-      try{ activeVideoHls.destroy(); }catch(e){}
-      activeVideoHls = null;
-    }
-    if(which === "preload" && preloadAudioHls){
-      try{ preloadAudioHls.destroy(); }catch(e){}
-      preloadAudioHls = null;
-    }
-  }catch(e){}
-}
-
 function clearBufferedBar(){
   try{ if(npBufferedFill) npBufferedFill.style.width = "0%"; }catch(e){}
 }
@@ -195,7 +175,6 @@ function applyVolume(){
 function resetGaplessPrime(){
   try{
     preloadRequestNonce++;
-    destroyHlsController("preload");
     if(preloadAudioEl){
       try{ preloadAudioEl.pause(); }catch(e){}
       try{ preloadAudioEl.removeAttribute("src"); preloadAudioEl.load(); }catch(e){}
@@ -381,20 +360,19 @@ async function startGaplessAudioFromItem(item, playlist, index, forceShow, resum
   }
 }
 
-function hlsManifestUrl(rootId, rel){
-  return "/hls/manifest?root_id=" + encodeURIComponent(rootId) + "&rel=" + encodeURIComponent(rel);
-}
-
 function httpStreamUrl(rootId, rel){
   return "/stream/" + encodeURIComponent(rootId) + "/" + encodeRel(rel || "");
 }
 
-function playbackUsesHls(){
-  try{ return String(state.playbackStreamingMode || "http").toLowerCase() === "hls"; }catch(e){ return false; }
+// Safari (iPhone, iPad, Mac) plays HLS itself. Those players ask the server
+// for HLS; it answers with a playlist only when the file needs it (a format
+// Safari can't play, or audio that benefits from small segments), else the file.
+function elementPlaysHls(el){
+  try{ return !!(el && el.canPlayType && el.canPlayType("application/vnd.apple.mpegurl")); }catch(e){ return false; }
 }
 
-function playbackSourceUrl(rootId, rel){
-  return playbackUsesHls() ? hlsManifestUrl(rootId, rel) : httpStreamUrl(rootId, rel);
+function playbackSourceUrl(rootId, rel, el){
+  return httpStreamUrl(rootId, rel) + (elementPlaysHls(el) ? "?hls=1" : "");
 }
 
 function mediaErrorText(el){
@@ -464,13 +442,7 @@ function beginPlaybackLoad(el, rootId, rel, kind){
   }catch(e){
     if(e && e.message) throw e;
   }
-  var src = playbackSourceUrl(rootId, rel);
-  if(playbackUsesHls()){
-    return {src:src, ready:loadHlsIntoElement(el, src, kind)};
-  }
-  if(kind === "audio") destroyHlsController("audio");
-  else if(kind === "video") destroyHlsController("video");
-  else if(kind === "preload") destroyHlsController("preload");
+  var src = playbackSourceUrl(rootId, rel, el);
   try{ el.src = src; el.load(); }catch(e){}
   const ready = waitForMediaReady(el, kind === "preload" ? 1200 : 5000).catch((e)=>{
     warnMedia(kind, "load failed", el);
@@ -483,57 +455,6 @@ async function loadPlaybackIntoElement(el, rootId, rel, kind){
   const request = beginPlaybackLoad(el, rootId, rel, kind);
   await request.ready;
   return request.src;
-}
-
-function canUseHlsJs(){
-  try{ return !!(window.Hls && window.Hls.isSupported && window.Hls.isSupported()); }catch(e){ return false; }
-}
-
-function loadHlsIntoElement(el, manifestUrl, kind){
-  return new Promise((resolve, reject)=>{
-    try{
-      if(!el) throw new Error("media element missing");
-      if(kind === "audio") destroyHlsController("audio");
-      else if(kind === "video") destroyHlsController("video");
-      else if(kind === "preload") destroyHlsController("preload");
-
-      const onReady = ()=>resolve(true);
-
-      if(el.canPlayType && el.canPlayType("application/vnd.apple.mpegurl")){
-        try{ el.src = manifestUrl; el.load(); }catch(e){}
-        el.addEventListener("loadedmetadata", onReady, {once:true});
-        el.addEventListener("loadeddata", onReady, {once:true});
-        setTimeout(onReady, 1200);
-        return;
-      }
-
-      if(!canUseHlsJs()) throw new Error("HLS playback is not supported in this browser");
-      const hls = new window.Hls({
-        autoStartLoad: true,
-        enableWorker: true,
-        backBufferLength: 90,
-        maxBufferLength: 90,
-        maxMaxBufferLength: 180,
-        maxBufferSize: 120 * 1000 * 1000,
-        manifestLoadingMaxRetry: 6,
-        levelLoadingMaxRetry: 6,
-        fragLoadingMaxRetry: 6
-      });
-      if(kind === "audio") activeAudioHls = hls;
-      else if(kind === "video") activeVideoHls = hls;
-      else if(kind === "preload") preloadAudioHls = hls;
-      hls.attachMedia(el);
-      hls.on(window.Hls.Events.MEDIA_ATTACHED, ()=>{
-        try{ hls.loadSource(manifestUrl); }catch(err){ reject(err); }
-      });
-      hls.on(window.Hls.Events.MANIFEST_PARSED, ()=>resolve(true));
-      hls.on(window.Hls.Events.ERROR, (evt, data)=>{
-        if(data && data.fatal){
-          reject(new Error((data.details || data.type || "hls error") + ""));
-        }
-      });
-    }catch(err){ reject(err); }
-  });
 }
 
 async function preloadNextAudio(){
@@ -568,8 +489,7 @@ async function preloadNextAudio(){
     await loadPlaybackIntoElement(preloadAudioEl, next.root.id, next.rel, "preload");
     if(nonce !== preloadRequestNonce) return;
     try{
-      if(preloadAudioHls && preloadAudioHls.startLoad) preloadAudioHls.startLoad(0);
-      else if(preloadAudioEl.load) preloadAudioEl.load();
+      if(preloadAudioEl.load) preloadAudioEl.load();
     }catch(e){}
     try{
       if(preloadAudioEl.play){

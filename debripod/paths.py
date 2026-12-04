@@ -12,7 +12,6 @@ RUNTIME_CACHE_SUBDIRS = (
     "debrid",
     "ytdlp",
     "hls",
-    "transcode",
     "thumbnails",
     "palettes",
     "visualizer_art",
@@ -30,10 +29,6 @@ def cache_dir() -> str:
     return str(package_root / "data" / "runtime_cache")
 
 
-def transcode_cache_dir() -> str:
-    return os.path.join(cache_dir(), "transcode")
-
-
 def art_cache_dir() -> str:
     return os.path.join(cache_dir(), "thumbnails")
 
@@ -47,6 +42,8 @@ def ensure_runtime_cache_dirs() -> None:
     os.makedirs(cache_dir(), exist_ok=True)
     for name in RUNTIME_CACHE_SUBDIRS:
         os.makedirs(os.path.join(cache_dir(), name), exist_ok=True)
+    # Best-effort: free whole-file transcodes left by the removed transcode mode.
+    shutil.rmtree(os.path.join(cache_dir(), "transcode"), ignore_errors=True)
 
 
 def _migration_complete() -> bool:
@@ -92,8 +89,6 @@ def migrate_legacy_runtime_caches(download_roots: list[str]) -> dict[str, int]:
         "ytdlp": "ytdlp",
         "youtube": "ytdlp",
         "hls": "hls",
-        "transcoded": "transcode",
-        "transcode": "transcode",
         "art": "thumbnails",
         "thumbnails": "thumbnails",
         "palettes": "palettes",

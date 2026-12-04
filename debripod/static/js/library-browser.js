@@ -439,7 +439,6 @@ async function goBack(){
     try{ if(window.DebriPod && DebriPod.playbackTransport) DebriPod.playbackTransport.cancel(activeAudio); }catch(e){}
     try{ if(activeAudio) activeAudio.pause(); }catch(e){}
     resetGaplessPrime();
-    destroyHlsController("audio");
 
     if(npVideoOverlay) npVideoOverlay.style.display = "flex";
     videoOverlayActive = true;
@@ -471,7 +470,6 @@ async function goBack(){
     try{
       try{ if(window.DebriPod && DebriPod.playbackTransport) DebriPod.playbackTransport.cancel(npVideo); }catch(e){}
       try{ npVideo.pause(); }catch(e){}
-      destroyHlsController("video");
       npVideo.removeAttribute("src");
       try{ npVideo.load(); }catch(e){}
       applyVolume();
@@ -564,7 +562,6 @@ async function goBack(){
               // the next boundary can still promote a ready PCM track.
               stopGaplessPlayback({preserveBuffers:true});
               try{ if(activeAudio) activeAudio.pause(); }catch(e){}
-              try{ destroyHlsController("audio"); }catch(e){}
               resetGaplessPrime();
               activeAudio = audioMain;
               try{ activeAudio.removeAttribute("src"); activeAudio.load(); }catch(e){}
@@ -668,7 +665,6 @@ async function goBack(){
     if(!nativeFallbackStarted){
       try{ if(window.DebriPod && DebriPod.playbackTransport) DebriPod.playbackTransport.cancel(activeAudio); }catch(e){}
       try{ if(activeAudio) activeAudio.pause(); }catch(e){}
-      destroyHlsController("audio");
       resetGaplessPrime();
       try{ activeAudio.removeAttribute("src"); activeAudio.load(); }catch(e){}
     }
