@@ -540,13 +540,7 @@ async function goBack(){
     let nativeFallbackStarted = false;
 
     const same = state.now && state.now.rootId === rootId && state.now.rel === rel;
-    const nativeFirstStart = (()=>{
-      try{
-        const nav = window.navigator || {};
-        const ua = String(nav.userAgent || "");
-        return /iPad|iPhone|iPod/.test(ua) || (nav.platform === "MacIntel" && Number(nav.maxTouchPoints || 0) > 1);
-      }catch(e){ return false; }
-    })();
+    const nativeFirstStart = nativeFirstPlatform();
     // Decode the current and next finite tracks before starting them so both
     // sources can share one AudioContext clock. The regular element path is
     // retained as a browser/stream fallback inside the loader.
@@ -558,6 +552,12 @@ async function goBack(){
             if(nativeFallbackStarted) return true;
             try{
               nativeFallbackStarted = true;
+              const adoptedNext = takePreloadedAudio(rootId, rel);
+              if(adoptedNext){
+                stopGaplessPlayback({preserveBuffers:true});
+                adoptPreloadedAudio(adoptedNext, rootId, rel);
+                return true;
+              }
               // Stop the decoded transport but retain its warming buffers so
               // the next boundary can still promote a ready PCM track.
               stopGaplessPlayback({preserveBuffers:true});
@@ -655,13 +655,14 @@ async function goBack(){
         event: "time"
       });
 
-      preloadNextAudio();
+      try{ armNextTrackPreload(); }catch(e){}
       return;
       }
     }
 
     if(forceShow) openNowPlayingExplicit();
 
+    const adopted = nativeFallbackStarted ? null : takePreloadedAudio(rootId, rel);
     if(!nativeFallbackStarted){
       try{ if(window.DebriPod && DebriPod.playbackTransport) DebriPod.playbackTransport.cancel(activeAudio); }catch(e){}
       try{ if(activeAudio) activeAudio.pause(); }catch(e){}
@@ -680,6 +681,9 @@ async function goBack(){
       .catch(()=>normalizePlaybackMetadata({}, item, item.label || "Track"));
     let loadRequest;
     if(nativeFallbackStarted){
+      loadRequest = {ready:Promise.resolve()};
+    }else if(adopted){
+      adoptPreloadedAudio(adopted, rootId, rel);
       loadRequest = {ready:Promise.resolve()};
     }else try{
         loadRequest = beginPlaybackLoad(activeAudio, rootId, rel, "audio");
@@ -770,7 +774,7 @@ async function goBack(){
     try{ ensurePlaybackAudioSession(); }catch(e){}
     if(canMediaSession()) navigator.mediaSession.playbackState = activeAudio.paused ? "paused" : "playing";
 
-    setTimeout(()=>{ try{ preloadNextAudio(); }catch(e){} }, 250);
+    try{ armNextTrackPreload(); }catch(e){}
   }
 
   async function togglePlay(){
@@ -1138,8 +1142,14 @@ async function goBack(){
         el.addEventListener(name, ()=>{
           if(el !== activeAudio) return;
           warnMedia("audio", name, el);
+          if(name === "stalled" || name === "waiting") onAudioStalled(el);
+          if(name === "error") onAudioError(el);
         });
       }catch(e){}
+    });
+    el.addEventListener("playing", ()=>{
+      if(el !== activeAudio) return;
+      onAudioPlaying(el);
     });
     ["loadstart", "emptied"].forEach((name)=>{
       try{ el.addEventListener(name, ()=>{ try{ if(window.DebriPod && DebriPod.playbackTransport) DebriPod.playbackTransport.cancel(el); }catch(e){} }); }catch(e){}
@@ -1147,6 +1157,9 @@ async function goBack(){
   }
   try{ ensurePlaybackAudioSession(); }catch(e){}
   wireAudio(audioMain);
+  // Exposed for playback-loader.js: an adopted preload element needs the same
+  // ended/play listeners as the main element. wireAudio is nested in goBack().
+  window.wireAudioElement = wireAudio;
   try{ ensureVisualizerFrameLoop(); }catch(e){}
   if(npVideo){
     npVideo.addEventListener("timeupdate", ()=>{

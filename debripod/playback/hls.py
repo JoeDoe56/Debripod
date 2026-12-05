@@ -265,6 +265,9 @@ def build_plan(path: str) -> Optional[Plan]:
             ac = str(info.audio.get("codec_name") or "").lower()
             if ac in ("aac", "ac3", "eac3"):
                 audio_args, acodec = ["-c:a", "copy"], _audio_codecs(ac)
+                if ac == "aac":
+                    # AAC from MPEG-TS is ADTS; the MP4 muxer needs ASC framing (no-op for AAC already in MP4/MKV).
+                    audio_args += ["-bsf:a", "aac_adtstoasc"]
             else:
                 audio_args, acodec = _aac_args(192, _int(info.audio.get("sample_rate"), 48000)), "mp4a.40.2"
         maps = ["-map", "0:v:0"] + (["-map", "0:a:0"] if info.audio else [])
@@ -299,7 +302,7 @@ def build_plan(path: str) -> Optional[Plan]:
     # The first variant is where Safari starts: a mid-size AAC starts fast on any
     # connection, and the player moves up or down from there.
     if ac == "aac":
-        variants.append(Variant("src", max(src_rate, 128_000), "mp4a.40.2", maps + ["-c:a", "copy"]))
+        variants.append(Variant("src", max(src_rate, 128_000), "mp4a.40.2", maps + ["-c:a", "copy", "-bsf:a", "aac_adtstoasc"]))
     else:
         variants.append(Variant("aac256", 280_000, "mp4a.40.2", maps + _aac_args(256, rate)))
     if ac in LOSSLESS_AUDIO or ac.startswith("pcm_"):

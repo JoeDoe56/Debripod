@@ -282,6 +282,15 @@ async function startGaplessAudioFromItem(item, playlist, index, forceShow, resum
     const prestarted=api.takePrestarted(item);
     if(!prestarted){
       retainGaplessBuffers([item,next]);
+      const slowStart = origin && typeof origin.onSlowStart === "function" ? origin.onSlowStart : null;
+      // Native-first (iPhone/iPad/Mac): the element starts the track at once.
+      // No full-file decode of the current track and no decode of the next
+      // one until native playback is audible (see armNextTrackPreload), so
+      // neither competes with the first note on a slow link.
+      if(slowStart && origin && origin.nativeFirstStart && !gaplessBufferCache.get(gaplessItemKey(item))?.buffer){
+        if(nonce!==gaplessLoadNonce)return true;
+        if(await slowStart())return "native-started";
+      }
       const bufferPromise=gaplessDecodeItem(item);
       bufferPromise.catch(()=>{});
       // Warm the following buffer in parallel, but never make the first
@@ -290,11 +299,6 @@ async function startGaplessAudioFromItem(item, playlist, index, forceShow, resum
       // another list look like a stalled player.
       if(next && next.media!=="video") gaplessDecodeItem(next).catch(()=>null);
       let buffer;
-      const slowStart = origin && typeof origin.onSlowStart === "function" ? origin.onSlowStart : null;
-      if(slowStart && origin && origin.nativeFirstStart && !gaplessBufferCache.get(gaplessItemKey(item))?.buffer){
-        if(nonce!==gaplessLoadNonce)return true;
-        if(await slowStart())return "native-started";
-      }
       if(slowStart){
         let timeoutId=0;
         const timeout=new Promise(resolve=>{timeoutId=setTimeout(()=>resolve({timedOut:true}),350);});
@@ -443,6 +447,7 @@ function beginPlaybackLoad(el, rootId, rel, kind){
     if(e && e.message) throw e;
   }
   var src = playbackSourceUrl(rootId, rel, el);
+  if(kind === "audio") resetStallRecovery();
   try{ el.src = src; el.load(); }catch(e){}
   const ready = waitForMediaReady(el, kind === "preload" ? 1200 : 5000).catch((e)=>{
     warnMedia(kind, "load failed", el);
@@ -486,6 +491,7 @@ async function preloadNextAudio(){
     preloadAudioEl.muted = true;
     preloadAudioEl.volume = 0;
     preloadAudioEl.playsInline = true;
+    preloadAudioEl.__dpKey = String(next.root.id) + "\u0000" + String(next.rel || "");
     await loadPlaybackIntoElement(preloadAudioEl, next.root.id, next.rel, "preload");
     if(nonce !== preloadRequestNonce) return;
     try{
@@ -505,3 +511,167 @@ async function preloadNextAudio(){
     if(nonce === preloadRequestNonce) resetGaplessPrime();
   }
 }
+
+// iPhone, iPad and iPod, plus iPadOS, which reports a Mac UA with touch points.
+function nativeFirstPlatform(){
+  try{
+    const nav = window.navigator || {};
+    const ua = String(nav.userAgent || "");
+    return /iPad|iPhone|iPod/.test(ua) || (nav.platform === "MacIntel" && Number(nav.maxTouchPoints || 0) > 1);
+  }catch(e){ return false; }
+}
+
+// Reuse the next track's buffered preload element: when the track changes and
+// the preload is ready for that exact track, it becomes the main element, so
+// the change does not wait on a fresh request. Anything else returns null.
+function takePreloadedAudio(rootId, rel){
+  const el = preloadAudioEl;
+  if(!el || el.__dpKey !== String(rootId) + "\u0000" + String(rel || "")) return null;
+  if(!(el.readyState >= 2)) return null;
+  // Without the listener hookup the adopted element would never fire 'ended'.
+  if(typeof window.wireAudioElement !== "function") return null;
+  // iOS does not unlock a script-created element that was never played inside a
+  // user gesture, and a hidden page (locked screen, car, background) cannot start
+  // it from 'ended'. Those keep the main element; the early preload still warms HLS.
+  if(nativeFirstPlatform() || document.visibilityState !== "visible") return null;
+  preloadAudioEl = null;
+  preloadRequestNonce++;
+  return el;
+}
+
+function adoptPreloadedAudio(el, rootId, rel){
+  const previous = activeAudio;
+  if(previous && previous !== el){
+    try{ previous.pause(); previous.removeAttribute("src"); previous.load(); }catch(e){}
+  }
+  activeAudio = el;
+  try{ if(!el._dpWired){ window.wireAudioElement(el); el._dpWired = true; } }catch(e){}
+  try{ el.muted = false; el.currentTime = 0; }catch(e){}
+  try{ preparePlaybackMediaAudio(el); }catch(e){}
+  try{ applyVolume(); }catch(e){}
+  try{ ensurePlaybackAudioSession(); }catch(e){}
+  unlockPlaybackMediaAudio();
+  const p = el.play();
+  if(p && p.catch) p.catch((err)=>{
+    warnMedia("audio", "play rejected" + (err && err.name ? " (" + err.name + ")" : ""), el);
+    if(rootId !== undefined) startTrackOnMainAudio(el, rootId, rel);
+  });
+  return el;
+}
+
+// The adopted element could not start: load the same track on the main element.
+function startTrackOnMainAudio(rejected, rootId, rel){
+  try{ rejected.pause(); rejected.removeAttribute("src"); rejected.load(); }catch(e){}
+  activeAudio = audioMain;
+  try{
+    beginPlaybackLoad(audioMain, rootId, rel, "audio");
+    preparePlaybackMediaAudio(audioMain);
+    unlockPlaybackMediaAudio();
+    const p = audioMain.play();
+    if(p && p.catch) p.catch((err)=>warnMedia("audio", "play rejected" + (err && err.name ? " (" + err.name + ")" : ""), audioMain));
+  }catch(e){
+    warnMedia("audio", "fallback failed" + (e && e.name ? " (" + e.name + ")" : ""), audioMain);
+  }
+}
+
+// Next-track prefetch waits until the current native track is audible and
+// buffered; before that, the next request competes with the first note.
+// It also fires 15 s before the end so a short-lead request is in flight.
+var nextPreloadDisarm = null;
+function armNextTrackPreload(){
+  try{
+    if(nextPreloadDisarm){ nextPreloadDisarm(); nextPreloadDisarm = null; }
+    const el = activeAudio;
+    if(!el || el.__gapless || gaplessPlaybackActive()){ preloadNextAudio(); return; }
+    let done = false;
+    const disarm = ()=>{
+      done = true;
+      try{ el.removeEventListener("canplaythrough", check); }catch(e){}
+      try{ el.removeEventListener("timeupdate", check); }catch(e){}
+      if(nextPreloadDisarm === disarm) nextPreloadDisarm = null;
+    };
+    const check = ()=>{
+      if(done || el !== activeAudio) return;
+      const d = Number(el.duration || 0), t = Number(el.currentTime || 0);
+      const nearEnd = d > 0 && d - t <= 15;
+      if(el.readyState >= 4 || t >= 10 || nearEnd){
+        disarm();
+        preloadNextAudio();
+      }
+    };
+    nextPreloadDisarm = disarm;
+    el.addEventListener("canplaythrough", check);
+    el.addEventListener("timeupdate", check);
+    check();
+  }catch(e){ preloadNextAudio(); }
+}
+
+// Stall recovery for the native audio element. A stall longer than the
+// watchdog, or a network error, reloads the same source at the same position
+// with backoff. Decode and unsupported-source errors are never retried.
+var stallRecovery = {timer:null, watchdog:null, tries:0};
+var STALL_WATCHDOG_MS = 6000;
+var STALL_BACKOFF_MS = [1000, 2000, 4000, 8000, 8000];
+
+function clearStallWatchdog(){
+  if(stallRecovery.watchdog){ clearTimeout(stallRecovery.watchdog); stallRecovery.watchdog = null; }
+}
+
+function resetStallRecovery(){
+  clearStallWatchdog();
+  if(stallRecovery.timer){ clearTimeout(stallRecovery.timer); stallRecovery.timer = null; }
+  stallRecovery.tries = 0;
+}
+
+function reloadAudioAt(el){
+  if(!el || el !== activeAudio || el.__gapless) return;
+  const src = el.currentSrc || el.src;
+  if(!src) return;
+  const at = Number(el.currentTime || 0);
+  try{
+    el.addEventListener("loadedmetadata", ()=>{ try{ if(at > 0) el.currentTime = at; }catch(e){} }, {once:true});
+    el.src = src;
+    el.load();
+    const p = el.play();
+    if(p && p.catch) p.catch(()=>{});
+  }catch(e){}
+}
+
+function scheduleStallRecovery(el, force){
+  if(!el || el !== activeAudio || el.__gapless) return false;
+  if(!force && el.paused) return false;
+  if(stallRecovery.timer) return true;
+  if(stallRecovery.tries >= STALL_BACKOFF_MS.length) return false;
+  const delay = STALL_BACKOFF_MS[stallRecovery.tries];
+  stallRecovery.tries += 1;
+  stallRecovery.timer = setTimeout(()=>{ stallRecovery.timer = null; reloadAudioAt(el); }, delay);
+  return true;
+}
+
+function onAudioStalled(el){
+  if(!el || el !== activeAudio || el.__gapless || el.paused) return;
+  if(stallRecovery.watchdog || stallRecovery.timer) return;
+  stallRecovery.watchdog = setTimeout(()=>{
+    stallRecovery.watchdog = null;
+    scheduleStallRecovery(el);
+  }, STALL_WATCHDOG_MS);
+}
+
+function onAudioError(el){
+  // MEDIA_ERR_NETWORK (2) only; decode (3) and unsupported source (4) would loop.
+  if(!el || !el.error || el.error.code !== 2) return;
+  scheduleStallRecovery(el, true);
+}
+
+function onAudioPlaying(){ resetStallRecovery(); }
+
+function onNetworkOnline(){
+  const el = activeAudio;
+  if(!el || el.__gapless || el.paused) return;
+  if(!((el.error && el.error.code === 2) || el.readyState < 3)) return;
+  clearStallWatchdog();
+  if(stallRecovery.timer){ clearTimeout(stallRecovery.timer); stallRecovery.timer = null; }
+  reloadAudioAt(el);
+}
+
+try{ if(window.addEventListener) window.addEventListener("online", ()=>onNetworkOnline()); }catch(e){}
