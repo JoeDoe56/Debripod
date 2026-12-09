@@ -53,6 +53,44 @@
     left: "open_history",
   });
 
+  // Keyboard bindings. Shift+W/A/D/Space hold the same controls as a 320 ms
+  // touch hold. Shift+S opens the centre action mode; while Shift is held,
+  // W/A/D/Space pick the action in that direction. Plain keys keep their taps.
+  const SHIFT_HOLD_KEYS = Object.freeze({w: "top", a: "left", d: "right", " ": "bottom"});
+  const TOGGLE_KEYS = Object.freeze({z: "lyrics", c: "info_panel", x: "random", f: "fullscreen"});
+  const PLAIN_TAP_KEYS = Object.freeze({
+    w: "top", W: "top", Backspace: "top",
+    a: "left", A: "left",
+    s: "center", S: "center", Enter: "center",
+    " ": "bottom",
+    d: "right", D: "right",
+    q: "scroll_back", Q: "scroll_back",
+    e: "scroll_forward", E: "scroll_forward",
+  });
+  function ownValue(map, key){
+    return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
+  }
+
+  function resolveKeyboardBinding(key, flags){
+    const f = flags || {};
+    if(f.ctrl || f.alt || f.meta) return null;
+    const k = String(key || "");
+    const lower = k.length === 1 ? k.toLowerCase() : k;
+    if(f.shift){
+      if(lower === "s") return f.repeat ? null : {type: "action_open"};
+      const shiftControl = ownValue(SHIFT_HOLD_KEYS, lower);
+      if(shiftControl){
+        if(f.repeat) return null;
+        return f.actionOpen ? {type: "action_pick", position: shiftControl} : {type: "hold", control: shiftControl};
+      }
+    }
+    if(k === "Escape") return f.actionOpen ? {type: "action_cancel"} : null;
+    const toggle = ownValue(TOGGLE_KEYS, lower);
+    if(toggle) return f.repeat ? null : {type: "toggle", name: toggle};
+    const control = ownValue(PLAIN_TAP_KEYS, k);
+    return control ? {type: "tap", control} : null;
+  }
+
   function clampSelectionIndex(index, delta, length){
     const count = Math.max(0, Number(length) || 0);
     if(!count) return 0;
@@ -192,5 +230,5 @@
     return {context, dispatch, execute, resolveControlCommand};
   }
 
-  return {TAP_TABLE, HOLD_TABLE, clampSelectionIndex, resolveControlCommand, createBrowserControlDispatcher};
+  return {TAP_TABLE, HOLD_TABLE, clampSelectionIndex, resolveControlCommand, resolveKeyboardBinding, createBrowserControlDispatcher};
 });

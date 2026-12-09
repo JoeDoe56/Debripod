@@ -460,8 +460,39 @@
       actionTarget = null;
       transition(STATES.NORMAL);
     }
+      // Keyboard entry into the same centre action mode the touch hold opens.
+      let keyboardAction = false;
+      function beginKeyboardAction() {
+        if (pointer) return false;
+        begin({ x: 0, y: 0 }, { isCenter: true, target: "center" });
+        clearTimer();
+        keyboardAction = true;
+        if (enterActionMode()) return true;
+        keyboardAction = false;
+        cancel("unsupported_target");
+        return false;
+      }
+      function pickKeyboardAction(position) {
+        if (!keyboardAction || !pointer) return false;
+        const action = actions[ACTION_POSITIONS[position]];
+        if (!action || action.enabled === false) return false;
+        selectedPosition = position;
+        emit("actionTarget", position, action);
+        transition(STATES.ACTION_TARGET_SELECTED);
+        keyboardAction = false;
+        end({});
+        return true;
+      }
+      function cancelKeyboardAction(reason) {
+        if (!keyboardAction) return false;
+        keyboardAction = false;
+        cancel(reason || "keyboard_cancel");
+        return true;
+      }
       return {
       STATES, ACTION_POSITIONS, begin, move, end, cancel, enterActionMode,
+      beginKeyboardAction, pickKeyboardAction, cancelKeyboardAction,
+      keyboardActionActive: () => keyboardAction && !!pointer,
       state: () => state,
       isActive: () => !!pointer,
       selectedPosition: () => selectedPosition,

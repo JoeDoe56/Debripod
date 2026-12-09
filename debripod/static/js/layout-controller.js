@@ -22,7 +22,7 @@
     return rect.left - p < viewport.left - t || rect.top - p < viewport.top - t ||
       rect.right + p > viewport.right + t || rect.bottom + p > viewport.bottom + t;
   }
-  function normalWheelWellLayout(viewport, pathPill, infoPillHeight, gap){
+  function normalWheelWellLayout(viewport, pathPill, infoPillHeight, gap, wheelSize){
     const viewportWidth = Math.max(0, Number(viewport && viewport.width || 0));
     const pathBottom = pathPill ? Number(pathPill.bottom) : Number(viewport && viewport.top || 0);
     const screenTop = pathBottom + gap;
@@ -34,7 +34,9 @@
       screenTop:screenTop,
       infoBottom:infoBottom,
       screenHeight:screenSize,
-      fits:screenSize > 0 && wheelWellSize >= 0,
+      // The wheel is centred in the well, so it only clears the info pill when
+      // the well is at least as tall as the wheel itself.
+      fits:screenSize > 0 && wheelWellSize >= Number(wheelSize || 0),
     };
   }
   function chooseLayout(geometry, tolerance){
@@ -128,7 +130,8 @@
       const gap = parseFloat(win.getComputedStyle(stage).getPropertyValue("--stageGap")) || 8;
       const pathRect = rectFor(path);
       const infoRect = rectFor(info);
-      const normalLayout = normalWheelWellLayout(viewportRect(), pathRect, infoRect && infoRect.height, gap);
+      const wheelRect = rectFor(wheel);
+      const normalLayout = normalWheelWellLayout(viewportRect(), pathRect, infoRect && infoRect.height, gap, wheelRect && wheelRect.height);
       stage.style.setProperty("--normal-wheel-well-size", Math.max(0, normalLayout.wheelWellSize) + "px");
       stage.style.setProperty("--normal-screen-height", Math.max(0, normalLayout.screenHeight) + "px");
       doc.documentElement.style.setProperty("--layout-screen-top", normalLayout.screenTop + "px");
@@ -146,15 +149,28 @@
       result.stage.classList.toggle("layoutWheel", result.mode === "layoutWheel");
       result.stage.classList.toggle("layoutExpanded", result.mode === "layoutExpanded");
     }
+    // Expanded: the screen's bottom edge sits one stage gap above the info pill's
+    // measured top, so the gap matches the path-pill gap above the screen.
+    function syncScreenBottom(){
+      const stage = doc.querySelector(".ipodStage");
+      const info = doc.getElementById("infoPill");
+      if(!stage || !info || !stage.classList.contains("layoutExpanded")) return;
+      const gap = parseFloat(win.getComputedStyle(stage).getPropertyValue("--stageGap")) || 6;
+      const inset = viewportRect().bottom - info.getBoundingClientRect().top + gap;
+      doc.documentElement.style.setProperty("--layout-screen-bottom-inset", Math.max(0, inset) + "px");
+    }
     function apply(){
       frame = 0;
       const token = ++generation;
       setMode(measure());
+      syncScreenBottom();
       win.requestAnimationFrame(()=>{
         if(token !== generation) return;
         setMode(measure());
+        syncScreenBottom();
         win.requestAnimationFrame(()=>{
           if(token !== generation) return;
+          syncScreenBottom();
           try{ if(typeof win.scheduleLiquidGlassSnapshot === "function") win.scheduleLiquidGlassSnapshot("layout stable", true); }catch(_error){}
         });
       });
