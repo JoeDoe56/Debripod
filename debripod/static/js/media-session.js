@@ -64,6 +64,16 @@
     }catch(e){ return false; }
   }
 
+  let lastPositionSet = null;
+  let lastHandlerTarget = null;
+  let handlersRegistered = false;
+  function mediaSessionNow(){
+    try{
+      if(typeof performance !== "undefined" && performance && typeof performance.now === "function") return performance.now();
+    }catch(e){}
+    return Date.now();
+  }
+
   function syncMediaSessionPosition(){
     if(!canMediaSession()) return;
     const ms = navigator.mediaSession;
@@ -74,11 +84,19 @@
       const t = current.position;
       const rate = current.rate || 1;
       if(!(d > 0) || !isFinite(d) || !isFinite(t) || !isFinite(rate)) return;
+      const pos = Math.max(0, Math.min(t, d));
+      const now = mediaSessionNow();
+      const last = lastPositionSet;
+      if(last && last.duration === d && last.rate === rate && now - last.at < 1000){
+        const expected = last.position + ((now - last.at) / 1000) * rate;
+        if(Math.abs(pos - expected) < 0.75) return;
+      }
       ms.setPositionState({
         duration: d,
         playbackRate: rate,
-        position: Math.max(0, Math.min(t, d))
+        position: pos
       });
+      lastPositionSet = {duration: d, rate: rate, position: pos, at: now};
     }catch(e){}
   }
 
@@ -111,9 +129,15 @@
   function syncMediaSessionControls(){
     if(!canMediaSession()) return;
     const ms = navigator.mediaSession;
+    const target = isVideoActive() ? npVideo : activeAudio;
     try{
-      ms.playbackState = ((isVideoActive() ? npVideo : activeAudio) && !(isVideoActive() ? npVideo : activeAudio).paused) ? "playing" : "paused";
+      const state = (target && !target.paused) ? "playing" : "paused";
+      // Compare with the live value: other code (library-browser.js) also sets it.
+      if(ms.playbackState !== state) ms.playbackState = state;
     }catch(e){}
+    if(handlersRegistered && target === lastHandlerTarget) return;
+    handlersRegistered = true;
+    lastHandlerTarget = target;
     setMediaActionHandler("play", ()=>{
       try{ ensurePlaybackAudioSession(); }catch(e){}
       try{

@@ -2418,6 +2418,101 @@ async def api_library_browse(request: web.Request):
     return json_response({"entries": entries, "version": version, "building": building, "stale": False})
 
 
+_AGGREGATE_METADATA_CACHE: dict[tuple, dict[str, Any]] = {}
+_AGGREGATE_METADATA_CACHE_LIMIT = 4
+
+
+def _ensure_and_get_index(root_id: str, root_abs: str, mode: str) -> Any:
+    ensure_index_async(root_id, root_abs, mode=mode)
+    return get_index(root_id)
+
+
+def _ensure_aggregate_indexes(user_id: str) -> bool:
+    # Per-user building flag, matching the uncached build path.
+    root_ids: list[str] = []
+    for root in root_objects(user_id):
+        rid = str(root.get("id") or "")
+        root_ids.append(rid)
+        ensure_index_async(rid, str(root.get("path") or ""), mode="metadata")
+    building_map = index_building_status()[1]
+    return any(bool(building_map.get(rid)) for rid in root_ids)
+
+
+def _aggregate_metadata_data(user_id: str, request_versions: dict[str, int]) -> tuple[dict[str, Any], bool]:
+    data = {"tracks": [], "videos": [], "movies": [], "shows": []}
+    aggregate_shows: list[dict[str, Any]] = []
+    building_map = index_building_status()[1]
+    building = False
+    for root in root_objects(user_id):
+        rid = str(root.get("id") or "")
+        path = str(root.get("path") or "")
+        ensure_index_async(rid, path, mode="metadata")
+        snapshot = get_index(rid)
+        building = building or bool(building_map.get(rid)) or snapshot is None
+        if not snapshot:
+            continue
+        for key in ("tracks", "videos", "movies"):
+            for raw in snapshot.get(key) or []:
+                if isinstance(raw, dict):
+                    row = dict(raw)
+                    row["root_id"] = rid
+                    data[key].append(row)
+        for raw_show in snapshot.get("shows") or []:
+            if not isinstance(raw_show, dict):
+                continue
+            show = dict(raw_show)
+            episodes = []
+            for raw_episode in show.get("episodes") or []:
+                if isinstance(raw_episode, dict):
+                    episode = dict(raw_episode)
+                    episode["root_id"] = rid
+                    episodes.append(episode)
+            show["episodes"] = episodes
+            aggregate_shows.append(show)
+    aggregate_alias_root_id = f"{LIBRARY_ALL_ROOT_ID}:{user_id}"
+    aliases = load_show_aliases(aggregate_alias_root_id)
+    loaded_aliases = dict(aliases)
+    show_buckets: dict[str, dict[str, Any]] = {}
+    for show in aggregate_shows:
+        label = str(show.get("label") or "Show")
+        raw_key = normalize_show_key(label)
+        show_key = str(aliases.get(raw_key) or raw_key)
+        if show_key not in show_buckets:
+            for candidate_key, candidate in show_buckets.items():
+                if show_keys_close(label, str(candidate.get("label") or "")):
+                    show_key = candidate_key
+                    aliases[raw_key] = candidate_key
+                    break
+        bucket = show_buckets.setdefault(show_key, {"show_key": show_key, "label": label, "episodes": []})
+        bucket["episodes"].extend(show.get("episodes") or [])
+    data["shows"] = sorted(show_buckets.values(), key=lambda item: str(item.get("label") or "").lower())
+    for show in data["shows"]:
+        show["episodes"].sort(key=lambda item: (
+            int((item.get("parse") or {}).get("season") or 0),
+            int((item.get("parse") or {}).get("episode") or 0),
+            str(item.get("root_id") or ""),
+            str(item.get("rel") or "").lower(),
+        ))
+    if aliases != loaded_aliases:
+        save_show_aliases(aggregate_alias_root_id, aliases)
+    data["version"] = sum(int(version or 0) for version in request_versions.values())
+    return data, building
+
+
+async def _aggregate_metadata_cached(user_id: str, request_versions: dict[str, int]) -> tuple[dict[str, Any], bool]:
+    key = (user_id, tuple(sorted((str(k), int(v or 0)) for k, v in request_versions.items())))
+    cached = _AGGREGATE_METADATA_CACHE.get(key)
+    if cached is not None:
+        building = await asyncio.to_thread(_ensure_aggregate_indexes, user_id)
+        return cached, building
+    data, building = await asyncio.to_thread(_aggregate_metadata_data, user_id, request_versions)
+    if not building:
+        while len(_AGGREGATE_METADATA_CACHE) >= _AGGREGATE_METADATA_CACHE_LIMIT:
+            _AGGREGATE_METADATA_CACHE.pop(next(iter(_AGGREGATE_METADATA_CACHE)))
+        _AGGREGATE_METADATA_CACHE[key] = data
+    return data, building
+
+
 @routes.get("/api/library/metadata")
 async def api_library_metadata(request: web.Request):
     root_id = (request.query.get("root_id") or "").strip()
@@ -2476,64 +2571,9 @@ async def api_library_metadata(request: web.Request):
         return json_response({"items": items, "version": library_root_version(playlist_root_id), "stale": False})
 
     if aggregate:
-        data = {"tracks": [], "videos": [], "movies": [], "shows": []}
-        aggregate_shows: list[dict[str, Any]] = []
-        building_map = index_building_status()[1]
-        building = False
-        for root in root_objects(_current_user_id(request)):
-            rid = str(root.get("id") or "")
-            path = str(root.get("path") or "")
-            ensure_index_async(rid, path, mode="metadata")
-            snapshot = get_index(rid)
-            building = building or bool(building_map.get(rid)) or snapshot is None
-            if not snapshot:
-                continue
-            for key in ("tracks", "videos", "movies"):
-                for raw in snapshot.get(key) or []:
-                    if isinstance(raw, dict):
-                        row = dict(raw)
-                        row["root_id"] = rid
-                        data[key].append(row)
-            for raw_show in snapshot.get("shows") or []:
-                if not isinstance(raw_show, dict):
-                    continue
-                show = dict(raw_show)
-                episodes = []
-                for raw_episode in show.get("episodes") or []:
-                    if isinstance(raw_episode, dict):
-                        episode = dict(raw_episode)
-                        episode["root_id"] = rid
-                        episodes.append(episode)
-                show["episodes"] = episodes
-                aggregate_shows.append(show)
-        aggregate_alias_root_id = f"{LIBRARY_ALL_ROOT_ID}:{_current_user_id(request)}"
-        aliases = load_show_aliases(aggregate_alias_root_id)
-        show_buckets: dict[str, dict[str, Any]] = {}
-        for show in aggregate_shows:
-            label = str(show.get("label") or "Show")
-            raw_key = normalize_show_key(label)
-            show_key = str(aliases.get(raw_key) or raw_key)
-            if show_key not in show_buckets:
-                for candidate_key, candidate in show_buckets.items():
-                    if show_keys_close(label, str(candidate.get("label") or "")):
-                        show_key = candidate_key
-                        aliases[raw_key] = candidate_key
-                        break
-            bucket = show_buckets.setdefault(show_key, {"show_key": show_key, "label": label, "episodes": []})
-            bucket["episodes"].extend(show.get("episodes") or [])
-        data["shows"] = sorted(show_buckets.values(), key=lambda item: str(item.get("label") or "").lower())
-        for show in data["shows"]:
-            show["episodes"].sort(key=lambda item: (
-                int((item.get("parse") or {}).get("season") or 0),
-                int((item.get("parse") or {}).get("episode") or 0),
-                str(item.get("root_id") or ""),
-                str(item.get("rel") or "").lower(),
-            ))
-        save_show_aliases(aggregate_alias_root_id, aliases)
-        data["version"] = sum(int(version or 0) for version in _request_library_versions(request).values())
+        data, building = await _aggregate_metadata_cached(_current_user_id(request), _request_library_versions(request))
     else:
-        ensure_index_async(root_id, root_abs, mode=mode)
-        data = get_index(root_id)
+        data = await asyncio.to_thread(_ensure_and_get_index, root_id, root_abs, mode)
         building = bool(index_building_status()[1].get(root_id))
     if data is None:
         if level == "top":

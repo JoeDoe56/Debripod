@@ -1,8 +1,35 @@
+  const DEFAULT_AGGREGATE_ROOT = {id:"__all__", name:"Library", mode:"metadata"};
+
+  // Builds the top-level Library rows. counts is a Map of category key -> count
+  // (may be empty); counts only feed item.count, shown in the info panel.
+  function rootItems(roots, counts, aggregateRoot){
+    const agg = aggregateRoot || DEFAULT_AGGREGATE_ROOT;
+    const items = [
+      {kind:"libsearch_entry", label:"Search"},
+      {kind:"libtasks_entry", label:"Tasks"},
+      {kind:"metacat", label:"Artists", cat:"artists", root:agg},
+      {kind:"metacat", label:"Albums", cat:"albums", root:agg},
+      {kind:"metacat", label:"Songs", cat:"songs", root:agg},
+      {kind:"metacat", label:"Genres", cat:"genres", root:agg},
+      {kind:"metacat", label:"Playlists", cat:"playlists", root:agg},
+      {kind:"metacat", label:"Movies", cat:"movies", root:agg},
+      {kind:"metacat", label:"Shows", cat:"shows", root:agg},
+      {kind:"metacat", label:"Videos", cat:"videos", root:agg},
+      {kind:"folder_sources", label:"Folders", root:agg}
+    ];
+    if(!(roots || []).length){
+      items.push({kind:"info", label:"No library folders yet. Add one in Library settings or run setup."});
+    }
+    items.push({kind:"libinfo_entry", label:"Info"});
+    if(counts){
+      items.forEach(item=>{if(item.cat && counts.get(item.cat) != null) item.count=counts.get(item.cat);});
+    }
+    return items;
+  }
+
   async function showRoots(resetHistory){
     const shouldResetHistory = (resetHistory !== false);
     showNowPlaying(false);
-    const cfg = await loadConfig();
-    await syncPlaybackFromServer();
     state.root = null;
     if(shouldResetHistory){
       state.history = [];
@@ -11,33 +38,37 @@
       state.rootView = rootViewObj();
     }
     state.current = state.rootView;
-    const roots = cfg.roots || [];
-    const aggregateRoot = cfg.aggregate_root || {id:"__all__", name:"Library", mode:"metadata"};
-    const items = [
-      {kind:"libsearch_entry", label:"Search"},
-      {kind:"libtasks_entry", label:"Tasks"},
-      {kind:"metacat", label:"Artists", cat:"artists", root:aggregateRoot},
-      {kind:"metacat", label:"Albums", cat:"albums", root:aggregateRoot},
-      {kind:"metacat", label:"Songs", cat:"songs", root:aggregateRoot},
-      {kind:"metacat", label:"Genres", cat:"genres", root:aggregateRoot},
-      {kind:"metacat", label:"Playlists", cat:"playlists", root:aggregateRoot},
-      {kind:"metacat", label:"Movies", cat:"movies", root:aggregateRoot},
-      {kind:"metacat", label:"Shows", cat:"shows", root:aggregateRoot},
-      {kind:"metacat", label:"Videos", cat:"videos", root:aggregateRoot},
-      {kind:"folder_sources", label:"Folders", root:aggregateRoot}
-    ];
-    if(!roots.length){
-      items.push({kind:"info", label:"No library folders yet. Add one in Library settings or run setup."});
+    const firstLoad = !state.rootsLoaded;
+    if(firstLoad){
+      // First ever draw: the "No library folders yet" row depends on the roots list.
+      await loadConfig();
     }
-    items.push({kind:"libinfo_entry", label:"Info"});
-    // One top-level index summary enriches every category without issuing a
-    // metadata request on selection or on each wheel frame.
-    try{
-      const summary = await apiGet("/api/library/metadata?root_id=" + encodeURIComponent(aggregateRoot.id) + "&level=top");
-      const counts = new Map((summary.categories || []).map(category=>[category.key,category.count]));
-      items.forEach(item=>{if(item.cat && counts.get(item.cat) != null) item.count=counts.get(item.cat);});
-    }catch(e){}
-    resetList(items);
+    const aggregateRoot = state.aggregateRoot || DEFAULT_AGGREGATE_ROOT;
+    const drawnEmpty = !(state.roots || []).length;
+    // Draw immediately from the roots already known; counts fill in below.
+    resetList(rootItems(state.roots || [], state.rootCategoryCounts || new Map(), aggregateRoot));
+    await Promise.allSettled([
+      firstLoad ? Promise.resolve() : loadConfig(),
+      syncPlaybackFromServer(),
+      apiGet("/api/library/metadata?root_id=" + encodeURIComponent(aggregateRoot.id) + "&level=top")
+    ]).then(results=>{
+      const summaryResult = results[2];
+      if(summaryResult && summaryResult.status === "fulfilled"){
+        const summary = summaryResult.value || {};
+        state.rootCategoryCounts = new Map((summary.categories || []).map(category=>[category.key,category.count]));
+      }
+      if(state.current !== state.rootView) return;
+      const counts = state.rootCategoryCounts || new Map();
+      const nowEmpty = !(state.roots || []).length;
+      if(nowEmpty !== drawnEmpty){
+        resetList(rootItems(state.roots || [], counts, aggregateRoot));
+        return;
+      }
+      (state.items || []).forEach(item=>{
+        if(item && item.cat && counts.get(item.cat) != null) item.count = counts.get(item.cat);
+      });
+      try{ if(window.DebriPod && DebriPod.rowSystem && DebriPod.rowSystem.updatePanel) DebriPod.rowSystem.updatePanel(); }catch(e){}
+    });
     try{ await maybeStartSetupWizard(); }catch(e){}
   }
 

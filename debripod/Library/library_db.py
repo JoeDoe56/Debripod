@@ -224,6 +224,9 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         """
     )
     _ensure_column(conn, "search_cache", "extra_json", "TEXT NOT NULL DEFAULT '{}'")
+    _ensure_column(conn, "search_cache", "payload_blob", "BLOB")
+    _ensure_column(conn, "search_cache", "payload_codec", "TEXT NOT NULL DEFAULT 'raw'")
+    _ensure_column(conn, "search_cache", "payload_uncompressed_bytes", "INTEGER NOT NULL DEFAULT 0")
     _ensure_column(conn, "art_palette_cache", "root_id", "TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "art_palette_cache", "rel", "TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "visualizer_analysis", "root_id", "TEXT NOT NULL DEFAULT ''")
@@ -979,26 +982,31 @@ def root_manifest(root_id: str, *, since_version: int = 0) -> Optional[dict[str,
 
 def load_search_cache(cache_key: str) -> Optional[dict[str, Any]]:
     now = time.time()
+    key = str(cache_key or "")
     with library_db() as conn:
         row = conn.execute(
             """
-            SELECT source, query, extra_json, saved_at, expires_at, payload_json
+            SELECT source, query, extra_json, saved_at, expires_at, payload_blob, payload_json
             FROM search_cache
             WHERE cache_key = ?
             """,
-            (str(cache_key or ""),),
+            (key,),
         ).fetchone()
-    if not row:
-        return None
-    expires_at = row["expires_at"]
-    if expires_at is not None and float(expires_at or 0) > 0 and float(expires_at or 0) < now:
-        return None
+        if not row:
+            return None
+        expires_at = row["expires_at"]
+        if expires_at is not None and float(expires_at or 0) > 0 and float(expires_at or 0) < now:
+            conn.execute("DELETE FROM search_cache WHERE cache_key = ?", (key,))
+            return None
     try:
         extra = json.loads(str(row["extra_json"] or "{}"))
     except Exception:
         extra = {}
     try:
-        payload = json.loads(str(row["payload_json"] or "{}"))
+        if row["payload_blob"] is not None:
+            payload = json.loads(decode_blob(bytes(row["payload_blob"])).decode("utf-8"))
+        else:
+            payload = json.loads(str(row["payload_json"] or "{}"))
     except Exception:
         payload = {}
     return {
@@ -1013,18 +1021,24 @@ def load_search_cache(cache_key: str) -> Optional[dict[str, Any]]:
 def save_search_cache(cache_key: str, engine: str, q: str, extra: Optional[dict], payload: dict, *, ttl_seconds: int = 0) -> None:
     now = time.time()
     expires_at = now + int(ttl_seconds or 0) if int(ttl_seconds or 0) > 0 else None
+    raw = json.dumps(payload if isinstance(payload, dict) else {}, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    blob, codec, raw_len = encode_blob(raw)
     with library_db() as conn:
+        conn.execute("DELETE FROM search_cache WHERE expires_at IS NOT NULL AND expires_at < ?", (now,))
         conn.execute(
             """
-            INSERT INTO search_cache(cache_key, source, query, extra_json, saved_at, expires_at, payload_json)
-            VALUES(?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO search_cache(cache_key, source, query, extra_json, saved_at, expires_at, payload_json, payload_blob, payload_codec, payload_uncompressed_bytes)
+            VALUES(?, ?, ?, ?, ?, ?, '', ?, ?, ?)
             ON CONFLICT(cache_key) DO UPDATE SET
               source=excluded.source,
               query=excluded.query,
               extra_json=excluded.extra_json,
               saved_at=excluded.saved_at,
               expires_at=excluded.expires_at,
-              payload_json=excluded.payload_json
+              payload_json='',
+              payload_blob=excluded.payload_blob,
+              payload_codec=excluded.payload_codec,
+              payload_uncompressed_bytes=excluded.payload_uncompressed_bytes
             """,
             (
                 str(cache_key or ""),
@@ -1033,7 +1047,9 @@ def save_search_cache(cache_key: str, engine: str, q: str, extra: Optional[dict]
                 json.dumps(extra if isinstance(extra, dict) else {}, ensure_ascii=False, sort_keys=True),
                 now,
                 expires_at,
-                json.dumps(payload if isinstance(payload, dict) else {}, ensure_ascii=False, sort_keys=True),
+                sqlite3.Binary(blob),
+                codec,
+                raw_len,
             ),
         )
 
@@ -1244,7 +1260,7 @@ def load_visualizer_analysis(analysis_key: str, *, decoder_settings_hash: str = 
         "size": int(row["size"] or 0),
         "mtime_ns": int(row["mtime_ns"] or 0),
         "duration": row["duration"],
-        "analysis_rate_hz": int(row["analysis_rate_hz"] or 30),
+        "analysis_rate_hz": int(row["analysis_rate_hz"] or 15),
         "band_count": int(row["band_count"] or ANALYSIS_BAND_COUNT),
         "compression": "none",
         "storage_compression": storage_compression,
@@ -1339,7 +1355,7 @@ def save_visualizer_analysis(
                 size,
                 mtime_ns,
                 duration,
-                int(analysis_rate_hz or 30),
+                int(analysis_rate_hz or 15),
                 int(band_count or ANALYSIS_BAND_COUNT),
                 str(compression or "none"),
                 str(decoder_settings_hash or ""),

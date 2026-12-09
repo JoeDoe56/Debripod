@@ -5,6 +5,7 @@ import json
 import os
 import re
 import threading
+import time
 import xml.etree.ElementTree as ET
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
@@ -285,6 +286,46 @@ def _youtube_stream_cache_dir() -> str:
     out = os.path.join(cache_dir(), "ytdlp")
     os.makedirs(out, exist_ok=True)
     return out
+
+
+YOUTUBE_STREAM_CACHE_MAX_AGE_SECONDS = 7 * 24 * 3600
+YOUTUBE_STREAM_PRUNE_INTERVAL_SECONDS = 3600
+_YOUTUBE_STREAM_PRUNE_LOCK = threading.Lock()
+_YOUTUBE_STREAM_LAST_PRUNE = 0.0
+
+
+def _prune_youtube_stream_cache(folder: str, *, now: float | None = None) -> int:
+    """Delete cached yt-dlp outputs older than a week; outputs still being built are kept."""
+    cutoff = (time.time() if now is None else float(now)) - YOUTUBE_STREAM_CACHE_MAX_AGE_SECONDS
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return 0
+    removed = 0
+    for name in names:
+        path = os.path.join(folder, name)
+        key = name.split(".", 1)[0]
+        with _YOUTUBE_STREAM_BUILD_LOCKS_GUARD:
+            lock = _YOUTUBE_STREAM_BUILD_LOCKS.get(key)
+        if lock is not None and lock.locked():
+            continue
+        try:
+            if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+                os.remove(path)
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def _maybe_prune_youtube_stream_cache(folder: str) -> None:
+    global _YOUTUBE_STREAM_LAST_PRUNE
+    now = time.monotonic()
+    with _YOUTUBE_STREAM_PRUNE_LOCK:
+        if _YOUTUBE_STREAM_LAST_PRUNE and now - _YOUTUBE_STREAM_LAST_PRUNE < YOUTUBE_STREAM_PRUNE_INTERVAL_SECONDS:
+            return
+        _YOUTUBE_STREAM_LAST_PRUNE = now
+    _prune_youtube_stream_cache(folder)
 
 
 def _yt_selected_output_ext(fmt: dict) -> str:
@@ -585,6 +626,7 @@ def _prepare_youtube_stream_file(url: str, fmt: dict) -> str:
     existing = _find_existing_output(base_no_ext, out_ext, media, expected_duration)
     if existing:
         return existing
+    _maybe_prune_youtube_stream_cache(folder)
     lock = _youtube_stream_build_lock(key)
     with lock:
         existing = _find_existing_output(base_no_ext, out_ext, media, expected_duration)

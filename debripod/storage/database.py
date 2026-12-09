@@ -30,6 +30,7 @@ def connect(*, initialize: bool = True) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA journal_size_limit=67108864")
     conn.execute("PRAGMA synchronous=NORMAL")
     if initialize:
         migrate(conn)

@@ -82,6 +82,12 @@ class Task:
 
 TASKS: Dict[str, Task] = {}
 TASKS_LOCK = threading.Lock()
+_PERSIST_INTERVAL_SECONDS = 1.0
+_LAST_PERSIST: Dict[str, float] = {}
+_PROGRESS_ONLY_KEYS = frozenset({
+    "current_done", "current_total", "message", "speed", "progress", "percent",
+    "done", "total", "eta", "overall_done", "overall_total",
+})
 _soulseek_service_provider: Callable[[str], Any] = lambda _user_id: None
 _retry_worker_provider: Callable[[str], Optional[Callable[[str], None]]] = lambda source: None
 _completion_notifier: Callable[[Task], None] = lambda task: None
@@ -130,18 +136,36 @@ def _soulseek_service_for_task(task: Task) -> Any:
 def set_task(task_id: str, **kwargs: Any) -> None:
     changed = None
     completed = False
+    persist = False
     with TASKS_LOCK:
         t = TASKS.get(task_id)
         if not t:
             return
         previous_state = str(getattr(t, "state", "") or "")
+        previous_lifecycle = str(getattr(t, "lifecycle_state", "") or "")
         for k, v in kwargs.items():
             setattr(t, k, v)
         if "state" in kwargs:
             t.lifecycle_state = task_lifecycle_for_state(t.state)
-        completed = previous_state != "done" and str(getattr(t, "state", "") or "") == "done"
+        current_state = str(getattr(t, "state", "") or "")
+        completed = previous_state != "done" and current_state == "done"
+        state_changed = "state" in kwargs and current_state != previous_state
+        lifecycle_changed = str(getattr(t, "lifecycle_state", "") or "") != previous_lifecycle
+        durable_change = any(k not in _PROGRESS_ONLY_KEYS for k in kwargs)
+        now = time.monotonic()
+        last = _LAST_PERSIST.get(task_id)
+        if (
+            state_changed
+            or lifecycle_changed
+            or completed
+            or durable_change
+            or last is None
+            or now - last >= _PERSIST_INTERVAL_SECONDS
+        ):
+            persist = True
+            _LAST_PERSIST[task_id] = now
         changed = t
-    if changed is not None:
+    if changed is not None and persist:
         update_task_state(changed)
         if completed:
             try:
@@ -580,6 +604,7 @@ def clear_task(task_id: str) -> bool:
             except Exception:
                 pass
         TASKS.pop(task_id, None)
+        _LAST_PERSIST.pop(task_id, None)
 
     if src == "soulseek":
         svc = _soulseek_service_for_task(t)
@@ -607,6 +632,7 @@ def clear_all_tasks(user_id: str | None = None) -> None:
             if (t.source or "").lower() == "soulseek":
                 slsk_tasks.append(t)
             TASKS.pop(t.id, None)
+            _LAST_PERSIST.pop(t.id, None)
 
     if slsk_tasks:
         for task in slsk_tasks:

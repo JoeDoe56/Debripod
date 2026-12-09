@@ -40,6 +40,7 @@ function loadSession(options = {}){
     npVideo: null,
     state: {lastfmEnabled: false},
     isVideoActive: ()=>false,
+    performance: options.performance,
     playbackArtworkUrl: (value)=>new URL(value, window.location.href).href,
     URL,
     setTimeout,
@@ -105,6 +106,53 @@ test("MediaSession exposes seek and queue actions against the real playback cloc
   handlers.previoustrack();
   handlers.nexttrack();
   assert.deepEqual(calls, ["previous", "next"]);
+});
+
+test("MediaSession action handlers re-register only when the active media changes", () => {
+  const {context:c, mediaSession} = loadSession();
+  let registrations = 0;
+  const original = mediaSession.setActionHandler;
+  mediaSession.setActionHandler = (name, handler)=>{ registrations++; original(name, handler); };
+  const media = {paused:true, duration:10, currentTime:0, playbackRate:1, play:()=>Promise.resolve(), pause:()=>{}};
+  c.activeAudio = media;
+  c.syncMediaSessionControls();
+  assert.equal(registrations, 8);
+  for(let i=0;i<50;i++) c.syncMediaSessionControls();
+  assert.equal(registrations, 8);
+  assert.equal(mediaSession.playbackState, "paused");
+  media.paused = false;
+  c.syncMediaSessionControls();
+  assert.equal(mediaSession.playbackState, "playing");
+  assert.equal(registrations, 8);
+  c.activeAudio = {paused:true, duration:10, currentTime:0, playbackRate:1};
+  c.syncMediaSessionControls();
+  assert.equal(registrations, 16);
+});
+
+test("MediaSession position writes only on drift, rate or duration change, or each second", () => {
+  let now = 1000;
+  const {context:c, mediaSession} = loadSession({performance:{now:()=>now}});
+  let snap = {duration:240, position:10, playbackRate:1, playing:true};
+  c.gaplessPlaybackSnapshot = ()=>snap;
+  let writes = 0;
+  mediaSession.setPositionState = value=>{ writes++; mediaSession.positionState = value; };
+  c.syncMediaSessionPosition();
+  assert.equal(writes, 1);
+  now = 1200; snap = {...snap, position:10.2};
+  c.syncMediaSessionPosition();
+  assert.equal(writes, 1);
+  now = 1400; snap = {...snap, position:12};
+  c.syncMediaSessionPosition();
+  assert.equal(writes, 2);
+  snap = {...snap, duration:300};
+  c.syncMediaSessionPosition();
+  assert.equal(writes, 3);
+  now = 1500; snap = {...snap, position:12.1};
+  c.syncMediaSessionPosition();
+  assert.equal(writes, 3);
+  now = 2500; snap = {...snap, position:13.1};
+  c.syncMediaSessionPosition();
+  assert.equal(writes, 4);
 });
 
 test("MediaSession position state follows the decoded gapless clock", () => {

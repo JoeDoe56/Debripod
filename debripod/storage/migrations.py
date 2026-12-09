@@ -446,6 +446,19 @@ def _v16(conn: sqlite3.Connection) -> None:
         )
 
 
+def _v17(conn: sqlite3.Connection) -> None:
+    """Rebuild visualizer analysis at 15 Hz and drop expired search cache rows.
+
+    Rows analysed at the old 30 Hz rate no longer match the analysis key and
+    would only take space, so they are discarded and rebuilt on demand. Search
+    cache rows past their expiry are never served again.
+    """
+    conn.execute("DELETE FROM visualizer_analysis WHERE analysis_rate_hz <> ?", (15,))
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "search_cache" in tables:
+        conn.execute("DELETE FROM search_cache WHERE expires_at IS NOT NULL AND expires_at < strftime('%s','now')")
+
+
 MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
     (1, "structured_state", _v1),
     (2, "compact_palettes", _v2),
@@ -463,6 +476,7 @@ MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = 
     (14, "nine_band_visualizer_analysis", _v14),
     (15, "client_video_ambient_lighting", _v15),
     (16, "preserve_existing_library_setup", _v16),
+    (17, "fifteen_hz_visualizer_analysis", _v17),
 )
 
 

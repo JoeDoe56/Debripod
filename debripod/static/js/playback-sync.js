@@ -611,6 +611,8 @@
       preloadNextAudio();
     }
     state.roots = js.roots || [];
+    state.rootsLoaded = true;
+    if(js.aggregate_root && js.aggregate_root.id) state.aggregateRoot = js.aggregate_root;
     state.lastfmEnabled = !!js.lastfm_enabled;
     wheelRotationMaxDegrees = normalizeWheelRotationMaxDegrees(js.wheel_rotation_max_degrees);
     applyLiquidGlassStyleOptions();

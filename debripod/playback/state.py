@@ -236,7 +236,10 @@ def media_progress_snapshot(runtime: PlaybackRuntime | None = None) -> dict[str,
         out[str(key)] = item
     return out
 
-def _trim_recent(recent: list, max_items: int = 0) -> list:
+RECENT_MAX_ITEMS = 100
+
+
+def _trim_recent(recent: list, max_items: int = RECENT_MAX_ITEMS) -> list:
     out = recent if isinstance(recent, list) else []
     if max_items and max_items > 0:
         return out[:max_items]
@@ -388,7 +391,9 @@ def playback_snapshot_public(runtime: PlaybackRuntime | None = None) -> dict:
         version = int(state.get("version") or 0)
         rp = [_public_entry(it) for it in recent if isinstance(it, dict)]
         out_now = _public_entry(now) if isinstance(now, dict) else None
-        session = _sanitize_playback_session(state.get("playback_session"), out_now, rp, version)
+        session = dict(_sanitize_playback_session(state.get("playback_session"), out_now, rp, version))
+        # The client reads payload.recent; the copy inside the session is a duplicate, so send it empty.
+        session["history"] = []
         progress = {str(key): dict(value) for key, value in (state.get("media_progress") or {}).items() if isinstance(value, dict)}
         for value in progress.values():
             if isinstance(value, dict):

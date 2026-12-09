@@ -150,7 +150,7 @@ def test_v16_preserves_setup_for_existing_library_users(tmp_path, monkeypatch):
         conn.commit()
 
         monkeypatch.setattr(migrations, "MIGRATIONS", all_migrations)
-        assert migrations.migrate(conn) == 16
+        assert migrations.migrate(conn) == 17
         returning = conn.execute(
             "SELECT value_json FROM app_settings WHERE user_id=? AND key='SETUP_WIZARD_COMPLETE'",
             ("returning-id",),
