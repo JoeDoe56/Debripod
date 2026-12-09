@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import secrets
 import time
 import json
@@ -289,11 +290,12 @@ async def _delete_current_user(request: web.Request, password: str) -> tuple[boo
     active = current_user(request)
     if not active:
         return False, "Authentication required", _setup_needed()
-    user = user_repository.get_user_by_id(active.user_id)
+    user = await asyncio.to_thread(user_repository.get_user_by_id, active.user_id)
     password_hash = str((user or {}).get("password_hash") or "")
     if not user or not password_hash or not _verify_user_password(user, password or ""):
         return False, "Password did not match.", _setup_needed()
-    remaining = [u for u in _valid_users() if str(u.get("user_id") or u.get("id") or "") != active.user_id]
+    users = await asyncio.to_thread(_valid_users)
+    remaining = [u for u in users if str(u.get("user_id") or u.get("id") or "") != active.user_id]
     if active.role == "owner" and remaining:
         return False, "Transfer ownership before deleting an owner account.", False
     # Stop user-owned workers before their persisted task rows disappear.
@@ -302,11 +304,11 @@ async def _delete_current_user(request: web.Request, password: str) -> tuple[boo
     if registry is not None:
         await registry.close_user_runtime(active.user_id)
     clear_all_tasks(active.user_id)
-    delete_user_secrets(active.user_id)
-    delete_user_secrets(active.username)
-    for root_id in delete_user_owned_data(active.user_id):
+    await asyncio.to_thread(delete_user_secrets, active.user_id)
+    await asyncio.to_thread(delete_user_secrets, active.username)
+    for root_id in await asyncio.to_thread(delete_user_owned_data, active.user_id):
         stop_index_watcher(root_id)
-    user_repository.delete_user(active.user_id)
+    await asyncio.to_thread(user_repository.delete_user, active.user_id)
     session_for(request).clear()
     return True, "", not bool(remaining)
 
@@ -639,7 +641,7 @@ def register_auth_routes(app: web.Application) -> None:
         )
         public_key = json.loads(options_to_json(options))  # type: ignore[misc]
         challenge_id = secrets.token_urlsafe(24)
-        save_passkey_challenge(challenge_id, user_id=user.user_id, action="register", challenge=public_key)
+        await asyncio.to_thread(save_passkey_challenge, challenge_id, user_id=user.user_id, action="register", challenge=public_key)
         return json_response(ok=True, available=True, challenge_id=challenge_id, publicKey=public_key)
 
     async def api_auth_passkey_register_verify(request: web.Request) -> web.Response:
@@ -648,7 +650,7 @@ def register_auth_routes(app: web.Application) -> None:
         if not _webauthn_available():
             return _passkey_error()
         data = await request.json()
-        pending = pop_passkey_challenge(str(data.get("challenge_id") or ""), action="register")
+        pending = await asyncio.to_thread(pop_passkey_challenge, str(data.get("challenge_id") or ""), action="register")
         if not pending:
             return json_response(ok=False, error="Passkey setup expired. Try again.", status=400)
         user = current_user(request)
@@ -667,7 +669,8 @@ def register_auth_routes(app: web.Application) -> None:
             credential_id = bytes_to_base64url(verified.credential_id)  # type: ignore[misc]
             public_key_b64 = bytes_to_base64url(verified.credential_public_key)  # type: ignore[misc]
             transports = list((credential or {}).get("response", {}).get("transports") or [])
-            save_user_passkey(
+            await asyncio.to_thread(
+                save_user_passkey,
                 user_id=user.user_id,
                 credential_id=credential_id,
                 public_key=public_key_b64,
@@ -706,14 +709,14 @@ def register_auth_routes(app: web.Application) -> None:
         )
         public_key = json.loads(options_to_json(options))  # type: ignore[misc]
         challenge_id = secrets.token_urlsafe(24)
-        save_passkey_challenge(challenge_id, user_id="", action="login", challenge=public_key)
+        await asyncio.to_thread(save_passkey_challenge, challenge_id, user_id="", action="login", challenge=public_key)
         return json_response(ok=True, available=True, challenge_id=challenge_id, publicKey=public_key)
 
     async def api_auth_passkey_login_verify(request: web.Request) -> web.Response:
         if not _webauthn_available():
             return _passkey_error()
         data = await request.json()
-        pending = pop_passkey_challenge(str(data.get("challenge_id") or ""), action="login")
+        pending = await asyncio.to_thread(pop_passkey_challenge, str(data.get("challenge_id") or ""), action="login")
         if not pending:
             return json_response(ok=False, error="Passkey sign in expired. Try again.", status=400)
         credential = data.get("credential") or {}
@@ -733,7 +736,7 @@ def register_auth_routes(app: web.Application) -> None:
                 require_user_verification=False,
             )
             update_passkey_sign_count(credential_id, int(getattr(verified, "new_sign_count", 0) or 0))
-            user = user_repository.get_user_by_id(str(item.get("user_id") or "")) or _find_user(str(item.get("username") or ""))
+            user = await asyncio.to_thread(user_repository.get_user_by_id, str(item.get("user_id") or "")) or await asyncio.to_thread(_find_user, str(item.get("username") or ""))
             if not user:
                 return json_response(ok=False, error="Passkey is not registered for this DebriPod server.", status=400)
             _set_session_user(request, user)

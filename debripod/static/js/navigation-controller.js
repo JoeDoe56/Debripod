@@ -34,13 +34,6 @@
     }
   }
 
-  function immutableClone(value){
-    const result = cloneValue(value);
-    try{
-      if(result && typeof result === "object") Object.freeze(result);
-    }catch(_error){}
-    return result;
-  }
 
   // Ordinary view objects contain live load functions. Preserve those
   // references while cloning the serializable navigation snapshot.

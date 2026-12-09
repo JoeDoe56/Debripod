@@ -163,6 +163,9 @@
     return {left:base.left + (base.width - width) / 2, top:base.top + (base.height - height) / 2, width, height};
   }
 
+  // Last colour triple applied per element; repeated runs skip identical setProperty writes.
+  const glassTextUnderColorApplied = new WeakMap();
+
   function cssPointValue(style, name, axisSize, fallback){
     try{
       const raw = String(style.getPropertyValue(name) || "").trim();
@@ -237,9 +240,12 @@
             const db = Math.hypot(cx - b.x, cy - b.y);
             return da - db;
           });
+          const key = ranked[0].color + "|" + ranked[1].color + "|" + ranked[2].color;
+          if(glassTextUnderColorApplied.get(el) === key) return;
           el.style.setProperty("--dp-engrave-under-a", ranked[0].color);
           el.style.setProperty("--dp-engrave-under-b", ranked[1].color);
           el.style.setProperty("--dp-engrave-under-c", ranked[2].color);
+          glassTextUnderColorApplied.set(el, key);
         }catch(e){}
       });
       return true;

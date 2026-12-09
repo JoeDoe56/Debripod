@@ -1,7 +1,3 @@
-  function swapAudios(){
-    activeAudio = audioMain;
-    standbyAudio = null;
-  }
 
   function canMediaSession(){
     // Safari can expose Media Session controls before exposing the metadata
@@ -50,19 +46,7 @@
     }catch(e){}
   }
 
-  function mediaSessionHasPrev(){
-    try{
-      const queue = window.DebriPod && DebriPod.playbackQueue;
-      return !!(queue && queue.state.index > 0);
-    }catch(e){ return false; }
-  }
 
-  function mediaSessionHasNext(){
-    try{
-      const queue = window.DebriPod && DebriPod.playbackQueue;
-      return !!(queue && queue.state.index >= 0 && queue.state.index < queue.state.items.length - 1);
-    }catch(e){ return false; }
-  }
 
   let lastPositionSet = null;
   let lastHandlerTarget = null;
@@ -381,22 +365,6 @@
     }
   }
 
-  function nowBadgeText(){
-    try{
-      if(isVideoActive()){
-        return (npVideo && !npVideo.paused) ? "playing" : "";
-      }
-      if(activeAudio && !activeAudio.paused){
-        return "playing";
-      }
-      if(state.serverNow && state.serverNow.playing){
-        return "playing";
-      }
-      return "";
-    }catch(e){
-      return "";
-    }
-  }
 
   function captureNavContext(){
     const queue = window.DebriPod && window.DebriPod.playbackQueue;

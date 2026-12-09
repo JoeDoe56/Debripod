@@ -424,9 +424,6 @@
     }catch(e){}
   }
 
-  function waitNowPlayingFade(ms){
-    return new Promise(resolve=> setTimeout(resolve, ms || 220));
-  }
 
   var npPageFadeTarget = null;
 
@@ -535,14 +532,6 @@
     }catch(e){}
   }
 
-  function rectsOverlap(a, b){
-    try{
-      if(!a || !b) return false;
-      return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-    }catch(e){
-      return false;
-    }
-  }
 
   window.addEventListener("resize", ()=>{
     try{ syncWheelZoneHeight(); }catch(e){}

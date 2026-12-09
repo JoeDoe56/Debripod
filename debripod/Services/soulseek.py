@@ -519,6 +519,27 @@ def _slsk_expected_incoming_path(remote_path: str) -> str:
     return os.path.join(soulseek_incoming_dir(), fn) if fn else soulseek_incoming_dir()
 
 
+def _slsk_local_progress(incoming_lp: str, final_lp: str, fallback_done: int) -> tuple[str, int]:
+    """Return (progress path, bytes on disk) for one file; runs off the event loop."""
+    lp_progress = ""
+    for cand in (incoming_lp, final_lp):
+        if not cand:
+            continue
+        p = _slsk_resolve_local_progress_path(cand)
+        try:
+            if p and os.path.exists(p):
+                lp_progress = p
+                break
+        except Exception:
+            continue
+    try:
+        if os.path.exists(lp_progress):
+            return lp_progress, int(os.path.getsize(lp_progress))
+    except Exception:
+        return lp_progress, int(fallback_done)
+    return lp_progress, 0
+
+
 def _safe_move_file(src_path: str, dst_path: str) -> str:
     """Move a file to dst_path, with automatic renaming if needed. Returns the final destination path."""
     src_path = str(src_path or "")
@@ -2540,23 +2561,9 @@ class SoulseekService:
                     f["total"] = int(total) if total else 0
 
                     # done bytes from disk if possible (aioslsk may use temp extensions while downloading)
-                    done = 0
-                    lp_progress = ""
-                    for cand in (incoming_lp, final_lp):
-                        if not cand:
-                            continue
-                        p = _slsk_resolve_local_progress_path(cand)
-                        try:
-                            if p and os.path.exists(p):
-                                lp_progress = p
-                                break
-                        except Exception:
-                            continue
-                    try:
-                        if os.path.exists(lp_progress):
-                            done = int(os.path.getsize(lp_progress))
-                    except Exception:
-                        done = int(f.get("done") or 0)
+                    lp_progress, done = await asyncio.to_thread(
+                        _slsk_local_progress, incoming_lp, final_lp, int(f.get("done") or 0)
+                    )
 
                     # estimate speed
                     prev_sz = float(f.get("_prev_sz") or 0)

@@ -121,6 +121,36 @@ def _runtime_settings(request: web.Request) -> dict[str, Any]:
     return dict(user_runtime_for(request).settings)
 
 
+# Blocking settings/config persistence; routes call these through asyncio.to_thread.
+def _persist_app_settings(updates: dict[str, Any], user_id: str) -> dict[str, Any]:
+    return save_app_settings(updates, user_id=user_id, defaults_overrides=_default_app_overrides())
+
+
+def _persist_server_settings(updates: dict[str, Any]) -> dict[str, Any]:
+    return save_server_settings(updates, defaults_overrides=_default_app_overrides())
+
+
+def _persist_startup_config(startup_updates: dict[str, Any]) -> None:
+    cfg = ensure_startup_security_config()
+    if "PORT" in startup_updates:
+        try:
+            cfg["PORT"] = max(1, min(65535, int(startup_updates.get("PORT"))))
+        except Exception:
+            pass
+    if "ENABLE_MCP" in startup_updates:
+        cfg["ENABLE_MCP"] = bool(startup_updates.get("ENABLE_MCP"))
+        if cfg["ENABLE_MCP"] and not str(cfg.get("MCP_TOKEN") or "").strip():
+            cfg["MCP_TOKEN"] = secrets.token_urlsafe(48)
+    save_config(cfg)
+
+
+def _reset_mcp_token() -> None:
+    cfg = ensure_startup_security_config()
+    cfg["MCP_TOKEN"] = secrets.token_urlsafe(48)
+    cfg["ENABLE_MCP"] = True
+    save_config(cfg)
+
+
 async def _validated_ytdlp_url(request: web.Request, raw_url: str) -> str:
     services = request.app[SERVICES_KEY]
     http = getattr(services, "http", None)
@@ -200,10 +230,11 @@ def _hls_access_allowed(token: str, user_id: str, key: str) -> bool:
     return root_id == SEARCH_STREAM_ROOT_ID or root_by_id(root_id, str(user_id or "")) is not None
 
 
-def _record_user_search_history(runtime: UserRuntime, query: str, source: str, cache_key: str) -> None:
+def _remember_user_search_history(runtime: UserRuntime, query: str, source: str, cache_key: str) -> tuple[dict[str, Any], int] | None:
+    # In-memory history update; runs on the loop because loop code reads runtime.search_history.
     item = {"q": str(query or ""), "source": str(source or ""), "cache_key": str(cache_key or ""), "ts": time.time()}
     if not item["q"]:
-        return
+        return None
     history = [row for row in runtime.search_history if str(row.get("q") or "") != item["q"]]
     history.insert(0, item)
     try:
@@ -211,7 +242,18 @@ def _record_user_search_history(runtime: UserRuntime, query: str, source: str, c
     except Exception:
         limit = 100
     runtime.search_history[:] = history[:limit]
-    record_search_history_row(item["q"], item["source"], item["cache_key"], max_items=limit, user_id=runtime.user_id)
+    return item, limit
+
+
+def _persist_user_search_history(item: dict[str, Any], limit: int, user_id: str) -> None:
+    # Blocking SQLite write; runs in a worker thread.
+    record_search_history_row(item["q"], item["source"], item["cache_key"], max_items=limit, user_id=user_id)
+
+
+async def _record_user_search_history(runtime: UserRuntime, query: str, source: str, cache_key: str) -> None:
+    remembered = _remember_user_search_history(runtime, query, source, cache_key)
+    if remembered is not None:
+        await asyncio.to_thread(_persist_user_search_history, remembered[0], remembered[1], runtime.user_id)
 
 
 async def _create_soulseek_service(user_id: str, settings: dict[str, Any]) -> Any:
@@ -537,7 +579,7 @@ async def api_libsearch_combined(request: web.Request):
             else:
                 async for event in runtime.pipeline.search_stream(q, context):
                     await response.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
-            _record_user_search_history(user_runtime, q, "combined", combined_cache_key)
+            await _record_user_search_history(user_runtime, q, "combined", combined_cache_key)
             await response.write_eof()
         except ConnectionResetError:
             pass
@@ -545,10 +587,10 @@ async def api_libsearch_combined(request: web.Request):
             raise
         return response
     if cached_payload:
-        _record_user_search_history(user_runtime, q, "combined", combined_cache_key)
+        await _record_user_search_history(user_runtime, q, "combined", combined_cache_key)
         return json_response(ok=True, q=q, cache_key=combined_cache_key, cached=True, results=cached_payload.get("results", []), result_count=len(cached_payload.get("results", [])), provider_status=cached_payload.get("provider_status", []), schema_version=SEARCH_CACHE_SCHEMA)
     final = await runtime.pipeline.search_once(q, context)
-    _record_user_search_history(user_runtime, q, "combined", combined_cache_key)
+    await _record_user_search_history(user_runtime, q, "combined", combined_cache_key)
     return json_response(ok=True, q=q, cache_key=combined_cache_key, cached=False, results=final.get("results", []), result_count=len(final.get("results", [])), provider_status=final.get("provider_status", []), schema_version=SEARCH_CACHE_SCHEMA)
 
 
@@ -600,7 +642,7 @@ async def api_libsearch_soulseek_start(request: web.Request):
     sid = svc.create_search_session(cache_key, q)
 
     try:
-        _record_user_search_history(runtime, q, "soulseek", cache_key)
+        await _record_user_search_history(runtime, q, "soulseek", cache_key)
     except Exception:
         pass
 
@@ -769,7 +811,7 @@ async def api_libsearch_soulseek(request: web.Request):
             _disk_cache_set(cache_key, "soulseek", q, extra, {"slsk_users": slsk_users, "slsk_total_results": slsk_total_results, "file_count": slsk_total_results, "dir_count": dir_count})
 
     try:
-        _record_user_search_history(runtime, q, "soulseek", cache_key)
+        await _record_user_search_history(runtime, q, "soulseek", cache_key)
     except Exception:
         pass
 
@@ -1017,7 +1059,7 @@ async def api_youtube_enqueue(request: web.Request):
     t = Task(id=task_id, title=title, magnet=url, task_dir=task_dir, owner_user_id=_current_user_id(request), source=task_source, source_url=url, origin_client_id=str(request.headers.get("X-DebriPod-Client-Id") or ""), state='queued', message='Queued', youtube_files=entries)
     with TASKS_LOCK:
         TASKS[task_id] = t
-    save_task_metadata(t, original_result_title=title, remote_files=entries, selected_file_ids=[item.get('file_id') for item in entries], version=str(VERSION))
+    await asyncio.to_thread(save_task_metadata, t, original_result_title=title, remote_files=entries, selected_file_ids=[item.get('file_id') for item in entries], version=str(VERSION))
     th = threading.Thread(target=youtube_worker, args=(task_id,), daemon=True)
     th.start()
     return json_response(ok=True, task_id=task_id)
@@ -1058,7 +1100,7 @@ async def api_search_history_clear(request: web.Request):
     try:
         runtime = user_runtime_for(request)
         runtime.search_history.clear()
-        clear_search_history(user_id=runtime.user_id)
+        await asyncio.to_thread(clear_search_history, user_id=runtime.user_id)
         return json_response({"ok": True})
     except Exception:
         return json_response({"ok": False, "error": "Failed to clear search history"})
@@ -1123,7 +1165,7 @@ async def api_debrid_connect_token(request: web.Request):
     updates = {spec.token_setting_key: "" for spec in provider_specs().values()}
     updates[provider_specs()[matched_id].token_setting_key] = token
     updates["DEBRID_PROVIDER"] = matched_id
-    saved = save_app_settings(updates, user_id=_settings_scope(request), defaults_overrides=_default_app_overrides())
+    saved = await asyncio.to_thread(_persist_app_settings, updates, _settings_scope(request))
     if _settings_scope(request):
         saved = (await _reload_request_runtime(request)).settings
     return json_response({"ok": True, "provider": matched_id, "label": matched_label, **debrid_provider_status(saved)})
@@ -1212,7 +1254,7 @@ async def api_debrid_enqueue_selected(request: web.Request):
     )
     with TASKS_LOCK:
         TASKS[task_id] = t
-    save_task_metadata(t, original_result_title=title, selected_file_ids=clean_ids, version=str(VERSION))
+    await asyncio.to_thread(save_task_metadata, t, original_result_title=title, selected_file_ids=clean_ids, version=str(VERSION))
     asyncio.create_task(worker(task_id), name=f"debrid-download:{task_id}")
 
     return json_response({"ok": True, "task_id": task_id})
@@ -1307,7 +1349,7 @@ async def api_soulseek_enqueue(request: web.Request):
     )
     with TASKS_LOCK:
         TASKS[task_id] = t
-    save_task_metadata(t, original_result_title=title, remote_files=files, selected_file_ids=[item.get("file_id") for item in files], version=str(VERSION))
+    await asyncio.to_thread(save_task_metadata, t, original_result_title=title, remote_files=files, selected_file_ids=[item.get("file_id") for item in files], version=str(VERSION))
 
     try:
         await svc.enqueue_downloads_async(task_id, user, remote_paths)
@@ -1337,13 +1379,12 @@ async def cancel(request: web.Request):
 # Library API
 # =========================
 
-@routes.get("/api/library/config")
-async def api_library_config(request: web.Request):
-    lastfm = user_runtime_for(request).lastfm
+def _library_config_roots(user_id: str) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    # Blocking work (index cache load on miss, watcher setup); runs in a worker thread.
     rts = []
-    versions = _request_library_versions(request)
-    source_by_id = {str(item.get("id") or ""): str(item.get("source") or "library") for item in root_objects(_current_user_id(request))}
-    for rid, name, ap, mode in _request_roots(request):
+    versions = _user_library_versions(user_id)
+    source_by_id = {str(item.get("id") or ""): str(item.get("source") or "library") for item in root_objects(user_id)}
+    for rid, name, ap, mode in roots(user_id):
         if mode in {"meta", "metadata"}:
             try:
                 ensure_index_async(rid, os.path.abspath(ap), mode=mode)
@@ -1354,6 +1395,13 @@ async def api_library_config(request: web.Request):
         except Exception:
             pass
         rts.append({"id": rid, "name": name, "mode": mode, "source": source_by_id.get(rid, "library"), "version": int(versions.get(rid) or 0)})
+    return rts, versions
+
+
+@routes.get("/api/library/config")
+async def api_library_config(request: web.Request):
+    lastfm = user_runtime_for(request).lastfm
+    rts, versions = await asyncio.to_thread(_library_config_roots, _current_user_id(request))
     return json_response(
         {
             "roots": rts,
@@ -1369,6 +1417,8 @@ async def api_library_config(request: web.Request):
 
 @routes.post("/api/library/reindex")
 async def api_library_reindex(request: web.Request):
+    user_id = _current_user_id(request)
+
     def snapshot() -> dict[str, Any]:
         with _FULL_REINDEX_LOCK:
             return dict(_FULL_REINDEX_STATUS)
@@ -1396,7 +1446,7 @@ async def api_library_reindex(request: web.Request):
 
     def run_full_reindex() -> None:
         try:
-            root_rows = [(rid, name, os.path.abspath(path), mode) for rid, name, path, mode in _request_roots(request)]
+            root_rows = [(rid, name, os.path.abspath(path), mode) for rid, name, path, mode in roots(user_id)]
             total_roots = max(1, len(root_rows))
             set_status(total_roots=len(root_rows), phase="clearing cache", percent=1)
             clear_index_cache()
@@ -1657,7 +1707,7 @@ async def api_setup_skip(request: web.Request):
     settings = _runtime_settings(request)
     skipped = _setup_skipped_services(settings)
     skipped[service] = "skipped"
-    saved = save_app_settings({"SETUP_SKIPPED_SERVICES": skipped}, user_id=user_id, defaults_overrides=_default_app_overrides())
+    saved = await asyncio.to_thread(_persist_app_settings, {"SETUP_SKIPPED_SERVICES": skipped}, user_id)
     if user_id:
         saved = (await _reload_request_runtime(request)).settings
     runtime = user_runtime_for(request)
@@ -1671,7 +1721,7 @@ async def api_setup_finish(request: web.Request):
     status = _setup_status_for_user(user_runtime_for(request).username, settings, user_runtime_for(request).lastfm)
     if not status.get("required_complete"):
         return json_response({"ok": False, "error": "Add a library folder before finishing setup."}, status=400)
-    saved = save_app_settings({"SETUP_WIZARD_COMPLETE": True}, user_id=user_id, defaults_overrides=_default_app_overrides())
+    saved = await asyncio.to_thread(_persist_app_settings, {"SETUP_WIZARD_COMPLETE": True}, user_id)
     if user_id:
         saved = (await _reload_request_runtime(request)).settings
     _kick_library_indexes_from_settings(user_id, saved)
@@ -1729,9 +1779,9 @@ async def api_settings_import(request: web.Request):
             clean[key_upper] = value
     user_id = _settings_scope(request)
     if server_clean:
-        save_server_settings(server_clean, defaults_overrides=_default_app_overrides())
+        await asyncio.to_thread(_persist_server_settings, server_clean)
         await _invalidate_user_runtimes_for_server_settings(request)
-    saved = save_app_settings(clean, user_id=user_id, defaults_overrides=_default_app_overrides())
+    saved = await asyncio.to_thread(_persist_app_settings, clean, user_id)
     if user_id:
         await _reload_request_runtime(request)
     if "LIBRARY_FOLDERS" in clean:
@@ -1766,21 +1816,11 @@ async def api_settings_save(request: web.Request):
             clean_settings[key_upper] = value
     user_id = _settings_scope(request)
     if server_settings:
-        save_server_settings(server_settings, defaults_overrides=_default_app_overrides())
+        await asyncio.to_thread(_persist_server_settings, server_settings)
         await _invalidate_user_runtimes_for_server_settings(request)
-    saved = save_app_settings(clean_settings, user_id=user_id, defaults_overrides=_default_app_overrides())
+    saved = await asyncio.to_thread(_persist_app_settings, clean_settings, user_id)
 
-    cfg = ensure_startup_security_config()
-    if "PORT" in startup_updates:
-        try:
-            cfg["PORT"] = max(1, min(65535, int(startup_updates.get("PORT"))))
-        except Exception:
-            pass
-    if "ENABLE_MCP" in startup_updates:
-        cfg["ENABLE_MCP"] = bool(startup_updates.get("ENABLE_MCP"))
-        if cfg["ENABLE_MCP"] and not str(cfg.get("MCP_TOKEN") or "").strip():
-            cfg["MCP_TOKEN"] = secrets.token_urlsafe(48)
-    save_config(cfg)
+    await asyncio.to_thread(_persist_startup_config, startup_updates)
 
     if user_id:
         saved = (await _reload_request_runtime(request)).settings
@@ -1795,10 +1835,7 @@ async def api_settings_save(request: web.Request):
 async def api_settings_mcp_reset_token(request: web.Request):
     if not is_owner(current_user(request)):
         return json_response({"ok": False, "error": "Only the owner can reset the MCP token."}, status=403)
-    cfg = ensure_startup_security_config()
-    cfg["MCP_TOKEN"] = secrets.token_urlsafe(48)
-    cfg["ENABLE_MCP"] = True
-    save_config(cfg)
+    await asyncio.to_thread(_reset_mcp_token)
     return json_response({"ok": True, "saved": True})
 
 
@@ -1810,7 +1847,8 @@ def _owner_backup_access(request: web.Request) -> None:
 @routes.get("/api/system/backups")
 async def api_system_backups(request: web.Request):
     _owner_backup_access(request)
-    return json_response({"ok": True, "backups": list_backups()})
+    backups = await asyncio.to_thread(list_backups)
+    return json_response({"ok": True, "backups": backups})
 
 
 @routes.post("/api/system/backups/create")
@@ -1825,7 +1863,8 @@ async def api_system_backup_restore(request: web.Request):
     _owner_backup_access(request)
     data = await request.json() or {}
     requested = str(data.get("path") or "").strip()
-    available = {str(item.get("path") or "") for item in list_backups()}
+    backups = await asyncio.to_thread(list_backups)
+    available = {str(item.get("path") or "") for item in backups}
     if not requested or requested not in available:
         return json_response({"ok": False, "error": "Unknown backup"}, status=404)
     await asyncio.to_thread(restore_database_backup, requested)
@@ -1838,8 +1877,11 @@ async def api_system_backup_restore(request: web.Request):
 async def api_settings_pick_path(request: web.Request):
     data = await request.json() or {}
     kind = str(data.get("kind") or "directory")
+    # Tk dialog: runs on a worker thread so the event loop stays responsive.
+    # Tk root is created and destroyed inside pick_system_path, so all Tk calls stay on that thread.
+    # Note: macOS Tk requires the main thread; this offload is not safe there.
     try:
-        path = pick_system_path(kind)
+        path = await asyncio.to_thread(pick_system_path, kind)
     except Exception:
         return json_response({"ok": False, "error": "System picker is unavailable", "manual": True}, status=400)
     if not path:
@@ -2018,15 +2060,21 @@ async def api_library_building(request: web.Request):
     return json_response({"ok": True, "any_building": any_building, "roots": roots_status, "versions": _request_library_versions(request)})
 
 
-@routes.get("/api/client-state")
-async def api_client_state(request: web.Request):
-    for rid, _, root_abs, mode in _request_roots(request):
+def _client_state_index_work(user_id: str) -> tuple[bool, dict[str, bool], dict[str, int]]:
+    # Blocking: index cache load on miss and watcher setup; runs in a worker thread.
+    for rid, _, root_abs, mode in roots(user_id):
         try:
             ensure_index_async(rid, root_abs, mode=mode)
             library_watch_root(rid, root_abs, mode=mode)
         except Exception:
             pass
-    any_building, roots_status = _user_index_status(_current_user_id(request))
+    any_building, roots_status = _user_index_status(user_id)
+    return any_building, roots_status, _user_library_versions(user_id)
+
+
+@routes.get("/api/client-state")
+async def api_client_state(request: web.Request):
+    any_building, roots_status, library_versions = await asyncio.to_thread(_client_state_index_work, _current_user_id(request))
     runtime = user_runtime_for(request)
     username = runtime.username
     settings = dict(runtime.settings)
@@ -2043,7 +2091,7 @@ async def api_client_state(request: web.Request):
         "asset_version": str(ASSET_VERSION),
         "icon_version": str(ICON_VERSION),
         "settings_version": abs(hash(json.dumps(masked_settings(settings), sort_keys=True, default=str))) % 1000000007,
-        "library_versions": _request_library_versions(request),
+        "library_versions": library_versions,
         "search_history_version": int(max([float(x.get("ts") or 0) for x in search_history_items] + [0])),
         "playback_version": playback_version,
         "service_status_version": abs(hash(json.dumps(services, sort_keys=True, default=str))) % 1000000007,
@@ -2086,6 +2134,27 @@ async def api_performance(request: web.Request):
     })
 
 
+def _sync_library_work(user_id: str, since_roots: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, int], list[dict[str, Any]], list[dict[str, Any]]]:
+    # Blocking: per-root index ensure and SQLite manifest reads; runs in a worker thread.
+    versions = _user_library_versions(user_id)
+    root_list = roots(user_id)
+    root_payload = [{"id": rid, "name": name, "mode": mode, "version": int(versions.get(rid) or 0)} for rid, name, _, mode in root_list]
+    library_changes = []
+    deleted = []
+    for rid, _, root_abs, mode in root_list:
+        try:
+            ensure_index_async(rid, root_abs, mode=mode)
+        except Exception:
+            pass
+        old_v = int(since_roots.get(rid) or 0)
+        manifest = library_manifest(rid, since_version=old_v)
+        if manifest:
+            items = manifest.get("items") or []
+            library_changes.extend([dict(item, root_id=rid) for item in items if not item.get("deleted")])
+            deleted.extend([dict(item, root_id=rid) for item in items if item.get("deleted")])
+    return root_payload, versions, library_changes, deleted
+
+
 @routes.get("/api/sync")
 async def api_sync(request: web.Request):
     runtime = user_runtime_for(request)
@@ -2098,21 +2167,9 @@ async def api_sync(request: web.Request):
     if not isinstance(since, dict):
         since = {}
     since_roots = since.get("library_versions") if isinstance(since.get("library_versions"), dict) else {}
-    versions = _request_library_versions(request)
-    root_payload = [{"id": rid, "name": name, "mode": mode, "version": int(versions.get(rid) or 0)} for rid, name, _, mode in _request_roots(request)]
-    library_changes = []
-    deleted = []
-    for rid, _, root_abs, mode in _request_roots(request):
-        try:
-            ensure_index_async(rid, root_abs, mode=mode)
-        except Exception:
-            pass
-        old_v = int(since_roots.get(rid) or 0)
-        manifest = library_manifest(rid, since_version=old_v)
-        if manifest:
-            items = manifest.get("items") or []
-            library_changes.extend([dict(item, root_id=rid) for item in items if not item.get("deleted")])
-            deleted.extend([dict(item, root_id=rid) for item in items if item.get("deleted")])
+    root_payload, versions, library_changes, deleted = await asyncio.to_thread(
+        _sync_library_work, _current_user_id(request), since_roots
+    )
     with runtime.playback.lock:
         now = runtime.playback.state.get("now")
         recent = runtime.playback.state.get("recent") or []
@@ -2143,6 +2200,23 @@ async def api_sync(request: web.Request):
     return json_response(state_payload)
 
 
+_NOT_FOUND = object()
+_BAD_PATH = object()
+
+
+def _library_manifest_work(user_id: str, root_id: str, since_version: int):
+    # Blocking: index ensure and SQLite manifest read; runs in a worker thread.
+    r = root_by_id(root_id, user_id)
+    if not r:
+        return _NOT_FOUND
+    _, _, root_abs, mode = r
+    try:
+        ensure_index_async(root_id, root_abs, mode=mode)
+    except Exception:
+        pass
+    return library_manifest(root_id, since_version=max(0, since_version))
+
+
 @routes.get("/api/library/manifest")
 async def api_library_manifest(request: web.Request):
     root_id = (request.query.get("root_id") or "").strip()
@@ -2150,15 +2224,9 @@ async def api_library_manifest(request: web.Request):
         since_version = int(request.query.get("since_version") or 0)
     except Exception:
         since_version = 0
-    r = _request_root_by_id(request, root_id)
-    if not r:
+    manifest = await asyncio.to_thread(_library_manifest_work, _current_user_id(request), root_id, since_version)
+    if manifest is _NOT_FOUND:
         raise web.HTTPNotFound()
-    _, _, root_abs, mode = r
-    try:
-        ensure_index_async(root_id, root_abs, mode=mode)
-    except Exception:
-        pass
-    manifest = library_manifest(root_id, since_version=max(0, since_version))
     if manifest is None:
         return json_response({"ok": True, "root_id": root_id, "version": 0, "items": [], "building": True, "stale": True})
     return json_response({"ok": True, **manifest, "building": bool(index_building_status()[1].get(root_id)), "stale": False})
@@ -2171,9 +2239,9 @@ async def api_library_palette(request: web.Request):
         if not cache_key:
             return json_response({"ok": False, "error": "Missing palette key"}, status=400)
         _require_palette_root_membership(request, cache_key)
-        palette = load_palette(cache_key)
+        palette = await asyncio.to_thread(load_palette, cache_key)
         if palette is None:
-            palette = _palette_from_art_cache_key(cache_key, _current_user_id(request))
+            palette = await asyncio.to_thread(_palette_from_art_cache_key, cache_key, _current_user_id(request))
         return json_response({"ok": True, "palette": palette})
 
     data = await request.json() or {}
@@ -2184,7 +2252,8 @@ async def api_library_palette(request: web.Request):
     root_id = str(data.get("root_id") or "")
     if root_id and not _request_root_by_id(request, root_id):
         raise web.HTTPNotFound()
-    save_palette(
+    await asyncio.to_thread(
+        save_palette,
         cache_key,
         palette,
         source_kind=str(data.get("source_kind") or ""),
@@ -2358,20 +2427,18 @@ async def api_playback_update(request: web.Request):
     return json_response(out)
 
 
-@routes.get("/api/library/browse")
-async def api_library_browse(request: web.Request):
-    root_id = (request.query.get("root_id") or "").strip()
-    rel = (request.query.get("rel") or "").strip()
-    r = _request_root_by_id(request, root_id)
+def _library_browse_work(user_id: str, root_id: str, rel: str):
+    # Blocking: directory scan, media probing and SQLite cache; runs in a worker thread.
+    r = root_by_id(root_id, user_id)
     if not r:
-        raise web.HTTPNotFound()
+        return _NOT_FOUND
     _, _, root_abs, mode = r
     try:
         abs_path = safe_path_join(root_abs, rel)
     except ValueError:
-        raise web.HTTPBadRequest()
+        return _BAD_PATH
     if not os.path.isdir(abs_path):
-        raise web.HTTPNotFound()
+        return _NOT_FOUND
 
     try:
         ensure_index_async(root_id, root_abs, mode=mode)
@@ -2380,7 +2447,7 @@ async def api_library_browse(request: web.Request):
 
     cached = load_folder_entries(root_id, rel, abs_path)
     if cached is not None:
-        return json_response(cached)
+        return cached
 
     entries = []
     try:
@@ -2415,7 +2482,19 @@ async def api_library_browse(request: web.Request):
         entries.append({"type": "file", "name": f, "rel": relp, "media": media})
     version = save_folder_entries(root_id, rel, abs_path, entries)
     building = bool(index_building_status()[1].get(root_id))
-    return json_response({"entries": entries, "version": version, "building": building, "stale": False})
+    return {"entries": entries, "version": version, "building": building, "stale": False}
+
+
+@routes.get("/api/library/browse")
+async def api_library_browse(request: web.Request):
+    root_id = (request.query.get("root_id") or "").strip()
+    rel = (request.query.get("rel") or "").strip()
+    payload = await asyncio.to_thread(_library_browse_work, _current_user_id(request), root_id, rel)
+    if payload is _NOT_FOUND:
+        raise web.HTTPNotFound()
+    if payload is _BAD_PATH:
+        raise web.HTTPBadRequest()
+    return json_response(payload)
 
 
 _AGGREGATE_METADATA_CACHE: dict[tuple, dict[str, Any]] = {}
@@ -2972,7 +3051,7 @@ async def api_library_playlist_create(request: web.Request):
         raise web.HTTPNotFound()
     _, _, root_abs, _ = r
 
-    ok, err, info = create_root_playlist(root_abs, name)
+    ok, err, info = await asyncio.to_thread(create_root_playlist, root_abs, name)
     if not ok:
         return json_response({"ok": False, "error": err, "rel": str((info or {}).get("rel") or ""), "label": str((info or {}).get("label") or "")})
     return json_response({"ok": True, "rel": str((info or {}).get("rel") or ""), "label": str((info or {}).get("label") or "")})
@@ -2990,7 +3069,7 @@ async def api_library_playlist_rename(request: web.Request):
         raise web.HTTPNotFound()
     _, _, root_abs, _ = r
 
-    ok, err, info = rename_root_playlist(root_abs, playlist_rel, name)
+    ok, err, info = await asyncio.to_thread(rename_root_playlist, root_abs, playlist_rel, name)
     if not ok:
         return json_response({"ok": False, "error": err, "rel": str((info or {}).get("rel") or ""), "label": str((info or {}).get("label") or "")})
     return json_response({"ok": True, "rel": str((info or {}).get("rel") or ""), "label": str((info or {}).get("label") or "")})
@@ -3009,7 +3088,7 @@ async def api_library_playlist_add(request: web.Request):
         raise web.HTTPNotFound()
     _, _, root_abs, _ = r
 
-    ok, err, info = add_tracks_to_playlist(root_abs, playlist_rel, clean_tracks)
+    ok, err, info = await asyncio.to_thread(add_tracks_to_playlist, root_abs, playlist_rel, clean_tracks)
     if not ok:
         return json_response({"ok": False, "error": err, "added": int((info or {}).get("added") or 0)})
     return json_response({"ok": True, "added": int((info or {}).get("added") or 0)})
@@ -3028,7 +3107,7 @@ async def api_library_playlist_remove(request: web.Request):
         raise web.HTTPNotFound()
     _, _, root_abs, _ = r
 
-    ok, err, info = remove_tracks_from_playlist(root_abs, playlist_rel, clean_tracks)
+    ok, err, info = await asyncio.to_thread(remove_tracks_from_playlist, root_abs, playlist_rel, clean_tracks)
     if not ok:
         return json_response({"ok": False, "error": err, "removed": int((info or {}).get("removed") or 0)})
     return json_response({"ok": True, "removed": int((info or {}).get("removed") or 0)})
@@ -3047,7 +3126,7 @@ async def api_library_playlist_delete(request: web.Request):
         raise web.HTTPNotFound()
     _, _, root_abs, _ = r
 
-    ok, err, info = delete_root_playlist(root_abs, playlist_rel)
+    ok, err, info = await asyncio.to_thread(delete_root_playlist, root_abs, playlist_rel)
     if not ok:
         return json_response({"ok": False, "error": err}, status=400)
     return json_response({"ok": True, "smart": bool((info or {}).get("smart"))})
@@ -3064,7 +3143,7 @@ async def api_library_smart_playlist_create(request: web.Request):
         raise web.HTTPNotFound()
     _, _, root_abs, _ = r
 
-    ok, err, info = create_root_smart_playlist(root_abs, name)
+    ok, err, info = await asyncio.to_thread(create_root_smart_playlist, root_abs, name)
     if not ok:
         return json_response({"ok": False, "error": err, "rel": str((info or {}).get("rel") or ""), "label": str((info or {}).get("label") or "")})
     return json_response({"ok": True, "rel": str((info or {}).get("rel") or ""), "label": str((info or {}).get("label") or "")})
@@ -3079,7 +3158,7 @@ async def api_library_smart_playlist_rules(request: web.Request):
         if not r:
             raise web.HTTPNotFound()
         _, _, root_abs, _ = r
-        ok, err, info = load_smart_playlist_rules(root_abs, playlist_rel)
+        ok, err, info = await asyncio.to_thread(load_smart_playlist_rules, root_abs, playlist_rel)
         if not ok:
             return json_response({"ok": False, "error": err}, status=400)
         return json_response({"ok": True, "text": str((info or {}).get("text") or ""), "label": str((info or {}).get("label") or "")})
@@ -3092,7 +3171,7 @@ async def api_library_smart_playlist_rules(request: web.Request):
     if not r:
         raise web.HTTPNotFound()
     _, _, root_abs, _ = r
-    ok, err, info = save_smart_playlist_rules(root_abs, playlist_rel, text)
+    ok, err, info = await asyncio.to_thread(save_smart_playlist_rules, root_abs, playlist_rel, text)
     if not ok:
         return json_response({"ok": False, "error": err}, status=400)
     return json_response({"ok": True, "label": str((info or {}).get("label") or "")})
@@ -3404,13 +3483,17 @@ async def stream(request: web.Request):
     return await range_response(request, abs_path)
 
 
+def _reconcile_library_roots_once() -> None:
+    for root_id, _name, root_abs, mode in state_module.roots():
+        if not os.path.isdir(root_abs):
+            continue
+        state_module.ensure_index_async(root_id, root_abs, mode=mode, force=True)
+        state_module.library_watch_root(root_id, root_abs, mode=mode)
+
+
 async def _library_reconciliation_loop() -> None:
     while True:
-        for root_id, _name, root_abs, mode in state_module.roots():
-            if not os.path.isdir(root_abs):
-                continue
-            state_module.ensure_index_async(root_id, root_abs, mode=mode, force=True)
-            state_module.library_watch_root(root_id, root_abs, mode=mode)
+        await asyncio.to_thread(_reconcile_library_roots_once)
         await asyncio.sleep(6 * 60 * 60)
 
 
@@ -3447,7 +3530,8 @@ async def _application_services(app: web.Application):
 
 async def create_app() -> web.Application:
     ensure_startup_security_config()
-    app = web.Application(middlewares=[security_headers_middleware, session_middleware, auth_middleware, runtime_middleware])
+    from .factory import compression_middleware
+    app = web.Application(middlewares=[compression_middleware, security_headers_middleware, session_middleware, auth_middleware, runtime_middleware])
     app[SERVICES_KEY] = AppServices()
     app.cleanup_ctx.append(_application_services)
     app.add_routes(routes)

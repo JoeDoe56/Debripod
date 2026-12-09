@@ -49,6 +49,16 @@ def _task_library_nav(task, user_id: str) -> dict:
     return {"root_id": str(root.get("id") or ""), "rel": rel, "label": "Open library location", "available": True}
 
 
+def _persist_restarted_attempt(attempt, files) -> None:
+    # Blocking filesystem + SQLite work; called from a worker thread.
+    if attempt.task_dir:
+        os.makedirs(attempt.task_dir, exist_ok=True)
+    save_task_metadata(
+        attempt, original_result_title=attempt.title, remote_files=files,
+        selected_file_ids=(attempt.debrid_selected_file_ids or [item.get("file_id") for item in files if isinstance(item, dict)]),
+    )
+
+
 def register_task_routes(app) -> None:
     def current_user_id(request: web.Request) -> str:
         user = current_user(request)
@@ -141,13 +151,8 @@ def register_task_routes(app) -> None:
         if attempt is None:
             return json_response({"ok": False, "error": "Only an inactive task can be restarted."}, status=409)
         try:
-            if attempt.task_dir:
-                os.makedirs(attempt.task_dir, exist_ok=True)
             files = attempt.slsk_files if attempt.source == "soulseek" else (attempt.youtube_files if attempt.source == "youtube" else attempt.debrid_files)
-            save_task_metadata(
-                attempt, original_result_title=attempt.title, remote_files=files,
-                selected_file_ids=(attempt.debrid_selected_file_ids or [item.get("file_id") for item in files if isinstance(item, dict)]),
-            )
+            await asyncio.to_thread(_persist_restarted_attempt, attempt, files)
             source = str(attempt.source or "").lower()
             if source == "debrid":
                 from ..runtime_debrid_downloads import worker

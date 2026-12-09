@@ -441,6 +441,7 @@ INDEX_LOCK = threading.Lock()
 WATCHERS: Dict[str, object] = {}
 WATCHER_TIMERS: Dict[str, threading.Timer] = {}
 WATCHER_CHANGED_PATHS: Dict[str, set[str]] = {}
+WATCHER_STARTING: Dict[str, object] = {}
 INDEX_BUILD_THREADS: Dict[str, tuple[threading.Thread, threading.Event]] = {}
 
 
@@ -495,8 +496,10 @@ def watch_index_root(root_id: str, root_abs: str, *, mode: str = "") -> bool:
     if not root_id or not os.path.isdir(root_abs):
         return False
     with INDEX_LOCK:
-        if root_id in WATCHERS:
+        if root_id in WATCHERS or root_id in WATCHER_STARTING:
             return True
+        start_token = object()
+        WATCHER_STARTING[root_id] = start_token
 
     def on_change(change: FilesystemChange) -> None:
         try:
@@ -517,17 +520,31 @@ def watch_index_root(root_id: str, root_abs: str, *, mode: str = "") -> bool:
     try:
         observer = create_watcher(root_abs, on_change)
         observer.start()
-        with INDEX_LOCK:
-            WATCHERS[root_id] = observer
-        return True
     except Exception:
+        with INDEX_LOCK:
+            if WATCHER_STARTING.get(root_id) is start_token:
+                WATCHER_STARTING.pop(root_id, None)
         return False
+    with INDEX_LOCK:
+        owned = WATCHER_STARTING.get(root_id) is start_token
+        if owned:
+            WATCHER_STARTING.pop(root_id, None)
+            WATCHERS[root_id] = observer
+    if owned:
+        return True
+    # stop_all_index_watchers ran while this observer was starting: stop it, do not leak it.
+    try:
+        observer.stop()
+    except Exception:
+        pass
+    return False
 
 
 def stop_all_index_watchers() -> None:
     with INDEX_LOCK:
         watchers = list(WATCHERS.values())
         WATCHERS.clear()
+        WATCHER_STARTING.clear()
         timers = list(WATCHER_TIMERS.values())
         WATCHER_TIMERS.clear()
         WATCHER_CHANGED_PATHS.clear()
@@ -559,6 +576,7 @@ def stop_index_watcher(root_id: str) -> None:
     """Stop one physical root watcher when its last user association is gone."""
     root = str(root_id or "")
     with INDEX_LOCK:
+        WATCHER_STARTING.pop(root, None)
         watcher = WATCHERS.pop(root, None)
         timer = WATCHER_TIMERS.pop(root, None)
         WATCHER_CHANGED_PATHS.pop(root, None)

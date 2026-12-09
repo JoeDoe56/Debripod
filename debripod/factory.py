@@ -106,6 +106,41 @@ async def security_headers_middleware(request: web.Request, handler):
     return response
 
 
+COMPRESSION_MIN_BYTES = 1024
+_UNCOMPRESSED_STATUSES = frozenset({204, 304})
+
+
+def _json_compression_allowed(request: web.Request, response: web.StreamResponse) -> bool:
+    # Only buffered web.Response objects qualify. StreamResponse and FileResponse
+    # (streams, HLS, SSE, media, files) are left exactly as the handler built them.
+    if not isinstance(response, web.Response) or isinstance(response, web.FileResponse):
+        return False
+    if response.prepared or response.status in _UNCOMPRESSED_STATUSES:
+        return False
+    if response.content_type != "application/json":
+        return False
+    if "Content-Encoding" in response.headers:
+        return False
+    if "gzip" not in request.headers.get("Accept-Encoding", "").lower():
+        return False
+    body = response.body
+    return isinstance(body, (bytes, bytearray)) and len(body) >= COMPRESSION_MIN_BYTES
+
+
+@web.middleware
+async def compression_middleware(request: web.Request, handler):
+    try:
+        response = await handler(request)
+    except web.HTTPException as exc:
+        response = exc
+    if _json_compression_allowed(request, response):
+        response.enable_compression(web.ContentCoding.gzip)
+        vary = response.headers.get("Vary", "")
+        if "accept-encoding" not in vary.lower():
+            response.headers["Vary"] = f"{vary}, Accept-Encoding" if vary else "Accept-Encoding"
+    return response
+
+
 @web.middleware
 async def session_middleware(request: web.Request, handler):
     raw = request.cookies.get(SESSION_COOKIE, "")

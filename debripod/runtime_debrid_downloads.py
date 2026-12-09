@@ -81,7 +81,8 @@ async def _download_stream_inner(url: str, out_path: str, task: Task, file_id: O
         done = 0
         last_time = time.time()
         last_done = 0
-        with open(out_path, "wb") as handle:
+        handle = await asyncio.to_thread(open, out_path, "wb")
+        try:
             async for chunk in response.content.iter_chunked(256 * 1024):
                 check_canceled(task)
                 while task.pause_event.is_set():
@@ -110,6 +111,8 @@ async def _download_stream_inner(url: str, out_path: str, task: Task, file_id: O
                 set_task(task.id, current_done=done)
                 if file_id:
                     _update_task_file_entry(task.id, "debrid_files", file_id, done=done, speed=speed, state="downloading")
+        finally:
+            await asyncio.to_thread(handle.close)
         if total is not None and done != total:
             raise aiohttp.ClientPayloadError("The download ended before all bytes arrived.")
         if done == 0:
@@ -157,6 +160,23 @@ def _completed_paths(task_id: str) -> list[str]:
     return out
 
 
+def _free_download_path(path: str) -> str:
+    stem, ext = os.path.splitext(path)
+    suffix = 1
+    while os.path.exists(path):
+        path = f"{stem} ({suffix}){ext}"
+        suffix += 1
+    return path
+
+
+def _remove_partial_download(path: str) -> None:
+    try:
+        if path and os.path.exists(path):
+            os.remove(path)
+    except Exception:
+        pass
+
+
 async def _download_from_queue(task_id: str) -> list[str]:
     task = get_task(task_id)
     if not task:
@@ -188,12 +208,7 @@ async def _download_from_queue(task_id: str) -> list[str]:
             filename = sanitize_filename(resolved.filename or file.name or f"file_{entry.get('seq') or 1}")
             out_path = str(entry.get("out_path") or "")
             if not out_path:
-                out_path = os.path.join(task.task_dir, filename)
-                stem, ext = os.path.splitext(out_path)
-                suffix = 1
-                while os.path.exists(out_path):
-                    out_path = f"{stem} ({suffix}){ext}"
-                    suffix += 1
+                out_path = await asyncio.to_thread(_free_download_path, os.path.join(task.task_dir, filename))
                 _update_task_file_entry(task_id, "debrid_files", file_id, out_path=out_path, name=os.path.basename(out_path))
             set_task(task_id, current_file=os.path.basename(out_path), current_done=0, current_total=None)
             for attempt in range(2):
@@ -209,11 +224,7 @@ async def _download_from_queue(task_id: str) -> list[str]:
                     resolved = await provider.resolve_file_url(file)
             _update_task_file_entry(task_id, "debrid_files", file_id, state="complete", error="")
         except CancelledFile:
-            try:
-                if out_path and os.path.exists(out_path):
-                    os.remove(out_path)
-            except Exception:
-                pass
+            await asyncio.to_thread(_remove_partial_download, out_path)
             _update_task_file_entry(task_id, "debrid_files", file_id, state="canceled", error="")
         except Cancelled:
             raise

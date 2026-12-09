@@ -194,10 +194,13 @@ class HttpClient:
                             body=body.decode("utf-8", "replace"),
                         )
                     written = 0
-                    with open(destination, "wb") as output:
+                    output = await asyncio.to_thread(open, destination, "wb")
+                    try:
                         async for chunk in response.content.iter_chunked(max(64 * 1024, int(chunk_size))):
-                            output.write(chunk)
+                            await asyncio.to_thread(output.write, chunk)
                             written += len(chunk)
+                    finally:
+                        await asyncio.to_thread(output.close)
                     return written
             except (aiohttp.ClientConnectionError, ConnectionResetError, asyncio.TimeoutError) as exc:
                 last_error = exc

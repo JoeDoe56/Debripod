@@ -6,6 +6,9 @@ var preloadAudioEl = null;
 var preloadRequestNonce = 0;
 var gaplessBufferCache = new Map();
 var gaplessUiTimer = null;
+// Last painted gapless UI state ({playing, position}); null forces the next tick to paint.
+var gaplessUiLast = null;
+try{ document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) gaplessUiLast = null; }); }catch(e){}
 var gaplessLoadNonce = 0;
 
 function playbackText(value){
@@ -246,22 +249,39 @@ function stopGaplessUiTimer(){
   if(gaplessUiTimer != null){ try{ clearInterval(gaplessUiTimer); }catch(e){} gaplessUiTimer = null; }
 }
 
+// Pure gate for the DOM paint: hidden never paints; the first tick after a reset paints;
+// while playing every tick paints; while paused paint only on the transition to paused or when the position moved (seek).
+function gaplessUiPaintNeeded(last, now){
+  if(now.hidden) return false;
+  if(!last) return true;
+  if(now.playing) return true;
+  return !!last.playing || last.position !== now.position;
+}
+
 function updateGaplessUi(){
   const snap = gaplessPlaybackSnapshot();
   if(!snap) return;
   const d = Number(snap.duration || 0), t = Number(snap.position || 0);
-  if(d > 0 && npSeek && !npSeekDragging){
-    if(!seekMode) npSeek.value = String(Math.max(0, Math.min(1000, Math.round((t / d) * 1000))));
-    try{ updateProgressMeterFill((t / d) * 100); }catch(e){}
+  const hidden = !!(typeof document !== "undefined" && document.hidden);
+  const playing = !!snap.playing;
+  if(hidden){
+    gaplessUiLast = null;
+  }else if(gaplessUiPaintNeeded(gaplessUiLast, {hidden, playing, position: t})){
+    gaplessUiLast = {playing, position: t};
+    if(d > 0 && npSeek && !npSeekDragging){
+      if(!seekMode) npSeek.value = String(Math.max(0, Math.min(1000, Math.round((t / d) * 1000))));
+      try{ updateProgressMeterFill((t / d) * 100); }catch(e){}
+    }
+    try{ renderInfoPillLabels(); }catch(e){}
   }
   try{ if(activeAudio && activeAudio.__gapless)activeAudio.tick(); }catch(e){}
-  try{ renderInfoPillLabels(); }catch(e){}
   try{ syncMediaSessionPosition(); }catch(e){}
   try{ syncMediaSessionControls(); }catch(e){}
 }
 
 function startGaplessUiTimer(){
   stopGaplessUiTimer();
+  gaplessUiLast = null;
   gaplessUiTimer = setInterval(updateGaplessUi, 50);
 }
 

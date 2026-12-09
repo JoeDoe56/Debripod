@@ -181,50 +181,6 @@
       }
     }catch(e){}
   }
-  function bindHScrollTextDrag(el){
-    try{
-      if(!el || el._dpHScrollBound) return;
-      el._dpHScrollBound = true;
-      return;
-      let down = false;
-      let startX = 0;
-      let startLeft = 0;
-      let moved = false;
-      el.addEventListener("pointerdown", (ev)=>{
-        if(!hScrollTextIsScrollable(el)) return;
-        stopHScrollTextAuto(el);
-        down = true;
-        moved = false;
-        startX = ev.clientX;
-        startLeft = el.scrollLeft;
-      }, {passive:true});
-      el.addEventListener("pointermove", (ev)=>{
-        if(!down || !hScrollTextIsScrollable(el)) return;
-        const dx = ev.clientX - startX;
-        if(Math.abs(dx) < 4) return;
-        moved = true;
-        el.scrollLeft = startLeft - dx;
-        try{ ev.preventDefault(); ev.stopPropagation(); }catch(e){}
-      }, {passive:false});
-      const end = (ev)=>{
-        if(moved){
-          try{ ev.preventDefault(); ev.stopPropagation(); }catch(e){}
-        }
-        down = false;
-        moved = false;
-        el.classList.toggle("hScrollTextScrollable", hScrollTextIsScrollable(el));
-        if(el.closest && el.closest(".ipodItem.sel")){
-          if(!el._dpHScrollAutoRunning && !el._dpHScrollAutoTimer) startHScrollTextAuto(el);
-        }
-      };
-      el.addEventListener("pointerup", end, {passive:false});
-      el.addEventListener("pointercancel", end, {passive:false});
-      el.addEventListener("wheel", (ev)=>{
-        if(!hScrollTextIsScrollable(el) || Math.abs(ev.deltaX) <= Math.abs(ev.deltaY)) return;
-        try{ ev.stopPropagation(); }catch(e){}
-      }, {passive:true});
-    }catch(e){}
-  }
   var ipodScreen = document.getElementById("ipodScreen");
   var visualizerBg = document.getElementById("visualizerBg");
   var npPageFadeTimer = null;

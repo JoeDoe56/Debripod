@@ -439,9 +439,6 @@
     }, true);
   }
 
-  function serviceStatusPill(ok, goodText, badText){
-    return {text: ok ? goodText : badText, tone: ok ? "ok" : "warn"};
-  }
 
   async function exportUserSettings(){
     const js = await apiGet("/api/settings/export");
@@ -939,7 +936,6 @@
 
   function libControlsHide(){}
 
-  function libControlsShow(html){}
 
   function libSetStatus(msg, tone){
     try{
@@ -1712,10 +1708,6 @@ async function libDoSearch(engine, q){
     }, push);
   }
 
-  function titleCaseSetting(value){
-    const text = String(value || "").trim();
-    return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
-  }
 
   function glassElementLabel(key){
     const settings = cloneGlassElementSettings(uiSettings.liquidGlassElements);
@@ -2407,38 +2399,6 @@ async function libDoSearch(engine, q){
     }
   }
 
-  function libSearchSortResults(results){
-    const arr = (Array.isArray(results) ? results : []).map(x=> Object.assign({}, x || {}));
-    const normalize = value=>String(value || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-    const query = normalize((state.libSearch && state.libSearch.q) || "");
-    const tokens = query ? query.split(/\s+/).filter(Boolean) : [];
-    const music = /\b(song|track|album|artist|band|discography|flac|mp3|lossless|remaster|lyrics)\b/.test(query);
-    const movie = /\b(movie|film|show|series|season|episode|1080p|2160p|720p|4k|bluray|webrip|webdl|hdtv|x264|x265|hevc|hdr|s\d{1,2}e\d+)\b/.test(query) || /\b(?:19|20)\d{2}\b/.test(query);
-    const video = /\b(tutorial|review|explained|interview|podcast|trailer|clip|performance|news|walkthrough|guide)\b/.test(query);
-    const sourceBoosts = music
-      ? {library:180, soulseek:150, youtube:95, torrent:30}
-      : (movie ? {library:180, torrent:150, youtube:90, soulseek:25}
-        : (video ? {library:180, youtube:150, soulseek:55, torrent:55} : {library:160, youtube:70, soulseek:65, torrent:60}));
-    const score = item=>{
-      const title = normalize(item.title || item.directory_title || item.name || "");
-      const artistTitle = normalize(String(item.artist || item.user || "") + " " + title);
-      const fields = normalize([title, artistTitle, item.album, item.directory, item.name].join(" "));
-      let match = 0;
-      if(query && (query === title || query === artistTitle)) match = 1000;
-      else if(query && fields.includes(query)) match = 800;
-      else if(tokens.length){
-        const present = tokens.filter(token=>fields.split(/\s+/).includes(token)).length;
-        const coverage = present / tokens.length;
-        match = coverage === 1 ? 650 + Math.min(100, tokens.length * 10) : (present ? 350 + 250 * coverage : 0);
-        if(present === 1 && tokens.length > 1) match = Math.min(250, match);
-      }
-      const source = String(item.source || "").toLowerCase();
-      const localPriority = source === "library" && match >= 650 ? 2000 : 0;
-      return match * 10 + localPriority + Number(sourceBoosts[source] || 0);
-    };
-    arr.sort((a,b)=>score(b) - score(a) || String(a.title || a.name || "").localeCompare(String(b.title || b.name || "")) || String(a.result_id || "").localeCompare(String(b.result_id || "")));
-    return arr;
-  }
 
   async function viewLibDatabaseBackups(push){
     showNowPlaying(false);

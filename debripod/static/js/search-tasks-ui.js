@@ -314,11 +314,6 @@
     }, push !== false);
   }
 
-  function canonicalDirectoryEntry(entry, parent){
-    const source="youtube", id=String(entry.id||entry.url||entry.webpage_url||"");
-    const url=String(entry.webpage_url||entry.url||"");
-    return {result_id:source+":"+id,provider_group:"ytdlp",source:source,source_label:String(parent.source_label||"YouTube"),kind:"video",kind_label:"Videos",title:String(entry.title||entry.name||"Item"),subtitle:String(entry.uploader||entry.channel||""),artist:String(entry.uploader||entry.channel||""),album:"",year:"",duration:Number(entry.duration||0),thumbnail:String(entry.thumbnail||""),canonical_url:url,stable_source_id:id,search_blob:String(entry.title||""),filter_values:{sources:[source],types:["video"],indexers:[],media:["video"]},match_confidence:1,rank_score:0,browse_available:false,stream_available:true,download_available:true,files_loaded:false,file_count:0,size:0,files:[],provider_data:{video_id:id,playlist_id:"",channel_id:"",browse_id:"",youtube_music:false,search_category:"videos"}};
-  }
 
   function ytdlpCollectionSelection(entry, quality){
     const url=String(entry.webpage_url||entry.canonical_url||entry.url||"");

@@ -282,19 +282,7 @@
     catch(e){ return ""; }
   }
 
-  function currentViewKey(){
-    return viewKeyForCurrent(state && state.current);
-  }
 
-  function viewKeyForCurrent(cur){
-    try{
-      cur = cur || {};
-      const rootId = cur.root && cur.root.id ? String(cur.root.id) : "";
-      return scope + "::view::" + [cur.kind || "", rootId, cur.rel || "", cur.level || "", cur.value || "", cur.playlistRel || ""].join("|");
-    }catch(e){
-      return scope + "::view::unknown";
-    }
-  }
 
   function viewKeyForDescriptor(desc){
     try{

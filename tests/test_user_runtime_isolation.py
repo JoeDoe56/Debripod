@@ -46,7 +46,7 @@ def test_interleaved_user_runtime_requests_do_not_cross_contaminate(monkeypatch)
     async def handler(request):
         runtime = request[USER_RUNTIME_KEY]
         query = str(request.query.get("q") or "")
-        runtime_routes._record_user_search_history(runtime, query, "combined", "cache:" + query)
+        await runtime_routes._record_user_search_history(runtime, query, "combined", "cache:" + query)
         playback_update_from_client(
             {
                 "media": "audio",

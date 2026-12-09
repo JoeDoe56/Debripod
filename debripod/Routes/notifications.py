@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from aiohttp import web
 
 from ..auth import current_user
@@ -22,14 +24,14 @@ def register_notification_routes(app) -> None:
 
     async def notifications_status(request: web.Request):
         client_id = str(request.headers.get("X-DebriPod-Client-Id") or request.query.get("client_id") or "").strip()
-        enabled = bool(subscriptions_for_client(user_id(request), client_id))
+        enabled = bool(await asyncio.to_thread(subscriptions_for_client, user_id(request), client_id))
         return json_response(ok=True, enabled=enabled, client_id=client_id)
 
     async def notifications_subscribe(request: web.Request):
         data = await request.json()
         client_id = str(data.get("client_id") or request.headers.get("X-DebriPod-Client-Id") or "").strip()
         try:
-            save_subscription(user_id(request), client_id, data.get("subscription") or {})
+            await asyncio.to_thread(save_subscription, user_id(request), client_id, data.get("subscription") or {})
             return json_response(ok=True)
         except ValueError as exc:
             return json_response(ok=False, error=str(exc), status=400)
@@ -38,7 +40,7 @@ def register_notification_routes(app) -> None:
         data = await request.json()
         client_id = str(data.get("client_id") or request.headers.get("X-DebriPod-Client-Id") or "").strip()
         endpoint = str(data.get("endpoint") or "").strip()
-        revoke_subscription(user_id(request), client_id, endpoint)
+        await asyncio.to_thread(revoke_subscription, user_id(request), client_id, endpoint)
         return json_response(ok=True)
 
     app.router.add_get("/api/notifications/public-key", notifications_public_key)
