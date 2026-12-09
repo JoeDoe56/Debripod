@@ -25,6 +25,30 @@
       }
     });
   }
+  function keyboardWheel(){ return (window.DebriPod && DebriPod.wheelInteraction) || null; }
+  function keyboardActionOpen(){
+    const w = keyboardWheel();
+    return !!(w && typeof w.keyboardActionActive === "function" && w.keyboardActionActive());
+  }
+  // Z, C, X and F run the same commands as their touch gestures.
+  function runKeyboardToggle(name){
+    const root = window.DebriPod || {};
+    const dispatcher = root.controlDispatcher;
+    const kbWheel = keyboardWheel();
+    if(name === "lyrics"){
+      if(!nowPlaying || nowPlaying.style.display !== "block") return;
+      const open = !!(root.lyrics && root.lyrics.isOpen && root.lyrics.isOpen());
+      if(dispatcher) Promise.resolve(dispatcher.execute(open ? "close_lyrics" : "open_lyrics")).catch(()=>{});
+    }else if(name === "info_panel"){
+      const open = !!(root.rowSystem && root.rowSystem.isPanelOpen && root.rowSystem.isPanelOpen());
+      if(dispatcher) Promise.resolve(dispatcher.execute(open ? "close_info_panel" : "open_info_panel")).catch(()=>{});
+    }else if(name === "random"){
+      if(kbWheel) Promise.resolve(kbWheel.triggerRandom()).catch(()=>{});
+    }else if(name === "fullscreen"){
+      if(kbWheel) Promise.resolve(kbWheel.requestFullscreen()).catch(()=>{});
+    }
+  }
+
   function dispatchControl(gesture, control, details){
     try{
       const dispatcher = window.DebriPod && DebriPod.controlDispatcher;
@@ -402,6 +426,17 @@
 
     try{ if(isLibraryTabActive()) pathPillActivity(false); }catch(e){}
 
+    // An open info panel scrolls with the wheel instead of moving the selection.
+    try{
+      const panelEl = tgt && tgt.closest ? tgt.closest(".dpContextPanel") : null;
+      const rowApi = window.DebriPod && DebriPod.rowSystem;
+      if(panelEl && rowApi && typeof rowApi.isPanelOpen === "function" && rowApi.isPanelOpen()){
+        ev.preventDefault();
+        if(typeof rowApi.scrollPanel === "function") rowApi.scrollPanel(ev.deltaY);
+        return;
+      }
+    }catch(e){}
+
     try{
       const overList = !!(libList && tgt && tgt.closest && tgt.closest("#libList"));
       if(overList && nowPlaying.style.display !== "block") return;
@@ -431,18 +466,19 @@
 
     try{ if(isLibraryTabActive()) pathPillActivity(false); }catch(e){}
 
-    const k = ev.key;
-
-    let control = "";
-    if(k === "w" || k === "W" || k === "Backspace") control = "top";
-    else if(k === "a" || k === "A") control = "left";
-    else if(k === "s" || k === "S" || k === "Enter") control = "center";
-    else if(k === " ") control = "bottom";
-    else if(k === "d" || k === "D") control = "right";
-    else if(k === "q" || k === "Q") control = "scroll_back";
-    else if(k === "e" || k === "E") control = "scroll_forward";
-    if(!control) return;
+    const api = window.DebriPod && DebriPod.controlDispatcherApi;
+    const binding = api && api.resolveKeyboardBinding ? api.resolveKeyboardBinding(ev.key, {
+      shift:ev.shiftKey, ctrl:ev.ctrlKey, alt:ev.altKey, meta:ev.metaKey, repeat:ev.repeat, actionOpen:keyboardActionOpen(),
+    }) : null;
+    if(!binding) return;
     ev.preventDefault();
+    if(binding.type === "hold"){ dispatchControl("hold", binding.control).catch(()=>{}); return; }
+    if(binding.type === "toggle"){ runKeyboardToggle(binding.name); return; }
+    if(binding.type === "action_open"){ const kbWheel = keyboardWheel(); if(kbWheel) kbWheel.beginKeyboardAction(); return; }
+    if(binding.type === "action_pick"){ const kbWheel = keyboardWheel(); if(kbWheel) kbWheel.pickKeyboardAction(binding.position); return; }
+    if(binding.type === "action_cancel"){ const kbWheel = keyboardWheel(); if(kbWheel) kbWheel.cancelKeyboardAction("escape"); return; }
+    const control = binding.type === "tap" ? binding.control : "";
+    if(!control) return;
     if(control === "center") pulseWheelCenter();
     if(control === "scroll_forward" || control === "scroll_back") queueSelectionStep(control).catch(()=>{});
     else dispatchControl("keyboard", control).catch(()=>{});
@@ -450,6 +486,8 @@
 
   window.addEventListener("keyup", (ev)=>{
     if(ev.key === "q" || ev.key === "Q" || ev.key === "e" || ev.key === "E") cancelSelectionStepQueue();
+    // Releasing Shift without a pick cancels keyboard action mode.
+    if(ev.key === "Shift"){ const kbWheel = keyboardWheel(); if(kbWheel) kbWheel.cancelKeyboardAction("shift_released"); }
   }, {passive:true});
 
 

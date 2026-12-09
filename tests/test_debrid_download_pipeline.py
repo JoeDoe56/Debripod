@@ -33,7 +33,6 @@ def test_expired_link_refresh_downloads_complete_file(tmp_path, monkeypatch):
                         return DebridResolvedLink(url=str(server.make_url('/expired' if self.calls == 1 else '/file')), filename='fixture.bin', requires_refresh=True)
                 provider = Provider()
                 monkeypatch.setattr(downloads, '_provider_for_task', lambda _: provider)
-                monkeypatch.setattr(downloads, 'enqueue_video_postprocess', lambda *_: None)
                 paths = await downloads._download_from_queue(task.id)
                 assert provider.calls == 2
                 assert len(paths) == 1

@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import {createRequire} from "node:module";
+import test from "node:test";
+
+const require = createRequire(import.meta.url);
+const {resolveKeyboardBinding} = require("../../debripod/static/js/control-dispatcher.js");
+const {createInteraction} = require("../../debripod/static/js/wheel-interaction.js");
+
+function allActions() {
+  return {
+    toggle_like: {action: "toggle_like", enabled: true},
+    add_to_playlist: {action: "add_to_playlist", enabled: true},
+    play_next: {action: "play_next", enabled: true},
+    play_after: {action: "play_after", enabled: true},
+  };
+}
+
+test("Shift+W/A/D/Space hold the touch hold controls; plain keys keep taps", () => {
+  assert.deepEqual(resolveKeyboardBinding("W", {shift: true}), {type: "hold", control: "top"});
+  assert.deepEqual(resolveKeyboardBinding("a", {shift: true}), {type: "hold", control: "left"});
+  assert.deepEqual(resolveKeyboardBinding("D", {shift: true}), {type: "hold", control: "right"});
+  assert.deepEqual(resolveKeyboardBinding(" ", {shift: true}), {type: "hold", control: "bottom"});
+  assert.deepEqual(resolveKeyboardBinding("w", {}), {type: "tap", control: "top"});
+  assert.deepEqual(resolveKeyboardBinding(" ", {}), {type: "tap", control: "bottom"});
+});
+
+test("Shift+S opens action mode; repeats and modified keys are ignored", () => {
+  assert.deepEqual(resolveKeyboardBinding("S", {shift: true}), {type: "action_open"});
+  assert.equal(resolveKeyboardBinding("S", {shift: true, repeat: true}), null);
+  assert.equal(resolveKeyboardBinding("W", {shift: true, repeat: true}), null);
+  assert.equal(resolveKeyboardBinding("w", {ctrl: true}), null);
+  assert.equal(resolveKeyboardBinding("a", {alt: true}), null);
+  assert.equal(resolveKeyboardBinding("d", {meta: true}), null);
+});
+
+test("while action mode is open, Shift+W/A/D/Space pick and Escape cancels", () => {
+  assert.deepEqual(resolveKeyboardBinding("W", {shift: true, actionOpen: true}), {type: "action_pick", position: "top"});
+  assert.deepEqual(resolveKeyboardBinding(" ", {shift: true, actionOpen: true}), {type: "action_pick", position: "bottom"});
+  assert.deepEqual(resolveKeyboardBinding("Escape", {actionOpen: true}), {type: "action_cancel"});
+  assert.equal(resolveKeyboardBinding("Escape", {actionOpen: false}), null);
+});
+
+test("Z, C, X and F toggle once per press and ignore repeats", () => {
+  assert.deepEqual(resolveKeyboardBinding("z", {}), {type: "toggle", name: "lyrics"});
+  assert.deepEqual(resolveKeyboardBinding("C", {}), {type: "toggle", name: "info_panel"});
+  assert.deepEqual(resolveKeyboardBinding("x", {}), {type: "toggle", name: "random"});
+  assert.deepEqual(resolveKeyboardBinding("F", {}), {type: "toggle", name: "fullscreen"});
+  assert.equal(resolveKeyboardBinding("z", {repeat: true}), null);
+  assert.equal(resolveKeyboardBinding("f", {repeat: true}), null);
+});
+
+test("keyboard action mode picks the action in the chosen direction exactly once", () => {
+  const picked = [];
+  const wheel = createInteraction({
+    actionsForTarget: () => allActions(),
+    callbacks: {action: (action) => picked.push(action)},
+  });
+  assert.equal(wheel.beginKeyboardAction(), true);
+  assert.equal(wheel.keyboardActionActive(), true);
+  assert.equal(wheel.pickKeyboardAction("right"), true);
+  assert.deepEqual(picked, ["play_next"]);
+  assert.equal(wheel.keyboardActionActive(), false);
+  assert.equal(wheel.pickKeyboardAction("top"), false);
+  assert.deepEqual(picked, ["play_next"]);
+});
+
+test("cancelling keyboard action mode runs no action", () => {
+  const picked = [];
+  const wheel = createInteraction({
+    actionsForTarget: () => allActions(),
+    callbacks: {action: (action) => picked.push(action)},
+  });
+  assert.equal(wheel.beginKeyboardAction(), true);
+  assert.equal(wheel.cancelKeyboardAction("escape"), true);
+  assert.equal(wheel.keyboardActionActive(), false);
+  assert.equal(wheel.isActive(), false);
+  assert.deepEqual(picked, []);
+});

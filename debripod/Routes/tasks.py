@@ -88,13 +88,6 @@ def register_task_routes(app) -> None:
                         "current_file": "",
                         "current_done": 0,
                         "current_total": None,
-                        "video_post_total": 0,
-                        "video_post_done": 0,
-                        "video_post_state": "",
-                        "video_post_message": "",
-                        "video_post_current_file": "",
-                        "video_post_current_done": 0,
-                        "video_post_current_total": None,
                         "downloads_complete": False,
                     })
                 except Exception:

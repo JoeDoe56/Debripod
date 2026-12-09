@@ -64,13 +64,6 @@ class Task:
     current_total: Optional[int] = None
 
     # Video auto transcode (download time) status
-    video_post_total: int = 0
-    video_post_done: int = 0
-    video_post_state: str = ""
-    video_post_message: str = ""
-    video_post_current_file: str = ""
-    video_post_current_done: int = 0
-    video_post_current_total: Optional[int] = None
 
     downloads_complete: bool = False
     cancel_event: threading.Event = field(default_factory=threading.Event)
@@ -566,13 +559,6 @@ def task_public_dict(t: Task) -> dict:
         "current_file": _display_path(t.current_file),
         "current_done": int(t.current_done or 0),
         "current_total": (int(t.current_total) if t.current_total is not None else None),
-        "video_post_total": int(t.video_post_total or 0),
-        "video_post_done": int(t.video_post_done or 0),
-        "video_post_state": t.video_post_state,
-        "video_post_message": t.video_post_message,
-        "video_post_current_file": _display_path(t.video_post_current_file),
-        "video_post_current_done": int(t.video_post_current_done or 0),
-        "video_post_current_total": (int(t.video_post_current_total) if t.video_post_current_total is not None else None),
         "downloads_complete": bool(t.downloads_complete),
     }
 

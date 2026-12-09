@@ -1,6 +1,5 @@
 (function(){
   const scripts = [
-    "/static/vendor/hls-local.js",
     "/static/vendor/sfgl/sfgl.iife.js",
     "/static/js/platform.js",
     "/static/js/layout-controller.js",

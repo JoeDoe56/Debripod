@@ -80,7 +80,6 @@ from .paths import (
     configure_paths,
     ensure_runtime_cache_dirs,
     migrate_legacy_runtime_caches,
-    transcode_cache_dir,
 )
 from .Routes import icons as icons_module
 from .Routes.icons import register_icon_routes
@@ -170,17 +169,7 @@ from .playback.state import (
     media_progress_for,
     save_playback_state_best_effort,
 )
-from .playback.transcoding import (
-    _browser_compatible_for_target,
-    _build_smart_transcode_args,
-    _build_transcode_args,
-    _build_transmux_args,
-    _primary_stream_info,
-    configure_transcoding,
-    last_ffmpeg_error,
-    lock_for_key,
-    transcode_if_needed,
-)
+from .playback.hls import configure_hls
 from .playback.probe import configure_probe, ffprobe_json, run_cmd
 from .storage.library import finish_full_reindex
 from .storage.legacy_import import migrate_runtime_json, run_startup_import_once
@@ -269,10 +258,9 @@ configure_metadata(ffmpeg_path_provider=lambda: FFMPEG_PATH)
 configure_library_index(progress_provider=lambda root_id, rel: media_progress_for(root_id, rel))
 configure_probe(ffprobe_path_provider=lambda: FFPROBE_PATH)
 configure_paths()
-configure_transcoding(
-    audio_transcode_provider=lambda: AUDIO_TRANSCODE,
+configure_hls(
     ffmpeg_path_provider=lambda: FFMPEG_PATH,
-    video_browser_target_ext_provider=lambda: VIDEO_BROWSER_TARGET_EXT,
+    cache_dir_provider=lambda: os.path.join(cache_dir(), "hls"),
 )
 configure_lastfm(
     api_key=LASTFM_API_KEY,

@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 
 from .runtime_state import *
-from .runtime_video_post import *
 from .Services.youtube import validate_ytdlp_output, ytdlp_format_selectors
 
 YTDLP_PROCESS_SEMAPHORE = threading.BoundedSemaphore(2)

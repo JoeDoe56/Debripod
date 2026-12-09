@@ -52,6 +52,11 @@ test("normal wheel layout expands when the stack and square wheel well do not fi
   assert.equal(layout.fits, false);
 });
 
+test("normal wheel layout expands when the well is shorter than the wheel", () => {
+  assert.equal(normalWheelWellLayout(rect(0, 0, 440, 844), rect(184, 6, 72, 48), 48, 6, 270).fits, true);
+  assert.equal(normalWheelWellLayout(rect(0, 0, 440, 700), rect(184, 6, 72, 48), 48, 6, 270).fits, false);
+});
+
 test("a centered wheel may meet both side edges without forcing expansion", () => {
   const geometry = {
     ...base,
