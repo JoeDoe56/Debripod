@@ -2,7 +2,7 @@ from pathlib import Path
 
 from debripod.runtime_routes import _coerce_advanced_ui_defaults, _coerce_glass_defaults
 from debripod import settings as settings_module
-from debripod.settings import DEVICE_SETTING_KEYS, SETTING_DESCRIPTORS, DEFAULT_UI_SETTINGS, migrate_owner_server_settings, normalize_settings, ui_setting_updates
+from debripod.settings import DEVICE_SETTING_KEYS, SETTING_DESCRIPTORS, DEFAULT_UI_SETTINGS, migrate_owner_server_settings, normalize_settings
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -35,9 +35,6 @@ def test_device_ui_settings_have_explicit_descriptors_and_never_normalize_as_ser
 def test_retired_animation_keys_are_removed_from_defaults_and_legacy_updates():
     assert "pageTransition" not in DEFAULT_UI_SETTINGS["animationFps"]
     assert "rowExpansion" not in DEFAULT_UI_SETTINGS["animationFps"]
-    updates = ui_setting_updates({"animationFps": {"pageTransition": 30, "rowExpansion": 120}})
-    assert "UI_ANIMATION_PAGE_TRANSITION_FPS" not in updates
-    assert "UI_ANIMATION_ROW_EXPANSION_FPS" not in updates
 
 
 def test_remote_torrent_setting_accepts_only_the_seven_fixed_adapters():

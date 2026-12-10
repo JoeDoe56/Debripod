@@ -9,7 +9,6 @@ from ..Services.search.relevance import (
     assess_match,
     extract_season_episode,
     normalize_search_text,
-    tokens,
 )
 
 
@@ -18,8 +17,6 @@ MOVIE_SIGNALS = {"movie", "film", "show", "series", "season", "episode", "1080p"
 VIDEO_PHRASES = {"how to", "tutorial", "review", "explained", "interview", "podcast", "trailer", "clip", "performance", "live performance", "news", "behind the scenes", "demo", "walkthrough", "guide"}
 
 
-def tokenize_search_query(q: str) -> list[str]:
-    return tokens(q, remove_format_noise=False)
 
 
 def infer_query_intent(q: str, *, library_hits: list[dict] | None = None) -> dict[str, float]:

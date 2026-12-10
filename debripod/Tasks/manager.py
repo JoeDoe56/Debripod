@@ -63,8 +63,6 @@ class Task:
     current_done: int = 0
     current_total: Optional[int] = None
 
-    # Video auto transcode (download time) status
-
     downloads_complete: bool = False
     cancel_event: threading.Event = field(default_factory=threading.Event)
 
@@ -126,11 +124,7 @@ def configure_task_manager(
 
 
 def _soulseek_service_for_task(task: Task) -> Any:
-    try:
-        return _soulseek_service_provider(str(getattr(task, "owner_user_id", "") or ""))
-    except TypeError:
-        # Compatibility for integrations that have not yet accepted user IDs.
-        return _soulseek_service_provider()  # type: ignore[call-arg]
+    return _soulseek_service_provider(str(getattr(task, "owner_user_id", "") or ""))
 
 
 def set_task(task_id: str, **kwargs: Any) -> None:
@@ -307,12 +301,6 @@ def task_belongs_to_user(task_id: str, user_id: str) -> bool:
     with TASKS_LOCK:
         t = TASKS.get(task_id)
         return bool(t and str(getattr(t, "owner_user_id", "") or "").strip() == clean_user_id)
-
-
-# Compatibility imports for third-party task workers. Application request
-# routes use the explicit immutable-ID helpers above.
-list_tasks_for_owner = list_tasks_for_user
-task_belongs_to_owner = task_belongs_to_user
 
 
 def cancel_task(task_id: str) -> bool:

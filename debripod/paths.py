@@ -19,9 +19,6 @@ RUNTIME_CACHE_SUBDIRS = (
 )
 
 
-def configure_paths() -> None:
-    """Retained as a no-argument startup hook for compatibility."""
-    return None
 
 
 def cache_dir() -> str:

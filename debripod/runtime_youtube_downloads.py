@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import re
-
 from .runtime_state import *
 from .Services.youtube import validate_ytdlp_output, ytdlp_format_selectors
 from .event_log import emit as _emit_event, progress_milestone
@@ -42,42 +40,6 @@ def _youtube_ytdlp_parse_speed(raw: Any) -> float:
         return 0.0
 
 
-def _youtube_find_downloaded_path(task_dir: str, base_title: str, preferred_ext: str = '', media: str = '', expected_duration: float = 0.0) -> str:
-    folder = str(task_dir or '').strip() or '.'
-    stem = sanitize_filename(str(base_title or 'youtube'))
-    pref = str(preferred_ext or '').strip().lower().lstrip('.')
-    try:
-        names = sorted(os.listdir(folder), key=lambda x: os.path.getmtime(os.path.join(folder, x)), reverse=True)
-    except Exception:
-        return ''
-    preferred = []
-    fallback = []
-    for name in names:
-        if name != stem and not name.startswith(stem + '.'):
-            continue
-        if name.count('.') != stem.count('.') + 1:
-            continue
-        if any(token in name.lower() for token in ('.part', '.ytdl', '.tmp', '.temp')):
-            continue
-        if any(re.fullmatch(r'f[0-9a-z]+', part) for part in name.lower().split('.')[1:-1]):
-            continue
-        cand = os.path.join(folder, name)
-        if not os.path.isfile(cand):
-            continue
-        try:
-            validate_ytdlp_output(cand, media=media, expected_duration=expected_duration)
-        except Exception:
-            continue
-        ext = os.path.splitext(name)[1].lstrip('.').lower()
-        if pref and ext == pref:
-            preferred.append(cand)
-        else:
-            fallback.append(cand)
-    if preferred:
-        return preferred[0]
-    if fallback:
-        return fallback[0]
-    return ''
 
 
 def _youtube_execute_process(task_id: str, file_id: str, args: list, entry: Dict[str, Any], seq: int, total_count: int) -> tuple:

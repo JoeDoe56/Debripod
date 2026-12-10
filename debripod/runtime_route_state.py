@@ -7,8 +7,6 @@ from .Services.youtube import YTDLP_QUALITY_TARGETS
 from .user_runtime import SearchStreamStore, UserRuntime
 
 _LEGACY_STREAM_STORE = SearchStreamStore()
-SEARCH_STREAMS = _LEGACY_STREAM_STORE.sessions
-SEARCH_STREAMS_LOCK = _LEGACY_STREAM_STORE.lock
 
 MCP_SESSIONS: Dict[str, Dict[str, Any]] = {}
 MCP_SESSIONS_LOCK = threading.Lock()
@@ -316,12 +314,6 @@ async def _engine_prepare_stream_session(payload: dict, http, runtime: UserRunti
 
 
 
-def build_task_dir(task_id: str, title: str) -> str:
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    base = sanitize_folder_name(title)
-    folder = f"{stamp}_{base}_{task_id[:6]}"
-    folder = sanitize_folder_name(folder)
-    return os.path.join(DOWNLOAD_DIR, folder)
 
 
 

@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import re
 import threading
 import time
-import xml.etree.ElementTree as ET
-from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import quote
+from typing import Any, Callable, Dict, List, Tuple
 
-from ..Library.search_cache import _SEARCH_DISK_LOCK, _disk_cache_get, _disk_cache_set, _make_search_cache_key
 from ..paths import cache_dir
 from ..playback.probe import ffprobe_json, run_cmd
 from ..utils import human_bytes, sha1_text
@@ -78,19 +74,6 @@ def _youtube_watch_url(video_id: str) -> str:
     return f"{_youtube_web_base()}/watch?v={vid}" if vid else ""
 
 
-def _youtube_channel_url(channel_id: str = "", handle: str = "", browse_url: str = "") -> str:
-    base = _youtube_web_base()
-    if browse_url:
-        if browse_url.startswith("http://") or browse_url.startswith("https://"):
-            return browse_url
-        return base + browse_url
-    h = str(handle or "").strip()
-    cid = str(channel_id or "").strip()
-    if h:
-        return base + ("/" + h.lstrip("@") if h.startswith("/") else ("/" + h if h.startswith("@") else "/@" + h))
-    if cid:
-        return f"{base}/channel/{cid}"
-    return base
 
 
 
@@ -103,163 +86,18 @@ def _youtube_channel_url(channel_id: str = "", handle: str = "", browse_url: str
 
 
 
-def _youtube_channel_feed_url(channel_id: str) -> str:
-    return f'{_youtube_web_base()}/feeds/videos.xml?channel_id={quote(str(channel_id or "").strip())}'
 
 
-def _youtube_format_upload_date(raw: Any) -> str:
-    s = str(raw or "").strip()
-    if len(s) == 8 and s.isdigit():
-        return f"{s[0:4]}-{s[4:6]}-{s[6:8]}"
-    return s
 
 
 def _run_ytdlp(args: List[str]) -> Tuple[int, str, str]:
     return run_cmd([_ytdlp_cmd_provider()] + list(args or []))
 
 
-def _youtube_channel_entries_from_ytdlp(channel_id: str, limit: Optional[int] = None) -> List[dict]:
-    cid = str(channel_id or "").strip()
-    if not cid:
-        return []
-    args = ["-J", "--flat-playlist", "--playlist-items", "1:2147483647", _youtube_channel_url(cid) + "/videos"]
-    code, out, err = _run_ytdlp(args)
-    if code != 0:
-        raise RuntimeError((err or out or "yt-dlp channel browse failed").strip())
-    try:
-        data = json.loads(out or "{}")
-    except Exception:
-        raise RuntimeError("yt-dlp channel browse returned invalid json")
-    entries = data.get("entries")
-    if not isinstance(entries, list):
-        return []
-    channel_name = str(data.get("channel") or data.get("uploader") or data.get("title") or "").strip()
-    channel_url = str(data.get("channel_url") or _youtube_channel_url(cid)).strip()
-    out_items: List[dict] = []
-    max_items = int(limit if limit is not None else _channel_browse_limit_provider() or 0)
-    for ent in entries:
-        if not isinstance(ent, dict):
-            continue
-        vid = str(ent.get("id") or ent.get("video_id") or "").strip()
-        if not vid:
-            url = str(ent.get("url") or "").strip()
-            if "watch?v=" in url:
-                vid = url.split("watch?v=", 1)[1].split("&", 1)[0].strip()
-        if not vid:
-            continue
-        title = str(ent.get("title") or "").strip() or "YouTube video"
-        published = _youtube_format_upload_date(ent.get("upload_date") or ent.get("release_date") or ent.get("timestamp") or "")
-        duration = ent.get("duration")
-        length = ""
-        try:
-            if duration is not None:
-                secs = int(float(duration))
-                h = secs // 3600
-                m = (secs % 3600) // 60
-                s = secs % 60
-                length = f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
-        except Exception:
-            length = str(ent.get("duration_string") or "").strip()
-        if not length:
-            length = str(ent.get("duration_string") or "").strip()
-        view_count = ""
-        try:
-            vc = ent.get("view_count")
-            if vc is not None and str(vc).strip() != "":
-                view_count = f"{int(vc):,} views"
-        except Exception:
-            view_count = str(ent.get("view_count") or "").strip()
-        thumb = ""
-        thumbs = ent.get("thumbnails")
-        if isinstance(thumbs, list) and thumbs:
-            last = thumbs[-1] or {}
-            if isinstance(last, dict):
-                thumb = str(last.get("url") or "").strip()
-        if not thumb:
-            thumb = str(ent.get("thumbnail") or "").strip()
-        chan = str(ent.get("channel") or ent.get("uploader") or channel_name).strip()
-        chan_id = str(ent.get("channel_id") or cid).strip() or cid
-        out_items.append({
-            "video_id": vid,
-            "url": _youtube_watch_url(vid),
-            "title": title,
-            "channel": chan,
-            "channel_id": chan_id,
-            "channel_url": str(ent.get("channel_url") or channel_url or _youtube_channel_url(chan_id)).strip(),
-            "browse_url": "",
-            "handle": "",
-            "length": length,
-            "published": published,
-            "view_count": view_count,
-            "thumbnail": thumb,
-            "description": str(ent.get("description") or "").strip(),
-        })
-        if max_items > 0 and len(out_items) >= max_items:
-            break
-    return out_items
 
 
-async def _youtube_channel_entries_from_feed(channel_id: str, limit: Optional[int] = None) -> List[dict]:
-    cid = str(channel_id or "").strip()
-    if not cid:
-        return []
-    body = await _youtube_http().text(
-        "GET",
-        _youtube_channel_feed_url(cid),
-        headers=_request_headers_provider(),
-        timeout=_timeout_provider(),
-    )
-    root = ET.fromstring(body)
-    ns = {
-        "atom": "http://www.w3.org/2005/Atom",
-        "yt": "http://www.youtube.com/xml/schemas/2015",
-        "media": "http://search.yahoo.com/mrss/",
-    }
-    out: List[dict] = []
-    max_items = int(limit if limit is not None else _channel_browse_limit_provider() or 0)
-    for entry in root.findall("atom:entry", ns):
-        vid = (entry.findtext("yt:videoId", default="", namespaces=ns) or "").strip()
-        title = (entry.findtext("atom:title", default="", namespaces=ns) or "").strip()
-        author = (entry.findtext("atom:author/atom:name", default="", namespaces=ns) or "").strip()
-        published = (entry.findtext("atom:published", default="", namespaces=ns) or "").strip()
-        media_group = entry.find("media:group", ns)
-        desc = ""
-        thumb = ""
-        if media_group is not None:
-            desc = (media_group.findtext("media:description", default="", namespaces=ns) or "").strip()
-            thumb_el = media_group.find("media:thumbnail", ns)
-            if thumb_el is not None:
-                thumb = str(thumb_el.attrib.get("url") or "").strip()
-        if not vid:
-            continue
-        out.append({
-            "video_id": vid,
-            "url": _youtube_watch_url(vid),
-            "title": title or "YouTube video",
-            "channel": author,
-            "channel_id": cid,
-            "channel_url": _youtube_channel_url(cid),
-            "browse_url": "",
-            "handle": "",
-            "length": "",
-            "published": published.replace("T", " ").replace("Z", " UTC"),
-            "view_count": "",
-            "thumbnail": thumb,
-            "description": desc,
-        })
-        if max_items > 0 and len(out) >= max_items:
-            break
-    return out
 
 
-async def youtube_channel_videos(channel_id: str, limit: Optional[int] = None) -> List[dict]:
-    try:
-        items = await asyncio.to_thread(_youtube_channel_entries_from_ytdlp, channel_id, limit)
-        if items:
-            return items
-    except Exception:
-        pass
-    return await _youtube_channel_entries_from_feed(channel_id, limit)
 
 
 def _ytdlp_ffmpeg_location() -> str:

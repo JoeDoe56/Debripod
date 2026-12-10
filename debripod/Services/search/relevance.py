@@ -213,5 +213,3 @@ def is_clearly_unrelated(query: Any, result: Mapping[str, Any] | Any, *, return_
     return (assessment.unrelated, assessment.code) if return_reason else assessment.unrelated
 
 
-def match_explanation(query: Any, result: Mapping[str, Any] | Any) -> str:
-    return assess_match(query, result).code

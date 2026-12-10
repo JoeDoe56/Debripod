@@ -6,10 +6,7 @@ from typing import Callable, Optional
 
 from ..utils import sha1_text
 from .library_db import (
-    clear_search_cache,
     load_search_cache,
-    load_search_history,
-    record_search_history_row,
     save_search_cache,
 )
 
@@ -55,28 +52,9 @@ def _disk_cache_set(key: str, engine: str, q: str, extra: Optional[dict], payloa
     )
 
 
-def record_search_history(q: str, engine: str, cache_key: str) -> None:
-    eng = (engine or "").strip().lower()
-    if eng not in ("soulseek", "ytdlp", "torrents", "combined"):
-        return
-    record_search_history_row(q, eng, cache_key, max_items=int(_history_max_items_provider() or 0))
 
 
-def search_history() -> list[dict]:
-    allowed = {"soulseek", "ytdlp", "torrents", "combined"}
-    out = []
-    for item in load_search_history(int(_history_max_items_provider() or 0)):
-        q = str(item.get("q") or "").strip()
-        eng = str(item.get("engine") or "").strip().lower()
-        key = str(item.get("cache_key") or "").strip()
-        if q and key and eng in allowed:
-            out.append({"q": q, "engine": eng, "cache_key": key, "ts": float(item.get("ts") or 0.0)})
-    return out
 
 
-def _load_search_history() -> list[dict]:
-    return search_history()
 
 
-def clear_search_history_and_cache() -> None:
-    clear_search_cache()

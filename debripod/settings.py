@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import secrets
 import hashlib
 import shutil
 import sys
@@ -132,7 +131,6 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {'APP_NAME': 'DebriPod',
  'SETUP_SKIPPED_SERVICES': {}}
 
 APP_SETTING_KEYS = set(DEFAULT_APP_SETTINGS)
-NON_PERSISTED_APP_SETTING_KEYS: set[str] = set()
 SECRET_SETTING_KEYS = {
     "REAL_DEBRID_API_KEY",
     "ALLDEBRID_API_KEY",
@@ -165,10 +163,6 @@ SETTING_DESCRIPTORS: dict[str, dict[str, str]] = {
 }
 
 
-def setting_scope(key: str) -> str | None:
-    """Return the explicit persistence scope for a known setting key."""
-    descriptor = SETTING_DESCRIPTORS.get(str(key or "").upper())
-    return str(descriptor.get("scope")) if descriptor else None
 
 def _user_settings_path(username: str) -> Path:
     raw = str(username or "").strip().lower()
@@ -248,13 +242,6 @@ def migrate_owner_server_settings(
     return changed
 
 
-def ui_setting_updates(value: Any) -> dict[str, Any]:
-    src = value if isinstance(value, dict) else {}
-    text = src.get("textModes") if isinstance(src.get("textModes"), dict) else {}
-    animation = src.get("animationFps") if isinstance(src.get("animationFps"), dict) else {}
-    glass = src.get("liquidGlassElements") if isinstance(src.get("liquidGlassElements"), dict) else {}
-    out = {"UI_VISUALIZER": src.get("visualizer"), "UI_VISUALIZER_MAX_BRIGHTNESS_PCT": src.get("visualizerMaxBrightnessPct"), "UI_VISUALIZER_FPS_LOCK": src.get("visualizerFpsLock"), "UI_VISUALIZER_ROTATIONS_PER_TRACK": src.get("visualizerRotationsPerTrack"), "UI_TEXT_TRANSPARENCY": src.get("textTransparency"), "UI_PERFORMANCE_OVERLAY_TEXT": src.get("performanceOverlayText"), "UI_CENTER_BOUNCE_AMOUNT": src.get("centerBounceAmount"), "UI_CENTER_BOUNCE_DURATION": src.get("centerBounceDuration"), "UI_CENTER_BOUNCE_OVERSHOOT": src.get("centerBounceOvershoot"), "UI_WHEEL_CLICK_TILT_AMOUNT": src.get("wheelClickTiltAmount"), "UI_WHEEL_TILT_RAMP_DURATION": src.get("wheelTiltRampDuration"), "UI_WHEEL_TILT_RELEASE_DURATION": src.get("wheelTiltReleaseDuration"), "UI_INFO_PILL_DARK_MULTIPLIER": src.get("infoPillDarkMultiplier"), "UI_INFO_PILL_LIGHT_MULTIPLIER": src.get("infoPillLightMultiplier"), "UI_TEXT_WHEEL_LABELS": text.get("wheelLabels"), "UI_TEXT_PATH_PILL": text.get("pathPill"), "UI_TEXT_INFO_PILL": text.get("infoPill"), "UI_TEXT_ROWS": text.get("rows"), "UI_TEXT_ROW_PILLS": text.get("rowPills"), "UI_TEXT_SELECTED_ROW": text.get("selectedRow"), "UI_TEXT_SELECTED_ROW_PILLS": text.get("selectedRowPills"), "UI_ANIMATION_SELECTED_ROW_FPS": animation.get("selectedRow"), "UI_ANIMATION_WHEEL_TILT_FPS": animation.get("wheelTilt"), "UI_ANIMATION_LIBRARY_LIST_FPS": animation.get("libraryList"), "UI_ANIMATION_INFO_PILL_FPS": animation.get("infoPill"), "UI_ANIMATION_PATH_PILL_FPS": animation.get("pathPill"), "UI_ANIMATION_ROW_INSERTION_FPS": animation.get("rowInsertion"), "UI_GLASS_LIBRARY_LIST": glass.get("libraryList"), "UI_GLASS_WHEEL": glass.get("wheel"), "UI_GLASS_PATH_PILL": glass.get("pathPill"), "UI_GLASS_INFO_PILL": glass.get("infoPill"), "UI_GLASS_LIST_PILLS": glass.get("listPills"), "UI_GLASS_SELECTED_ROW": glass.get("selectedRow")}
-    return {key: item for key, item in out.items() if item is not None}
 
 
 def _settings_path(user_id: str | None = None) -> Path:
@@ -349,7 +336,6 @@ def _persistable_settings(data: dict[str, Any]) -> dict[str, Any]:
     return {
         key: value for key, value in data.items()
         if key in USER_SETTING_KEYS
-        and key not in NON_PERSISTED_APP_SETTING_KEYS
         and key not in SECRET_SETTING_KEYS
     }
 
@@ -495,7 +481,7 @@ def ensure_app_settings(
         normalized.update(load_server_settings(defaults_overrides))
     persisted = _persistable_settings(normalized) if scope else {
         key: value for key, value in normalized.items()
-        if key not in NON_PERSISTED_APP_SETTING_KEYS and key not in SECRET_SETTING_KEYS and key not in DEVICE_SETTING_KEYS
+        if key not in SECRET_SETTING_KEYS and key not in DEVICE_SETTING_KEYS
     }
     if changed or persisted != raw:
         settings_repository.save(persisted, scope)
@@ -522,7 +508,7 @@ def save_app_settings(
     _save_secret_updates(updates, current, scope)
     for key, value in (updates or {}).items():
         key_upper = str(key).upper()
-        if key_upper in USER_SETTING_KEYS and key_upper not in NON_PERSISTED_APP_SETTING_KEYS and key_upper not in SECRET_SETTING_KEYS:
+        if key_upper in USER_SETTING_KEYS and key_upper not in SECRET_SETTING_KEYS:
             current[key_upper] = _coerce_setting(key_upper, value)
     current = normalize_settings(current, user_id=scope, defaults_overrides=defaults_overrides)
     settings_repository.save(_persistable_settings(current), scope)
@@ -560,9 +546,6 @@ def executable_status(name_or_path: str) -> dict[str, Any]:
     }
 
 
-def reset_mcp_token(startup_config: dict[str, Any]) -> dict[str, Any]:
-    startup_config["MCP_TOKEN"] = secrets.token_urlsafe(48)
-    return startup_config
 
 
 def pick_system_path(kind: str = "directory") -> str:

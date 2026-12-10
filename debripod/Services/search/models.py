@@ -79,13 +79,6 @@ class SearchResult:
         if not isinstance(self.provider_data, dict):
             raise TypeError("provider_data must be a mapping")
 
-    @classmethod
-    def from_dict(cls, value: dict[str, Any]) -> "SearchResult":
-        known = set(cls.__dataclass_fields__)
-        unknown = set(value) - known
-        if unknown:
-            raise ValueError("Unknown top-level search result field(s): " + ", ".join(sorted(unknown)))
-        return cls(**value)
 
     def to_dict(self) -> dict[str, Any]:
         return _json_safe(asdict(self))

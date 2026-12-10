@@ -100,8 +100,3 @@ def torrent_dedupe_key(result: Mapping[str, Any] | Any) -> str:
     return "torrent-magnet:" + magnet if magnet else ""
 
 
-# Short aliases are convenient for provider implementations and tests.
-library_identity = library_result_id
-soulseek_identity = soulseek_result_id
-torrent_identity = torrent_result_id
-youtube_identity = youtube_result_id

@@ -89,14 +89,6 @@ def run_startup_import_once() -> dict[str, dict[str, int]]:
         return imported
 
 
-def import_json_file(conn: sqlite3.Connection, path: Path, kind: str, callback) -> bool:
-    if not path.is_file() or _recorded(conn, path):
-        return False
-    with path.open("r", encoding="utf-8") as handle:
-        value = json.load(handle)
-    callback(value)
-    _finish(conn, path, kind, {"records": len(value) if hasattr(value, "__len__") else 1})
-    return True
 
 
 def read_json(path: str | Path) -> Any:

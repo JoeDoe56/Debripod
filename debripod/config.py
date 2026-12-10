@@ -32,11 +32,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 CONFIG_KEYS = {"PORT", "USERS", "ENABLE_MCP", "MCP_TOKEN", "SETUP_COMPLETE"} | APP_SETTING_KEYS
 
-SECRET_KEYS = {
-    "REAL_DEBRID_API_KEY", "ALLDEBRID_API_KEY", "PREMIUMIZE_API_KEY", "TORBOX_API_KEY",
-    "SOULSEEK_USERNAME", "SOULSEEK_PASSWORD",
-    "LASTFM_API_KEY", "LASTFM_API_SECRET", "LASTFM_SESSION_KEY", "MCP_TOKEN",
-}
 
 
 def load_default_app_config_overrides(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
@@ -124,16 +119,6 @@ def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
     return data
 
 
-def _config_write_path(path: str | os.PathLike[str] | None = None) -> Path:
-    if path:
-        return Path(os.path.expandvars(os.path.expanduser(str(path))))
-    env_path = os.environ.get("DEBRIPOD_CONFIG")
-    if env_path:
-        return Path(os.path.expandvars(os.path.expanduser(env_path)))
-    for candidate in DEFAULT_CONFIG_PATHS:
-        if candidate.is_file():
-            return candidate
-    return DEFAULT_CONFIG_PATHS[0]
 
 
 def save_config(data: dict[str, Any], path: str | os.PathLike[str] | None = None) -> Path:
@@ -226,9 +211,3 @@ def apply_config_to_module(module_globals: MutableMapping[str, Any], path: str |
     return applied
 
 
-def redacted(config: dict[str, Any]) -> dict[str, Any]:
-    out = dict(config)
-    for key in SECRET_KEYS:
-        if out.get(key):
-            out[key] = "***"
-    return out

@@ -37,9 +37,6 @@ def create_user(username: str, password_hash: str, *, role: str = "user") -> dic
     return item
 
 
-def update_password_hash(user_id: str, password_hash: str) -> None:
-    with database() as conn:
-        conn.execute("UPDATE users SET password_hash=?,updated_at=? WHERE user_id=?", (str(password_hash or ""), time.time(), str(user_id or "")))
 
 
 def update_username(user_id: str, username: str) -> None:
@@ -47,11 +44,6 @@ def update_username(user_id: str, username: str) -> None:
         conn.execute("UPDATE users SET username=?,updated_at=? WHERE user_id=?", (str(username or "").strip(), time.time(), str(user_id or "")))
 
 
-def set_role(user_id: str, role: str) -> None:
-    if role not in {"owner", "user"}:
-        raise ValueError("Invalid role")
-    with database() as conn:
-        conn.execute("UPDATE users SET role=?,updated_at=? WHERE user_id=?", (role, time.time(), str(user_id or "")))
 
 
 def delete_user(user_id: str) -> None:

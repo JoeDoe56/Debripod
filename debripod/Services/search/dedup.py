@@ -117,8 +117,6 @@ class TorrentAccumulator:
     def ingest(self, result: Any) -> dict[str, Any]:
         return self.upsert(result)[0]
 
-    def seed(self, results: list[Any]) -> list[dict[str, Any]]:
-        return [self.ingest(result) for result in results]
 
     def values(self) -> list[dict[str, Any]]:
         return [self.rows[key] for key in self.order]
@@ -138,8 +136,6 @@ def deduplicate_torrents(results: list[Any]) -> list[dict[str, Any]]:
     return output
 
 
-merge_youtube_duplicates = deduplicate_youtube
-merge_torrent_duplicates = deduplicate_torrents
 
 
 class IncrementalDeduplicator:

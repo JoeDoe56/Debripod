@@ -298,7 +298,6 @@ async def worker(task_id: str) -> None:
         if not selected_ids:
             preview = preview or await provider.refresh_preview(provider_task_id)
             selected_ids = [item.file_id for item in preview.files]
-        set_task(task_id, state="selecting", message="Selecting files")
         set_task(task_id, state="waiting", message="Waiting for debrid provider to cache the torrent")
         async with DEBRID_API_SEMAPHORE:
             files = await provider.prepare_selected_files(

@@ -22,11 +22,8 @@ from .Library.search_cache import (
     _SEARCH_DISK_LOCK,
     _disk_cache_get,
     _disk_cache_set,
-    _load_search_history,
     _make_search_cache_key,
-    clear_search_history_and_cache,
     configure_search_cache,
-    record_search_history,
 )
 from .Library.playlists import (
     add_tracks_to_playlist,
@@ -77,7 +74,6 @@ from .media_types import (
 from .paths import (
     art_cache_dir,
     cache_dir,
-    configure_paths,
     ensure_runtime_cache_dirs,
     migrate_legacy_runtime_caches,
 )
@@ -259,7 +255,6 @@ configure_soulseek_module(
 configure_metadata(ffmpeg_path_provider=lambda: FFMPEG_PATH)
 configure_library_index(progress_provider=lambda root_id, rel: media_progress_for(root_id, rel))
 configure_probe(ffprobe_path_provider=lambda: FFPROBE_PATH)
-configure_paths()
 configure_hls(
     ffmpeg_path_provider=lambda: FFMPEG_PATH,
     cache_dir_provider=lambda: os.path.join(cache_dir(), "hls"),

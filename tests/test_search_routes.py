@@ -41,7 +41,6 @@ async def _request(monkeypatch, path: str):
     monkeypatch.setattr(routes, "user_runtime_for", lambda _request: user_runtime)
     monkeypatch.setattr(routes, "_disk_cache_get", lambda key: cache_keys.append(key) or None)
     monkeypatch.setattr(routes, "library_root_versions", lambda: {})
-    monkeypatch.setattr(routes, "record_search_history", lambda *_args, **_kwargs: None)
     app = web.Application()
     app.router.add_get("/api/libsearch/combined", routes.api_libsearch_combined)
     client = TestClient(TestServer(app))

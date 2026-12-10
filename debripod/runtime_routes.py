@@ -43,7 +43,7 @@ from .factory import AppServices, SERVICES_KEY, json_response, security_headers_
 from .auth import _csrf_token, auth_middleware, current_user, is_owner, register_auth_routes
 from .Routes.notifications import register_notification_routes
 from .Routes.lyrics import register_lyrics_routes
-from .config import _coerce_config_value, ensure_startup_security_config, load_default_app_config_overrides, save_config, save_default_app_config_overrides
+from .config import ensure_startup_security_config, load_default_app_config_overrides, save_config, save_default_app_config_overrides
 from .Library.library_db import clear_search_history, load_folder_entries, load_palette, load_palette_for_media, load_search_history, load_visualizer_analysis_for_media, record_search_history_row, save_folder_entries, save_palette
 from .Library.index import build_index_for_root, queue_audio_analysis_warm, set_index_cache
 from .Library.metadata import art_identity_for_media, file_meta_cached, load_visualizer_art, warm_visualizer_art
@@ -187,8 +187,6 @@ def _download_folder_refused(request: web.Request | None, path: str) -> bool:
     return not path_allowed_for_user(path, False, allowed)
 
 
-def _request_roots(request: web.Request) -> list[tuple[str, str, str, str]]:
-    return roots(_current_user_id(request))
 
 
 def _request_root_by_id(request: web.Request, root_id: str):
@@ -758,65 +756,6 @@ async def api_libsearch_soulseek_start(request: web.Request):
 
     return json_response(ok=True, q=q, cache_key=cache_key, sid=sid, rev=0, done=False, slsk_users=[], file_count=0, dir_count=0, error="", changed=True)
 
-async def api_libsearch_soulseek_poll(request: web.Request):
-    sid = (request.query.get("sid") or "").strip()
-    if not sid:
-        return json_response(ok=False, error="Missing sid", done=True)
-
-    try:
-        want_rev = int(request.query.get("rev") or 0)
-    except Exception:
-        want_rev = 0
-
-    svc = user_runtime_for(request).soulseek_service
-    if not svc:
-        return json_response(ok=False, error="Soulseek service is not ready", done=True)
-    snap = svc.search_session_snapshot(sid)
-    if not snap:
-        return json_response(ok=False, error="Unknown sid", done=True)
-
-    svc.touch_search_session(sid)
-
-    rev = int(snap.get("rev") or 0)
-    done = bool(snap.get("done"))
-    err = str(snap.get("error") or "")
-    file_count = int(snap.get("file_count") or 0)
-    dir_count = int(snap.get("dir_count") or 0)
-
-    changed = (rev != want_rev) or done
-
-    slsk_users = []
-    if changed:
-        slsk_users = _slsk_group_snapshot_to_users(snap, user_runtime_for(request).user_id)
-
-    if done and not err:
-        # Persist to disk cache for fast repeat loads
-        cache_key = str(snap.get("cache_key") or "")
-        q = str(snap.get("q") or "")
-        extra: Dict[str, Any] = {}
-        payload = {
-            "slsk_users": slsk_users,
-            "file_count": file_count,
-            "dir_count": dir_count,
-        }
-        try:
-            with _SEARCH_DISK_LOCK:
-                _disk_cache_set(cache_key, "soulseek", q, extra, payload)
-        except Exception:
-            pass
-
-    return json_response(
-        ok=True,
-        sid=sid,
-        cache_key=str(snap.get("cache_key") or ""),
-        rev=rev,
-        changed=changed,
-        done=done,
-        error=err,
-        slsk_users=slsk_users,
-        file_count=file_count,
-        dir_count=dir_count,
-    )
 
 async def api_libsearch_soulseek(request: web.Request):
     q = (request.query.get("q") or "").strip()
@@ -2146,26 +2085,6 @@ def _coerce_advanced_ui_defaults(raw: Any, glass: dict[str, Any]) -> dict[str, A
     }
 
 
-def _coerce_app_default_overrides(raw: Any) -> dict[str, Any]:
-    source = raw if isinstance(raw, dict) else {}
-    skip = set(SECRET_SETTING_KEYS) | {
-        "LIBRARY_FOLDERS",
-        "SETUP_SKIPPED_SERVICES",
-        "SETUP_WIZARD_COMPLETE",
-    }
-    path_like_suffixes = ("_DIR", "_PATH")
-    out: dict[str, Any] = {}
-    for key, value in source.items():
-        key_upper = str(key).upper()
-        if key_upper not in APP_SETTING_KEYS or key_upper in skip or key_upper.endswith(path_like_suffixes):
-            continue
-        if value == "***":
-            continue
-        try:
-            out[key_upper] = _coerce_config_value(key_upper, value)
-        except Exception:
-            pass
-    return out
 
 
 @routes.get("/api/defaults/diff")

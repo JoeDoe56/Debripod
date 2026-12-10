@@ -37,15 +37,7 @@ def build_search_runtime(
     )
 
 
-def configure_search_runtime(**kwargs: Any) -> SearchRuntime:
-    """Compatibility constructor; search runtimes are no longer global."""
-    return build_search_runtime(**kwargs)
 
 
-def reset_search_runtime() -> None:
-    """Compatibility no-op retained for integrations from pre-runtime builds."""
-    return None
 
 
-def get_search_runtime() -> SearchRuntime:
-    raise RuntimeError("Search runtimes are request/user scoped; pass one explicitly")

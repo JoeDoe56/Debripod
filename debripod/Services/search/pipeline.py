@@ -220,11 +220,5 @@ class SearchPipeline:
         return final
 
 
-async def search_stream(query: str, context: SearchContext, providers: Iterable[SearchProvider] | None = None, *, pipeline: SearchPipeline | None = None):
-    active = pipeline or SearchPipeline(providers or [])
-    async for event in active.search_stream(query, context):
-        yield event
 
 
-async def search_once(query: str, context: SearchContext, providers: Iterable[SearchProvider] | None = None, *, pipeline: SearchPipeline | None = None) -> dict[str, Any]:
-    return await (pipeline or SearchPipeline(providers or [])).search_once(query, context)
