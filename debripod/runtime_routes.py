@@ -1863,6 +1863,18 @@ async def api_settings_export(request: web.Request):
     return json_response({"ok": True, "version": 1, "username": runtime.username, "include_secrets": False, "settings": payload})
 
 
+def _disallowed_folder_setting(key_upper: str, value, is_owner_user: bool) -> bool:
+    """True when a non-owner sets a folder setting to a path outside USER_ALLOWED_FOLDERS."""
+    if is_owner_user or key_upper not in {"LIBRARY_FOLDERS", "DOWNLOAD_DIR", "SOULSEEK_DOWNLOAD_DIR", "YOUTUBE_DOWNLOAD_DIR"}:
+        return False
+    allowed = load_server_settings(_default_app_overrides()).get("USER_ALLOWED_FOLDERS") or []
+    if key_upper == "LIBRARY_FOLDERS":
+        paths = [str(item.get("path") or "") for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+    else:
+        paths = [str(value or "")]
+    return any(p.strip() and not path_allowed_for_user(p, False, allowed) for p in paths)
+
+
 @routes.post("/api/settings/import")
 async def api_settings_import(request: web.Request):
     data = await request.json() or {}
@@ -1883,6 +1895,8 @@ async def api_settings_import(request: web.Request):
             continue
         if key_upper in _OWNER_ONLY_SETTING_KEYS and not server_controls_owner:
             return json_response({"ok": False, "error": "Only the owner can import server endpoint settings."}, status=403)
+        if _disallowed_folder_setting(key_upper, value, server_controls_owner):
+            return json_response({"ok": False, "error": "That folder is outside the folders the owner allows for users."}, status=403)
         if key_upper in SERVER_SETTING_KEYS:
             server_clean[key_upper] = value
         else:
@@ -1918,14 +1932,8 @@ async def api_settings_save(request: web.Request):
             return json_response({"ok": False, "error": "Device settings stay in this browser and cannot be saved to the server."}, status=400)
         if key_upper in _OWNER_ONLY_SETTING_KEYS and not server_controls_owner:
             return json_response({"ok": False, "error": "Only the owner can change server endpoint settings."}, status=403)
-        if key_upper in {"LIBRARY_FOLDERS", "DOWNLOAD_DIR", "SOULSEEK_DOWNLOAD_DIR", "YOUTUBE_DOWNLOAD_DIR"} and not server_controls_owner:
-            allowed = load_server_settings(_default_app_overrides()).get("USER_ALLOWED_FOLDERS") or []
-            if key_upper == "LIBRARY_FOLDERS":
-                paths = [str(item.get("path") or "") for item in value if isinstance(item, dict)] if isinstance(value, list) else []
-            else:
-                paths = [str(value or "")]
-            if any(p.strip() and not path_allowed_for_user(p, False, allowed) for p in paths):
-                return json_response({"ok": False, "error": "That folder is outside the folders the owner allows for users."}, status=403)
+        if _disallowed_folder_setting(key_upper, value, server_controls_owner):
+            return json_response({"ok": False, "error": "That folder is outside the folders the owner allows for users."}, status=403)
         if key_upper not in APP_SETTING_KEYS:
             continue
         if key_upper in SERVER_SETTING_KEYS:

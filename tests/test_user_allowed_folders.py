@@ -153,3 +153,56 @@ def test_mcp_download_refused_for_non_owner_outside_allowed(monkeypatch, allowed
         mcp._mcp_refuse_disallowed_download(user, "")
     mcp._mcp_refuse_disallowed_download(user, str(allowed / "dl"))
     mcp._mcp_refuse_disallowed_download(SimpleNamespace(user_id="o", role="owner"), "/")
+
+
+def _import_client(monkeypatch, allowed, role, saved):
+    from aiohttp.test_utils import TestClient, TestServer
+    monkeypatch.setattr(rr, "current_user", lambda request: SimpleNamespace(user_id="u1", role=role))
+    monkeypatch.setattr(rr, "load_server_settings", lambda *a, **k: {"USER_ALLOWED_FOLDERS": [str(allowed)]})
+    monkeypatch.setattr(rr, "_settings_scope", lambda request: "u1")
+    monkeypatch.setattr(rr, "_persist_app_settings", lambda clean, user_id: saved.append(dict(clean)) or {})
+    monkeypatch.setattr(rr, "_persist_server_settings", lambda server: saved.append(dict(server)))
+    async def noop(*a, **k):
+        return None
+    monkeypatch.setattr(rr, "_invalidate_user_runtimes_for_server_settings", noop)
+    monkeypatch.setattr(rr, "_reload_request_runtime", noop)
+    monkeypatch.setattr(rr, "_kick_library_indexes_from_settings", lambda *a, **k: None)
+    app = web.Application()
+    app.router.add_post("/import", rr.api_settings_import)
+    return app, TestClient, TestServer
+
+
+def test_non_owner_import_of_root_library_folder_is_forbidden(monkeypatch, allowed):
+    saved = []
+    app, TestClient, TestServer = _import_client(monkeypatch, allowed, "user", saved)
+
+    async def scenario():
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            response = await client.post("/import", json={"settings": {"LIBRARY_FOLDERS": [{"path": "/"}]}})
+            assert response.status == 403
+            assert saved == []
+            inside = str(allowed / "music")
+            response = await client.post("/import", json={"settings": {"LIBRARY_FOLDERS": [{"path": inside}]}})
+            assert response.status == 200
+            assert saved and saved[-1]["LIBRARY_FOLDERS"] == [{"path": inside}]
+        finally:
+            await client.close()
+    asyncio.run(scenario())
+
+
+def test_owner_import_of_any_library_folder_is_not_refused(monkeypatch, allowed):
+    saved = []
+    app, TestClient, TestServer = _import_client(monkeypatch, allowed, "owner", saved)
+
+    async def scenario():
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            response = await client.post("/import", json={"settings": {"LIBRARY_FOLDERS": [{"path": "/"}]}})
+            assert response.status == 200
+            assert saved and saved[-1]["LIBRARY_FOLDERS"] == [{"path": "/"}]
+        finally:
+            await client.close()
+    asyncio.run(scenario())
