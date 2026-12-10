@@ -229,6 +229,7 @@
         {key:"DOWNLOAD_DIR", label:"Debrid folder", type:"directory", value:s.DOWNLOAD_DIR},
         {key:"SOULSEEK_DOWNLOAD_DIR", label:"Soulseek folder", type:"directory", value:s.SOULSEEK_DOWNLOAD_DIR},
         {key:"YOUTUBE_DOWNLOAD_DIR", label:"YouTube folder", type:"directory", value:s.YOUTUBE_DOWNLOAD_DIR},
+        {key:"USER_ALLOWED_FOLDERS", label:"Folders users may use", type:"csv_list", value:s.USER_ALLOWED_FOLDERS, ownerOnly:true, sub_label:"Non-owner users can only add library or download folders inside these paths."},
         {key:"REPLACE_ORIGINAL", label:"Replace original", type:"bool", value:s.REPLACE_ORIGINAL, advanced:true}
       ],
       services: [

@@ -41,13 +41,35 @@ def root_id_for_path(path: str) -> str:
     return sha1_text(os.path.realpath(os.path.abspath(str(path or ""))))
 
 
-def _settings_root_specs(settings: dict[str, Any]) -> list[dict[str, Any]]:
+def path_allowed_for_user(path: str, user_is_owner: bool, allowed_folders: Any = ()) -> bool:
+    """Owners may use any path. Other users only paths equal to or inside an owner-allowed folder."""
+    if user_is_owner:
+        return True
+    candidate = os.path.normcase(os.path.realpath(os.path.abspath(str(path or "").strip() or ".")))
+    if not str(path or "").strip():
+        return False
+    for allowed in (allowed_folders or []):
+        base_text = str(allowed or "").strip()
+        if not base_text or not os.path.isabs(base_text):
+            continue
+        base = os.path.normcase(os.path.realpath(os.path.abspath(base_text)))
+        try:
+            if os.path.commonpath([base, candidate]) == base:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _settings_root_specs(settings: dict[str, Any], *, user_is_owner: bool = False, allowed_folders: Any = ()) -> list[dict[str, Any]]:
     parsed: list[tuple[str, str, str, str]] = []
     for spec in (settings.get("LIBRARY_FOLDERS") or []):
         p = _parse_library_folder_spec(spec)
         if not p:
             continue
         name, ap, mode = p
+        if not path_allowed_for_user(ap, user_is_owner, allowed_folders):
+            continue
         parsed.append((name, ap, mode, "library"))
     labels = {"debrid": "Debrid", "soulseek": "Soulseek", "youtube": "YouTube"}
     for source, key in (("debrid", "DOWNLOAD_DIR"), ("soulseek", "SOULSEEK_DOWNLOAD_DIR"), ("youtube", "YOUTUBE_DOWNLOAD_DIR")):
@@ -56,6 +78,8 @@ def _settings_root_specs(settings: dict[str, Any]) -> list[dict[str, Any]]:
         if not clean or not os.path.isabs(clean):
             continue
         ap = os.path.realpath(os.path.abspath(clean))
+        if not path_allowed_for_user(ap, user_is_owner, allowed_folders):
+            continue
         parsed.append((labels.get(source, os.path.basename(ap.rstrip("\\/")) or ap), ap, "metadata", source))
 
     out: list[dict[str, Any]] = []
@@ -69,9 +93,15 @@ def _settings_root_specs(settings: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def sync_user_roots(user_id: str, settings: dict[str, Any]) -> list[str]:
-    """Persist one user's root memberships and preserve shared physical IDs."""
-    return replace_user_library_roots(str(user_id or ""), _settings_root_specs(settings))
+def sync_user_roots(user_id: str, settings: dict[str, Any], *, user_is_owner: bool, allowed_folders: Any = ()) -> list[str]:
+    """Persist one user's root memberships and preserve shared physical IDs.
+
+    Non-owners keep only roots inside the owner-allowed folders; disallowed roots are dropped.
+    """
+    return replace_user_library_roots(
+        str(user_id or ""),
+        _settings_root_specs(settings, user_is_owner=user_is_owner, allowed_folders=allowed_folders),
+    )
 
 
 def roots(user_id: str | None = None) -> List[Tuple[str, str, str, str]]:

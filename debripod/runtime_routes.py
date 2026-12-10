@@ -51,9 +51,10 @@ from .Library.video_parse import duration_text, normalize_show_key, show_keys_cl
 from .Library.library_db import load_show_aliases, save_show_aliases
 from .Library.search_ranker import infer_query_intent, normalize_search_text, rank_combined_results, source_priority_for_intent
 from .Library.search_cache import SEARCH_CACHE_SCHEMA
-from .Library.roots import sync_user_roots
+from .Library.roots import path_allowed_for_user, sync_user_roots
 from .Library.index import stop_index_watcher
 from .storage.tasks import save_task_metadata
+from .storage.users import get_user_by_id
 from .storage.backups import list_backups
 from .storage.database import create_database_backup, restore_database_backup
 from .storage.media_likes import get_media_like, list_media_likes, set_media_like
@@ -64,7 +65,7 @@ from .user_runtime import USER_RUNTIME_KEY, UserRuntime, UserRuntimeRegistry, us
 from .runtime_state import *
 from .runtime_downloads import *
 from .settings import APP_SETTING_KEYS, DEFAULT_APP_SETTINGS, DEFAULT_UI_SETTINGS, DEVICE_SETTING_KEYS, SECRET_SETTING_KEYS, SERVER_SETTING_KEYS, SETTING_DESCRIPTORS, default_app_settings, executable_status, ensure_app_settings, masked_settings, migrate_owner_server_settings, migrate_user_secrets, pick_system_path, save_app_settings, save_server_settings, settings_fingerprint
-from .settings import adopt_global_secrets_for_owner
+from .settings import adopt_global_secrets_for_owner, load_server_settings
 from .playback.state import load_playback_runtime
 from .playback import hls as hls_play
 
@@ -186,7 +187,10 @@ def _request_root_by_id(request: web.Request, root_id: str):
 
 
 def _sync_user_library_roots(user_id: str, settings: dict[str, Any]) -> None:
-    for root_id in sync_user_roots(user_id, settings):
+    user = get_user_by_id(user_id)
+    owner = bool(user and user.get("role") == "owner")
+    allowed = load_server_settings(_default_app_overrides()).get("USER_ALLOWED_FOLDERS") or []
+    for root_id in sync_user_roots(user_id, settings, user_is_owner=owner, allowed_folders=allowed):
         stop_index_watcher(root_id)
 
 
@@ -1899,6 +1903,14 @@ async def api_settings_save(request: web.Request):
             return json_response({"ok": False, "error": "Device settings stay in this browser and cannot be saved to the server."}, status=400)
         if key_upper in _OWNER_ONLY_SETTING_KEYS and not server_controls_owner:
             return json_response({"ok": False, "error": "Only the owner can change server endpoint settings."}, status=403)
+        if key_upper in {"LIBRARY_FOLDERS", "DOWNLOAD_DIR", "SOULSEEK_DOWNLOAD_DIR", "YOUTUBE_DOWNLOAD_DIR"} and not server_controls_owner:
+            allowed = load_server_settings(_default_app_overrides()).get("USER_ALLOWED_FOLDERS") or []
+            if key_upper == "LIBRARY_FOLDERS":
+                paths = [str(item.get("path") or "") for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+            else:
+                paths = [str(value or "")]
+            if any(p.strip() and not path_allowed_for_user(p, False, allowed) for p in paths):
+                return json_response({"ok": False, "error": "That folder is outside the folders the owner allows for users."}, status=403)
         if key_upper not in APP_SETTING_KEYS:
             continue
         if key_upper in SERVER_SETTING_KEYS:
