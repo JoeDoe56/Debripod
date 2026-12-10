@@ -175,6 +175,7 @@ def test_backup_restore_unknown_backup_is_404(monkeypatch):
 
 
 def test_pick_path_runs_off_loop_with_same_shape(monkeypatch):
+    monkeypatch.setattr(rr, "current_user", lambda request: type("Owner", (), {"role": "owner"})())
     _install(monkeypatch)
     seen = []
 
@@ -199,6 +200,7 @@ def test_pick_path_runs_off_loop_with_same_shape(monkeypatch):
 
 
 def test_pick_path_error_is_400_manual(monkeypatch):
+    monkeypatch.setattr(rr, "current_user", lambda request: type("Owner", (), {"role": "owner"})())
     _install(monkeypatch)
 
     def broken(kind="directory"):

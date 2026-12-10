@@ -121,6 +121,12 @@ def _runtime_settings(request: web.Request) -> dict[str, Any]:
     return dict(user_runtime_for(request).settings)
 
 
+# HLS segment/init waits block for up to SEGMENT_WAIT_SECONDS each. They get their own
+# bounded pool so slow players cannot exhaust the default executor used by everything else.
+_HLS_WAIT_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=16, thread_name_prefix="debripod-hls-wait")
+# YouTube stream prep runs a full yt-dlp download; keep it off the HLS and default pools.
+_YTDLP_STREAM_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="debripod-ytdlp-stream")
+
 # Blocking settings/config persistence; routes call these through asyncio.to_thread.
 def _persist_app_settings(updates: dict[str, Any], user_id: str) -> dict[str, Any]:
     return save_app_settings(updates, user_id=user_id, defaults_overrides=_default_app_overrides())
@@ -1960,6 +1966,8 @@ async def api_system_backup_restore(request: web.Request):
 
 @routes.post("/api/settings/pick_path")
 async def api_settings_pick_path(request: web.Request):
+    if not is_owner(current_user(request)):
+        return json_response({"ok": False, "error": "Only the owner can pick server folders.", "manual": True}, status=403)
     data = await request.json() or {}
     kind = str(data.get("kind") or "directory")
     # Tk dialog: runs on a worker thread so the event loop stays responsive.
@@ -2335,7 +2343,11 @@ async def api_library_palette(request: web.Request):
     if not cache_key or not isinstance(palette, dict):
         return json_response({"ok": False, "error": "Missing palette key or palette"}, status=400)
     root_id = str(data.get("root_id") or "")
+    _require_palette_root_membership(request, cache_key)
     if root_id and not _request_root_by_id(request, root_id):
+        raise web.HTTPNotFound()
+    key_root_id = _palette_root_id_from_cache_key(cache_key)
+    if root_id and key_root_id and root_id != key_root_id:
         raise web.HTTPNotFound()
     await asyncio.to_thread(
         save_palette,
@@ -3450,7 +3462,7 @@ async def _hls_master_response(request: web.Request, root_id: str, abs_path: str
         session = await asyncio.to_thread(hls_play.session_for, abs_path)
     except Exception as e:
         try:
-            print("HLS PLAN ERROR:", e)
+            logging.warning("HLS plan error (%s)", type(e).__name__)
         except Exception:
             pass
         return None
@@ -3483,13 +3495,14 @@ async def hls_file(request: web.Request):
         await asyncio.to_thread(session.start, variant)
         text = hls_play.media_playlist(session.plan, variant, _hls_url_for(key, token))
         return web.Response(text=text, content_type="application/vnd.apple.mpegurl", headers={"Cache-Control": "no-store"})
+    loop = asyncio.get_running_loop()
     if name == "init.mp4":
-        path = await asyncio.to_thread(session.wait_init, variant)
+        path = await loop.run_in_executor(_HLS_WAIT_EXECUTOR, session.wait_init, variant)
     else:
         m = re.fullmatch(r"(\d+)\.m4s", name)
         if not m:
             raise web.HTTPNotFound()
-        path = await asyncio.to_thread(session.wait_segment, variant, int(m.group(1)))
+        path = await loop.run_in_executor(_HLS_WAIT_EXECUTOR, session.wait_segment, variant, int(m.group(1)))
     if not path or not os.path.isfile(path):
         return web.Response(text="Segment not available", status=503, headers={"Retry-After": "1"}, content_type="text/plain")
     if name.endswith(".m4s"):
@@ -3547,7 +3560,7 @@ async def stream(request: web.Request):
             raise web.HTTPNotFound()
         if str(it.get("source") or "").strip().lower() == 'youtube':
             try:
-                local_path = await asyncio.to_thread(_prepare_youtube_stream_file, str(it.get('youtube_url') or it.get('url') or ''), it)
+                local_path = await asyncio.get_running_loop().run_in_executor(_YTDLP_STREAM_EXECUTOR, _prepare_youtube_stream_file, str(it.get('youtube_url') or it.get('url') or ''), it)
             except Exception:
                 return web.Response(text="Unable to fetch stream", status=502, content_type="text/plain")
             return await range_response(request, local_path)
