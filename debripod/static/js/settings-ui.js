@@ -91,7 +91,9 @@
 
   async function authStatusLoad(){
     try{
-      return await apiGet("/api/auth/status");
+      const js = await apiGet("/api/auth/status");
+      state.authRole = String((js && js.role) || "");
+      return js;
     }catch(e){
       return {ok:false, logged_in:false, username:"", users:[]};
     }
@@ -201,6 +203,16 @@
 
   function libraryFolderDesktopMessage(){
     return "Library folders can be changed from a desktop browser.";
+  }
+
+  // Only a known non-owner account skips the system picker; an unknown role still tries it and falls back to manual entry on 403.
+  function nonOwnerAccount(){
+    return !!state.authRole && state.authRole !== "owner";
+  }
+
+  function manualFolderHint(){
+    if(state.pickerDenied) return " The system folder picker is only available to the owner. Enter the path manually.";
+    return nonOwnerAccount() ? " Folders must be inside the locations the owner allows." : "";
   }
 
   const DEBRID_PROVIDER_ROWS = [
@@ -611,10 +623,12 @@
       label:"Library",
       load: async function(){
         await settingsLoad();
+        await authStatusLoad();
         const folders = libraryFolders();
         const editable = canEditLibraryFolders();
         const items = [{kind:"settings_add_library_folder", label:"Add folder", disabled:!editable}];
         if(!editable) items.push({kind:"info", label:"Library folders are read-only on this device", sub_label:libraryFolderDesktopMessage(), forceTwoLine:true});
+        if(nonOwnerAccount()) items.push({kind:"info", label:"Folders must be inside the locations the owner allows.", forceTwoLine:true});
         folders.forEach((f, idx)=>{
           items.push({
             kind:"settings_library_folder",
@@ -729,7 +743,10 @@
 
   async function settingsPickPath(kind){
     if((kind || "directory") === "directory" && !canEditLibraryFolders()) return "";
+    if(!state.authRole) await authStatusLoad();
+    if(nonOwnerAccount()) return "";
     const res = await apiPost("/api/settings/pick_path", {kind:kind || "directory"});
+    if(res && res.status === 403 && res.json && res.json.manual){ state.authRole = "user"; state.pickerDenied = true; }
     const js = (res && res.json) ? res.json : {};
     if(res && res.ok && js && js.ok && js.path) return String(js.path || "");
     return "";
@@ -737,7 +754,10 @@
 
   async function setupPickPath(kind){
     if((kind || "directory") === "directory" && !canEditLibraryFolders()) return "";
+    if(!state.authRole) await authStatusLoad();
+    if(nonOwnerAccount()) return "";
     const res = await apiPost("/api/settings/pick_path", {kind:kind || "directory"});
+    if(res && res.status === 403 && res.json && res.json.manual){ state.authRole = "user"; state.pickerDenied = true; }
     const js = (res && res.json) ? res.json : {};
     if(res && res.ok && js && js.ok && js.path) return String(js.path || "");
     return "";
@@ -872,7 +892,7 @@
     if(type === "directory" || type === "file"){
       const picked = await settingsPickPath(type === "file" ? "file" : "directory");
       if(!picked){
-        await viewSettingsEditor({label:row.label || key, description:"Enter a local " + (type === "file" ? "file" : "folder") + " path.", value:String(row.value == null || row.value === "***" ? "" : row.value), onSave:async function(value){ await settingsSave({[key]:String(value).trim()}, {}); await refreshAfterSettingEdit(); return true; }}, true);
+        await viewSettingsEditor({label:row.label || key, description:"Enter a local " + (type === "file" ? "file" : "folder") + " path." + (type === "file" ? "" : manualFolderHint()), value:String(row.value == null || row.value === "***" ? "" : row.value), onSave:async function(value){ await settingsSave({[key]:String(value).trim()}, {}); await refreshAfterSettingEdit(); return true; }}, true);
         return;
       }
       await settingsSave({[key]: picked}, {});
@@ -2309,6 +2329,7 @@ async function libDoSearch(engine, q){
       const label = parts[2] || key;
       const returnPage = parts[3] || "library";
       await settingsLoad();
+      await authStatusLoad();
       const picked = await setupPickPath("directory");
       if(picked){
         await settingsSave({[key]: picked}, {});
