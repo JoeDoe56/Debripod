@@ -20,7 +20,7 @@ const T = load();
 
 test("songTiming places the song at its offset and removes priming by offset", () => {
   const w = T.songTiming(9.37, 10.63, 1024, 48000);
-  assert.equal(w.appendWindowStart, 9.37);
+  assert.ok(Math.abs(w.appendWindowStart - (9.37 - 1024 / 48000)) < 1e-12);
   assert.equal(w.appendWindowEnd, 9.37 + 10.63);
   assert.ok(Math.abs(w.timestampOffset - (9.37 - 1024 / 48000)) < 1e-12);
 });
@@ -36,12 +36,18 @@ test("songTiming rejects empty songs", () => {
   assert.throws(() => T.songTiming(0, 0, 0, 48000));
 });
 
-test("songTiming join is exact: song2 window starts where song1 window ends", () => {
+test("songTiming join: song2 window starts one priming frame before song1 window end", () => {
   const d1 = 449760 / 48000;
   const a = T.songTiming(0, d1, 1024, 48000);
   const b = T.songTiming(a.appendWindowEnd, 10.63, 1024, 48000);
-  assert.equal(b.appendWindowStart, a.appendWindowEnd);
+  assert.ok(Math.abs(b.appendWindowStart - (a.appendWindowEnd - 1024 / 48000)) < 1e-12);
   assert.ok(Math.abs(b.timestampOffset - (a.appendWindowEnd - 1024 / 48000)) < 1e-12);
+});
+
+test("songTiming keeps the old window start when the codec changes at the join", () => {
+  const w = T.songTiming(9.37, 10.63, 1024, 48000, false);
+  assert.equal(w.appendWindowStart, 9.37);
+  assert.ok(Math.abs(w.timestampOffset - (9.37 - 1024 / 48000)) < 1e-12);
 });
 
 test("primingFor: edit list media_time wins when positive, AAC falls back to 1024, FLAC to 0", () => {

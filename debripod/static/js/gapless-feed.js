@@ -119,12 +119,15 @@
   // Song placed at absolute feed time `offset` (seconds from the MediaSource base).
   // The stream's first real sample is media sample `priming`; shifting by -priming/rate puts it on `offset`.
   // The window keeps [offset, offset+duration): priming before it and padding after it are dropped.
-  function songTiming(offset,durationSec,primingSamples,rate){
+  // sameCodec=false (a codec switch at the join) keeps the old window start: only same-codec joins keep the
+  // priming-straddling frame (FLAC->AAC regressed when the window start moved).
+  function songTiming(offset,durationSec,primingSamples,rate,sameCodec){
     if(!(durationSec>0))throw new Error("empty song");
     const r=rate>0?rate:48000;
+    const keepPriming=offset>0&&sameCodec!==false;
     return {
       timestampOffset:offset-Math.max(0,primingSamples||0)/r,
-      appendWindowStart:offset,
+      appendWindowStart:keepPriming?offset-Math.max(0,primingSamples||0)/r:offset,
       appendWindowEnd:offset+durationSec,
     };
   }
@@ -254,8 +257,8 @@
       }else throw e;
     }
   }
-  async function appendSong(s,song,startAbs){
-    const win=songTiming(startAbs-s.base,song.durationSec,song.primingSamples,song.rate);
+  async function appendSong(s,song,startAbs,sameCodec){
+    const win=songTiming(startAbs-s.base,song.durationSec,song.primingSamples,song.rate,sameCodec);
     await appendOne(s,song.initBuf,win);
     for(const buf of song.segBufs){
       if(!isCurrent(s))throw new Error("feed stopped");
@@ -289,6 +292,11 @@
     if(!isCurrent(s)||!s.cur)return;
     const now=feedAbs(s);
     const end=s.cur.startAbs+s.cur.durationSec;
+    // Last song queued and nearly played out: end the MediaSource so the element can reach 'ended'
+    // (without endOfStream the element stalls ~50 ms before the window end and onEnded never fires).
+    if(!s.next&&!s.rebuilding&&!s.eos&&s.ms&&s.ms.readyState==="open"&&now>=end-0.2){
+      s.eos=true;try{s.ms.endOfStream();}catch(e){}
+    }
     if(s.next&&now>=end-BOUNDARY_EPSILON&&(s.next.appended||s.next.rebuild)&&!s.rebuilding)promote(s);
     else if(!s.next&&now>=end-BOUNDARY_EPSILON&&!s.endedFired){
       s.endedFired=true;
@@ -350,11 +358,12 @@
       s.next=null;s.endedFired=false;
       const startAbs=s.cur.startAbs+s.cur.durationSec;
       const rec={...song,startAbs,appended:false,rebuild:false};
+      const sameCodec=song.mime===s.mime;
       if(song.mime!==s.mime){
         try{await sbOp(s,sb=>{sb.changeType(song.mime);return false;});s.mime=song.mime;}
         catch(e){rec.rebuild=true;}
       }
-      if(!rec.rebuild){await appendSong(s,song,startAbs);rec.appended=true;}
+      if(!rec.rebuild){await appendSong(s,song,startAbs,sameCodec);rec.appended=true;}
       if(isCurrent(s))s.next=rec;
       return isCurrent(s);
     };
