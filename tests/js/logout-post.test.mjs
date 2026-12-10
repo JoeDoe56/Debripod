@@ -1,0 +1,11 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const source = readFileSync(new URL("../../debripod/static/js/library-browser.js", import.meta.url), "utf8");
+
+test("settings logout posts to /logout and no longer navigates there by GET", () => {
+  assert.equal(source.includes('window.location.href = "/logout"'), false);
+  assert.match(source, /fetch\("\/logout", \{method: "POST"/);
+  assert.match(source, /window\.location\.href = "\/login"/);
+});

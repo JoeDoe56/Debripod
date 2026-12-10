@@ -15,7 +15,7 @@ from .config import ensure_startup_security_config, save_config
 from .factory import SERVICES_KEY, json_response, session_for
 from .settings import ensure_app_settings
 from .event_log import emit as _emit_event
-from .security import external_scheme
+from .security import client_ip, external_scheme
 from .storage import sessions as session_repository
 from .storage import users as user_repository
 from .storage import login_tokens
@@ -69,6 +69,7 @@ except Exception:
 FAILED_LOGINS: dict[str, dict[str, Any]] = {}
 FAILED_LOGINS_LOCKOUT_AFTER = 5
 FAILED_LOGINS_LOCKOUT_SECONDS = 120
+FAILED_LOGINS_MAX_ENTRIES = 10000
 PASSKEY_RECENT_PASSWORD_SECONDS = 300
 PENDING_REGISTRATION_SECONDS = 900
 # Pending-registration sessions may register a passkey and read only what the shell needs to show the passkey gate.
@@ -107,7 +108,7 @@ async def _request_csrf_token(request: web.Request) -> str:
 
 
 def _client_ip(request: web.Request) -> str:
-    return (request.remote or "").strip()
+    return client_ip(request)
 
 
 def _login_key(request: web.Request, username: str) -> str:
@@ -121,12 +122,27 @@ def _login_locked(request: web.Request, username: str) -> bool:
     return float(rec.get("locked_until") or 0.0) > _now()
 
 
+def _prune_failed_logins(now: float) -> None:
+    stale = [
+        key
+        for key, rec in FAILED_LOGINS.items()
+        if float(rec.get("locked_until") or 0.0) <= now and float(rec.get("updated") or 0.0) <= now - FAILED_LOGINS_LOCKOUT_SECONDS
+    ]
+    for key in stale:
+        FAILED_LOGINS.pop(key, None)
+    while len(FAILED_LOGINS) > FAILED_LOGINS_MAX_ENTRIES:
+        FAILED_LOGINS.pop(next(iter(FAILED_LOGINS)))
+
+
 def _login_failed(request: web.Request, username: str) -> None:
     key = _login_key(request, username)
-    rec = FAILED_LOGINS.setdefault(key, {"count": 0, "locked_until": 0.0})
+    now = _now()
+    rec = FAILED_LOGINS.setdefault(key, {"count": 0, "locked_until": 0.0, "updated": now})
     rec["count"] = int(rec.get("count") or 0) + 1
+    rec["updated"] = now
     if rec["count"] >= FAILED_LOGINS_LOCKOUT_AFTER:
-        rec["locked_until"] = _now() + FAILED_LOGINS_LOCKOUT_SECONDS
+        rec["locked_until"] = now + FAILED_LOGINS_LOCKOUT_SECONDS
+    _prune_failed_logins(now)
 
 
 def _login_succeeded(request: web.Request, username: str) -> None:
@@ -597,7 +613,12 @@ def register_auth_routes(app: web.Application) -> None:
         credential_id = str(data.get("credential_id") or "").strip()
         if not credential_id:
             return json_response(ok=False, error="Missing credential id", status=400)
+        if not _has_recent_passkey_auth(request):
+            return json_response(ok=False, error="Sign in with your passkey again before removing a passkey.", status=400)
         user = current_user(request)
+        remaining = [item for item in passkeys_for_user(user.user_id) if str(item.get("credential_id") or "") != credential_id]
+        if not remaining:
+            return json_response(ok=False, error="Add another passkey before removing this one.", status=400)
         revoke_passkey(user.user_id, credential_id)
         return json_response(ok=True)
 
@@ -723,6 +744,8 @@ def register_auth_routes(app: web.Application) -> None:
     async def api_auth_passkey_login_verify(request: web.Request) -> web.Response:
         if not _webauthn_available():
             return _passkey_error()
+        if _login_locked(request, "passkey"):
+            return json_response(ok=False, error="Too many attempts. Wait a few minutes and try again.", status=429)
         data = await request.json()
         pending = await asyncio.to_thread(pop_passkey_challenge, str(data.get("challenge_id") or ""), action="login")
         if not pending:
@@ -747,12 +770,14 @@ def register_auth_routes(app: web.Application) -> None:
             user = await asyncio.to_thread(user_repository.get_user_by_id, str(item.get("user_id") or "")) or await asyncio.to_thread(_find_user, str(item.get("username") or ""))
             if not user:
                 return json_response(ok=False, error="Passkey is not registered for this DebriPod server.", status=400)
+            _login_succeeded(request, "passkey")
             _set_session_user(request, user)
             # A passkey sign-in counts as recent re-authentication (adding a passkey, deleting the account).
             _mark_recent_passkey_auth(request)
             _csrf_token(request)
             return json_response(ok=True, username=str(user.get("username") or ""))
         except Exception as exc:
+            _login_failed(request, "passkey")
             logging.warning("Passkey login verification failed (%s)", type(exc).__name__)
             _emit_event("auth", "warn", "Passkey login failed", source="auth", kind="login-fail")
             return json_response(ok=False, error="Passkey sign in failed. Try again.", status=400)
@@ -792,6 +817,8 @@ def register_auth_routes(app: web.Application) -> None:
 
     async def api_auth_transfer_ownership(request: web.Request) -> web.Response:
         owner = require_owner(request)
+        if not _has_recent_passkey_auth(request):
+            return json_response(ok=False, error="Sign in with your passkey again before transferring ownership.", status=400)
         data = await request.json()
         recipient_user_id = str(data.get("user_id") or "").strip()
         try:
@@ -812,7 +839,7 @@ def register_auth_routes(app: web.Application) -> None:
     app.router.add_get("/api/auth/bootstrap", api_auth_bootstrap)
     app.router.add_route("*", "/setup", setup)
     app.router.add_route("*", "/login", login)
-    app.router.add_route("*", "/logout", logout)
+    app.router.add_post("/logout", logout)
     app.router.add_route("*", "/account/create", account_create)
     app.router.add_get("/api/auth/passkeys", api_auth_passkeys)
     app.router.add_post("/api/auth/passkeys/revoke", api_auth_passkey_revoke)

@@ -13,6 +13,20 @@ def is_trusted_local_proxy(request: Any) -> bool:
         return peer.lower() == "localhost"
 
 
+def client_ip(request: Any) -> str:
+    """Client address for rate limiting. Forwarded only from a trusted loopback proxy.
+
+    The proxy appends the address it saw to X-Forwarded-For, so the last entry is the
+    only one a client cannot choose; earlier entries may be client-supplied.
+    """
+    peer = str(getattr(request, "remote", "") or "").strip()
+    if is_trusted_local_proxy(request):
+        forwarded = str((getattr(request, "headers", {}) or {}).get("X-Forwarded-For") or "").rsplit(",", 1)[-1].strip()
+        if forwarded:
+            return forwarded
+    return peer
+
+
 def trusted_forwarded_scheme(request: Any) -> str:
     if not is_trusted_local_proxy(request):
         return ""

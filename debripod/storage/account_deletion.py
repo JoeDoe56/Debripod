@@ -28,4 +28,5 @@ def delete_user_owned_data(user_id: str) -> list[str]:
         conn.execute("DELETE FROM user_passkeys WHERE user_id=?", (owner,))
         conn.execute("DELETE FROM passkey_challenges WHERE user_id=?", (owner,))
         conn.execute("DELETE FROM auth_sessions WHERE user_id=?", (owner,))
+        conn.execute("DELETE FROM login_tokens WHERE user_id=?", (owner,))
     return orphaned_root_ids
