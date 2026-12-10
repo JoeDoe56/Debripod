@@ -405,11 +405,14 @@
         items.push({kind:"account_action", label:"Import settings", action:"settings_import"});
         items.push({kind:"account_action", label:"Log out", action:"logout"});
         const users = Array.isArray(js.users) ? js.users : [];
+        const isOwner = String((js && js.role) || "") === "owner";
         if(users.length){
           items.push({kind:"info", label:"Users"});
           users.forEach((u)=>{
             const name = String((u && u.username) || "");
-            if(name) items.push({kind:"info", label:name, pills:[name === username ? "current" : "user"]});
+            if(!name) return;
+            items.push({kind:"info", label:name, pills:[name === username ? "current" : "user"]});
+            if(isOwner) items.push({kind:"libinfo_action", label:"New login token for "+name, action:"issue_login_token:"+name, pills:["New"]});
           });
         }
         items.push({kind:"account_action", label:"Delete current user", sub_label:"Requires a passkey sign-in made in the last few minutes. This removes the current local login and signs you out.", action:"delete_current_user", pills:[{text:"Danger", tone:"warn"}]});
@@ -2220,7 +2223,19 @@ async function libDoSearch(engine, q){
     }, push);
   }
 
+  async function issueLoginTokenForUser(username){
+    const res = await apiPost("/api/auth/users/token", {username});
+    const js = (res && res.json) ? res.json : {};
+    if(!res || !res.ok || !js.ok){
+      reportUiStatus(String((js && js.error) ? js.error : "Could not issue a login token"), "warn");
+      return false;
+    }
+    await viewSettingsEditor({label:"New login token for "+username, description:"Copy this token now. It is not shown again. Older login tokens for this user no longer work.", value:String(js.login_token || ""), multiline:true, readOnly:true, saveLabel:"Copy token", savePill:"Copy", onSave:async function(value){ try{ if(navigator.clipboard && navigator.clipboard.writeText){ await navigator.clipboard.writeText(value); reportUiStatus("Login token copied to clipboard.", "ok"); return true; } }catch(e){} reportUiStatus("Select and copy the token from this page.", "warn"); return false; }}, false);
+    return true;
+  }
+
   async function handleLibInfoAction(action){
+    if(String(action || "").startsWith("issue_login_token:")) return await issueLoginTokenForUser(String(action).slice("issue_login_token:".length));
     if(action === "settings_editor_save") return await commitSettingsEditor();
     if(action === "settings_editor_cancel"){
       const options = (state.current && state.current.settingsEditorOptions) || {};

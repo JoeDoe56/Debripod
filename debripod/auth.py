@@ -779,6 +779,17 @@ def register_auth_routes(app: web.Application) -> None:
         token = _issue_and_announce_login_token(created)
         return json_response(ok=True, login_token=token, users=[_public_user(user) for user in _valid_users()], setup_required=False)
 
+    async def api_auth_issue_login_token(request: web.Request) -> web.Response:
+        """Owner-only: issue a new one-time login token for an existing user. Older unused tokens for that user stop working."""
+        require_owner(request)
+        data = await request.json()
+        username = str(data.get("username") or "").strip()
+        user = _find_user(username) if username else None
+        if not user:
+            return json_response(ok=False, error="User not found", status=404)
+        token = _issue_and_announce_login_token(user)
+        return json_response(ok=True, username=str(user.get("username") or ""), login_token=token)
+
     async def api_auth_transfer_ownership(request: web.Request) -> web.Response:
         owner = require_owner(request)
         data = await request.json()
@@ -815,6 +826,7 @@ def register_auth_routes(app: web.Application) -> None:
     app.router.add_post("/api/auth/users", api_auth_create_user)
     app.router.add_post("/api/auth/ownership/transfer", api_auth_transfer_ownership)
     app.router.add_post("/api/auth/users/delete_current", api_auth_delete_current_user)
+    app.router.add_post("/api/auth/users/token", api_auth_issue_login_token)
 
 
 __all__ = ["UserContext", "auth_middleware", "current_user", "is_owner", "register_auth_routes", "require_owner"]
