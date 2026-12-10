@@ -146,7 +146,12 @@ self.addEventListener("push", (event)=>{
 
 self.addEventListener("notificationclick", (event)=>{
   event.notification.close();
-  const destination = String(event.notification.data && event.notification.data.url || "/");
+  const rawDestination = String(event.notification.data && event.notification.data.url || "/");
+  let destination = "/";
+  try{
+    const resolved = new URL(rawDestination, self.location.origin);
+    if(resolved.origin === self.location.origin) destination = resolved.href;
+  }catch(_error){ destination = "/"; }
   event.waitUntil(self.clients.matchAll({type:"window", includeUncontrolled:true}).then(clients=>{
     const matching = clients.find(client=>{
       try{ return new URL(client.url).origin === self.location.origin; }catch(_error){ return false; }

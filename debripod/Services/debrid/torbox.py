@@ -82,7 +82,7 @@ class TorBoxProvider(DebridProviderBase):
             status = exc.status
             text = exc.body
         except Exception as exc:
-            raise DebridProviderError(f"Debrid request failed: {exc}") from exc
+            raise DebridProviderError(f"Debrid request failed ({type(exc).__name__})") from exc
         if status in {401, 403}:
             raise DebridAuthError("TorBox rejected the configured token.")
         if status >= 400:

@@ -5,6 +5,7 @@ import asyncio
 from aiohttp import web
 
 from ..factory import SERVICES_KEY, json_response
+from ..Tasks.manager import list_tasks_for_user
 from ..runtime_state import *
 from ..runtime_downloads import *
 from ..runtime_route_state import *
@@ -562,7 +563,7 @@ async def _mcp_handle_tool_call(name: str, args: dict, http, runtime: UserRuntim
 
     if name == 'debripod_get_tasks':
         tasks = []
-        for t in list_tasks():
+        for t in list_tasks_for_user(runtime.user_id):
             try:
                 tasks.append(task_public_dict(t))
             except Exception:

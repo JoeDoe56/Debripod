@@ -39,7 +39,7 @@ class RealDebridProvider(DebridProviderBase):
                 raise DebridAuthError("Real Debrid rejected the configured token.") from exc
             raise DebridProviderError(f"Debrid request failed ({exc.status}): {exc.body[:300]}") from exc
         except Exception as exc:
-            raise DebridProviderError(f"Debrid request failed: {exc}") from exc
+            raise DebridProviderError(f"Debrid request failed ({type(exc).__name__})") from exc
         text = body.decode("utf-8", "replace")
         if status == 204 or not text.strip():
             return {}

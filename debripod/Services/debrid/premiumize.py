@@ -51,7 +51,7 @@ class PremiumizeProvider(DebridProviderBase):
             status = exc.status
             text = exc.body
         except Exception as exc:
-            raise DebridProviderError(f"Debrid request failed: {exc}") from exc
+            raise DebridProviderError(f"Debrid request failed ({type(exc).__name__})") from exc
         if status in {401, 403}:
             raise DebridAuthError("Premiumize rejected the configured token.")
         try:

@@ -458,11 +458,8 @@ def delete_root_playlist(root_abs: str, playlist_rel: str) -> Tuple[bool, str, D
         folder_abs, playlist_abs, rules_abs, _ = _resolve_smart_playlist_parts(root_abs, rel)
         if not folder_abs or not playlist_abs or not rules_abs:
             return False, 'Smart playlist not found', {}
-        try:
-            common = os.path.commonpath([os.path.abspath(root_abs), os.path.abspath(folder_abs)])
-            if common != os.path.abspath(root_abs):
-                return False, 'Invalid playlist path', {}
-        except Exception:
+        smart_root = os.path.realpath(os.path.join(root_abs, SMART_PLAYLISTS_FOLDER_NAME))
+        if os.path.realpath(os.path.dirname(folder_abs)) != smart_root:
             return False, 'Invalid playlist path', {}
         try:
             shutil.rmtree(folder_abs)

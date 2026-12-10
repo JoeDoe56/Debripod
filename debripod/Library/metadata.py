@@ -949,8 +949,6 @@ def warm_audio_analysis(abs_path: str, *, root_id: str = "", rel: str = "", medi
 
 
 def _decode_audio_feature_blob(abs_path: str) -> tuple[bytes, int]:
-    import subprocess
-
     frame_samples = max(1, int(ANALYSIS_SAMPLE_RATE_HZ / ANALYSIS_RATE_HZ))
     frame_bytes = frame_samples * 2
     args = [
@@ -987,11 +985,15 @@ def _decode_audio_feature_blob(abs_path: str) -> tuple[bytes, int]:
             frame, energy_avg = _audio_feature_frame(floats, energy_avg)
             blob.extend(frame)
             frame_count += 1
+    finally:
         try:
             proc.kill()
         except Exception:
             pass
-    finally:
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
         try:
             proc.stdout.close() if proc.stdout else None
         except Exception:

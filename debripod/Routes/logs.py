@@ -10,6 +10,7 @@ from aiohttp import web
 from ..auth import require_owner
 from ..event_log import CATEGORIES, HUB, emit, style_payload
 from ..factory import json_response
+from ..security import client_ip
 
 MAX_CLIENT_BODY = 16 * 1024
 MAX_CLIENT_EVENTS = 20
@@ -82,7 +83,7 @@ def register_log_routes(app) -> None:
         if not isinstance(items, list):
             return json_response(ok=False, error="Expected events.", status=400)
         items = items[:MAX_CLIENT_EVENTS]
-        allowed = client_budget(str(request.remote or "unknown"), len(items))
+        allowed = client_budget(client_ip(request) or "unknown", len(items))
         accepted = 0
         for item in items[:allowed]:
             if not isinstance(item, dict):

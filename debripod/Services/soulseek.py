@@ -322,18 +322,6 @@ def _slsk_safe_remote_parts(p: str) -> List[str]:
     return [x for x in out if x]
 
 
-def _slsk_local_path(download_dir: str, remote_path: str) -> str:
-    parts = _slsk_safe_remote_parts(remote_path)
-    base = os.path.realpath(os.path.abspath(download_dir))
-    candidate = os.path.realpath(os.path.abspath(os.path.join(base, *parts))) if parts else base
-    try:
-        if os.path.commonpath([base, candidate]) != base:
-            return base
-    except Exception:
-        return base
-    return candidate
-
-
 def soulseek_log_file_path() -> str:
     # Keeps Soulseek (aioslsk) logs out of the terminal; written to a dedicated file.
     return os.path.join(cache_dir(), "incoming", "soulseek_aioslsk.log")
@@ -351,10 +339,6 @@ def _slsk_sanitized_dir_name(remote_directory: str) -> str:
     base = d.split("\\")[-1].strip() if d else ""
     base = sanitize_filename(base) if base else ""
     return base or "soulseek"
-
-
-def _slsk_task_download_dir(remote_directory: str) -> str:
-    return os.path.join(SOULSEEK_DOWNLOAD_DIR, _slsk_sanitized_dir_name(remote_directory))
 
 
 def _slsk_relative_under_directory(remote_directory: str, remote_path: str) -> str:
@@ -512,11 +496,6 @@ def _slsk_group_items_to_dirs(user: str, items: List[Dict[str, Any]], owner_user
     out = list(dirs.values())
     out.sort(key=lambda d: (int(d.get("total_size") or 0), int(d.get("total_files") or 0), str(d.get("directory") or "").lower()), reverse=True)
     return out
-
-
-def _slsk_expected_incoming_path(remote_path: str) -> str:
-    fn = _slsk_norm_remote_path(remote_path or "").split("\\")[-1]
-    return os.path.join(soulseek_incoming_dir(), fn) if fn else soulseek_incoming_dir()
 
 
 def _slsk_local_progress(incoming_lp: str, final_lp: str, fallback_done: int) -> tuple[str, int]:
@@ -1428,6 +1407,7 @@ class SoulseekService:
 
         self._loop = asyncio.get_running_loop()
         self._start_task = None
+        self._poll_task = None
         self._ready = threading.Event()
         self._stop = threading.Event()
         self._client = None
@@ -1522,6 +1502,14 @@ class SoulseekService:
 
     async def shutdown_async(self) -> None:
         self._stop.set()
+        poll_task = self._poll_task
+        self._poll_task = None
+        if poll_task is not None and not poll_task.done():
+            poll_task.cancel()
+            try:
+                await poll_task
+            except (asyncio.CancelledError, Exception):
+                pass
         start_task = self._start_task
         if start_task is not None and not start_task.done():
             start_task.cancel()
@@ -1651,7 +1639,7 @@ class SoulseekService:
                 pass
 
             # Background poller to integrate transfer progress into DebriPod tasks
-            asyncio.create_task(self._poll_transfers_loop())
+            self._poll_task = asyncio.create_task(self._poll_transfers_loop())
 
             self._start_error = None
             self._start_warning = warning
@@ -2509,8 +2497,10 @@ class SoulseekService:
             return
 
         last_overall: Dict[str, Tuple[float, int]] = {}
-        while True:
+        while not self._stop.is_set():
             await asyncio.sleep(1.0)
+            if self._stop.is_set():
+                break
             if not self._client:
                 continue
 
