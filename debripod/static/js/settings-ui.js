@@ -1684,11 +1684,8 @@ async function libDoSearch(engine, q){
         libControlsHide();
         const items = [];
 
-        const v = (APP_INFO && APP_INFO.display_version) ? String(APP_INFO.display_version) : ((APP_INFO && APP_INFO.version) ? ("v" + String(APP_INFO.version)) : "vdev");
-        const vPills = [];
-        if(v) vPills.push(v);
-        if(APP_INFO && APP_INFO.source) vPills.push("source: " + String(APP_INFO.source));
-        if(APP_INFO && APP_INFO.short_commit) vPills.push(String(APP_INFO.short_commit));
+        const commit = (APP_INFO && APP_INFO.short_commit) ? String(APP_INFO.short_commit) : "unknown commit";
+        const vPills = [commit];
         if(APP_INFO && APP_INFO.dirty) vPills.push({text:"dirty", tone:"warn"});
         items.push({kind:"info", label:"DebriPod", pills: vPills});
 
