@@ -183,16 +183,16 @@
   }
   // Per-source groups shown on the search results page. Aliases cover the
   // provider_group names the backend sends and the result.source values.
-  const SOURCE_GROUPS = [
-    {id:"library", label:"Library", aliases:["library"]},
-    {id:"torrents", label:"Torrents", aliases:["torrents","torrent"]},
-    {id:"soulseek", label:"Soulseek", aliases:["soulseek"]},
-    {id:"ytdlp", label:"YouTube", aliases:["ytdlp","youtube"]}
-  ];
+  // Sources shown first, in this order, even before they report. Any other
+  // provider key the backend sends gets its own group after these.
+  const SOURCE_ORDER = ["library", "torrents", "soulseek", "ytdlp"];
+  const SOURCE_LABELS = {library:"Library", torrents:"Torrents", soulseek:"Soulseek", ytdlp:"YouTube"};
   function groupOf(value){
     const v = String(value || "").toLowerCase();
-    const group = SOURCE_GROUPS.find(item=>item.aliases.includes(v));
-    return group ? group.id : v;
+    return v === "torrent" ? "torrents" : v === "youtube" ? "ytdlp" : v;
+  }
+  function groupLabel(id){
+    return SOURCE_LABELS[id] || id.charAt(0).toUpperCase() + id.slice(1);
   }
   // Live total: while searching, the sum of each source's reported count;
   // once finished, the length of the final ranked list.
@@ -206,12 +206,17 @@
   function searchResultGroups(providerStatus, results, running){
     const status = Array.isArray(providerStatus) ? providerStatus : [];
     const list = Array.isArray(results) ? results : [];
-    return SOURCE_GROUPS.map(group=>{
-      const row = status.find(item=>groupOf(item && (item.provider_group || item.source_id)) === group.id);
-      const items = list.filter(result=>groupOf(result && (result.provider_group || result.source)) === group.id);
+    const ids = SOURCE_ORDER.slice();
+    status.concat(list).forEach(x=>{
+      const id = groupOf(x && (x.provider_group || x.source_id || x.source));
+      if(id && !ids.includes(id)) ids.push(id);
+    });
+    return ids.map(id=>{
+      const row = status.find(item=>groupOf(item && (item.provider_group || item.source_id)) === id);
+      const items = list.filter(result=>groupOf(result && (result.provider_group || result.source)) === id);
       return {
-        id: group.id,
-        label: group.label,
+        id: id,
+        label: groupLabel(id),
         reported: !!row,
         loading: !row && !!running,
         error: row ? String(row.error || "") : "",

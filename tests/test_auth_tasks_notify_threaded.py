@@ -90,7 +90,7 @@ def test_passkey_register_verify_failure_is_400_and_saves_nothing(monkeypatch):
     monkeypatch.setattr(auth, "save_user_passkey", save)
     status, payload = _call(app, "POST", "/api/auth/passkey/register/verify", {"challenge_id": "cid", "credential": {}})
     assert status == 400
-    assert payload == {"ok": False, "error": "Passkey setup failed. Use your password and try again."}
+    assert payload == {"ok": False, "error": "Passkey setup failed. Try again."}
     assert seen == []
 
 
@@ -122,7 +122,7 @@ def test_delete_current_user_wrong_password_returns_mismatch(monkeypatch):
     monkeypatch.setattr(auth, "current_user", lambda r: SimpleNamespace(user_id="u1", username="alice", role="user"))
     monkeypatch.setattr(auth, "_has_recent_passkey_auth", lambda request: False)
     monkeypatch.setattr(auth, "_setup_needed", lambda: False)
-    result = asyncio.run(auth._delete_current_user(_req(), "wrong"))
+    result = asyncio.run(auth._delete_current_user(_req()))
     assert result == (False, "Sign in with your passkey again before deleting this user.", False)
     assert seen and seen[0] != loop_thread
 
@@ -152,7 +152,7 @@ def test_delete_current_user_success_keeps_order_and_offloads_db(monkeypatch):
     monkeypatch.setattr(auth, "current_user", lambda r: SimpleNamespace(user_id="u1", username="alice", role="owner"))
     cleared = []
     monkeypatch.setattr(auth, "session_for", lambda r: SimpleNamespace(clear=lambda: cleared.append(True)))
-    result = asyncio.run(auth._delete_current_user(_req(), "pw"))
+    result = asyncio.run(auth._delete_current_user(_req()))
     assert result == (True, "", True)
     assert order == ["get_user", "valid_users", "clear_tasks", "delete_secrets", "delete_secrets", "owned", "stop:r1", "delete_user"]
     assert cleared == [True]

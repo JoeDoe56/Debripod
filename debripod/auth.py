@@ -291,12 +291,11 @@ def _initialize_new_user_settings(user: dict[str, Any] | str) -> None:
     )
 
 
-async def _delete_current_user(request: web.Request, password: str) -> tuple[bool, str, bool]:
+async def _delete_current_user(request: web.Request) -> tuple[bool, str, bool]:
     active = current_user(request)
     if not active:
         return False, "Authentication required", _setup_needed()
     user = await asyncio.to_thread(user_repository.get_user_by_id, active.user_id)
-    password_hash = str((user or {}).get("password_hash") or "")
     if not user or not _has_recent_passkey_auth(request):
         return False, "Sign in with your passkey again before deleting this user.", _setup_needed()
     users = await asyncio.to_thread(_valid_users)
@@ -516,7 +515,7 @@ def register_auth_routes(app: web.Application) -> None:
             passkey=mode == "login" and _passkey_login_available(),
             next_url=next_url,
             csrf_token=_csrf_token(request),
-            error="Invalid username or password." if request.query.get("error") else "",
+            error="Sign in with a passkey or a login token." if request.query.get("error") else "",
         )
 
     async def setup(request: web.Request) -> web.Response:
@@ -565,6 +564,7 @@ def register_auth_routes(app: web.Application) -> None:
 
     async def logout(request: web.Request) -> web.Response:
         session_for(request).clear()
+        _emit_event("auth", "info", "Logged out", source="auth", kind="logout")
         raise web.HTTPFound(location="/login")
 
     async def account_create(request: web.Request) -> web.Response:
@@ -690,7 +690,7 @@ def register_auth_routes(app: web.Application) -> None:
             return json_response(ok=True, message="Passkey enabled for this device.", passkey_count=len(saved))
         except Exception as exc:
             logging.warning("Passkey registration verification failed (%s)", type(exc).__name__)
-            return json_response(ok=False, error="Passkey setup failed. Use your password and try again.", status=400)
+            return json_response(ok=False, error="Passkey setup failed. Try again.", status=400)
 
     async def api_auth_passkey_login_options(request: web.Request) -> web.Response:
         if _setup_needed():
@@ -751,7 +751,7 @@ def register_auth_routes(app: web.Application) -> None:
         except Exception as exc:
             logging.warning("Passkey login verification failed (%s)", type(exc).__name__)
             _emit_event("auth", "warn", "Passkey login failed", source="auth", kind="login-fail")
-            return json_response(ok=False, error="Passkey sign in failed. Use your password.", status=400)
+            return json_response(ok=False, error="Passkey sign in failed. Try again.", status=400)
 
     async def api_auth_status(request: web.Request) -> web.Response:
         return json_response(
@@ -788,7 +788,7 @@ def register_auth_routes(app: web.Application) -> None:
         if not _is_logged_in(request):
             return json_response(ok=False, error="Authentication required", status=401)
         data = await request.json()
-        ok, error, setup_required = await _delete_current_user(request, str(data.get("password") or ""))
+        ok, error, setup_required = await _delete_current_user(request)
         if not ok:
             return json_response(ok=False, error=error or "Could not delete user", status=400)
         return json_response(ok=True, setup_required=bool(setup_required))

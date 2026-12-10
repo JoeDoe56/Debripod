@@ -16,6 +16,13 @@ test("total is the final list length once done", () => {
   assert.equal(searchTotalCount(status, [{}, {}], false), 2);
 });
 
+test("providers not in the fixed list get their own group", () => {
+  const groups = searchResultGroups([{provider_group: "newprov", result_count: 2, error: ""}], [{provider_group: "newprov", result_id: "x"}], false);
+  const g = groups.find(x => x.id === "newprov");
+  assert.equal(g.label, "Newprov");
+  assert.equal(g.count, 1);
+});
+
 test("groups mark loading sources, errors and empty sources", () => {
   const status = [
     {provider_group: "library", result_count: 1, error: ""},

@@ -84,15 +84,9 @@
 
   async function register(options){
     if(!isSupported()){
-      return {ok:false, error:"Passkey sign in is not available in this browser. Use your password."};
+      return {ok:false, error:"Passkey sign in is not available in this browser."};
     }
-    options = options || {};
-    let password = "";
-    if(options.requirePassword){
-      password = String(options.password || "");
-      if(!password) return {ok:false, error:"Enter your password in the account passkey page before continuing."};
-    }
-    const res = await root.apiClient.apiPost("/api/auth/passkey/register/options", {password:password});
+    const res = await root.apiClient.apiPost("/api/auth/passkey/register/options", {});
     const js = res && res.json ? res.json : {};
     if(!res || !res.ok || !js.ok){
       return {ok:false, error:(js && js.error) || "Passkey setup is not available."};
@@ -161,12 +155,12 @@
         setGateError("");
         setGateBusy(true);
         try{
-          const result = await register({requirePassword:false});
+          const result = await register({});
           if(result && result.ok){
             finish(true);
             return;
           }
-          setGateError((result && result.error) || "Passkey setup failed. You can keep using your password.");
+          setGateError((result && result.error) || "Passkey setup failed. Try again.");
         }catch(e){
           setGateError(String(e && e.message ? e.message : e));
         }finally{
@@ -178,12 +172,12 @@
 
   async function login(){
     if(!isSupported()){
-      return {ok:false, error:"Passkey sign in is not available in this browser. Use your password."};
+      return {ok:false, error:"Passkey sign in is not available in this browser."};
     }
     const res = await root.apiClient.apiPost("/api/auth/passkey/login/options", {});
     const js = res && res.json ? res.json : {};
     if(js.available === false){
-      return {ok:false, available:false, error:(js && js.error) || "No passkeys are registered. Use your password."};
+      return {ok:false, available:false, error:(js && js.error) || "No passkeys are registered for this account."};
     }
     if(!res || !res.ok || !js.ok){
       return {ok:false, error:(js && js.error) || "Passkey sign in is not available."};

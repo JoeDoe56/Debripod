@@ -412,7 +412,7 @@
             if(name) items.push({kind:"info", label:name, pills:[name === username ? "current" : "user"]});
           });
         }
-        items.push({kind:"account_action", label:"Delete current user", sub_label:"Requires your password. This removes the current local login and signs you out.", action:"delete_current_user", pills:[{text:"Danger", tone:"warn"}]});
+        items.push({kind:"account_action", label:"Delete current user", sub_label:"Requires a passkey sign-in made in the last few minutes. This removes the current local login and signs you out.", action:"delete_current_user", pills:[{text:"Danger", tone:"warn"}]});
         resetList(items);
       }
     }, !!push);
@@ -423,20 +423,7 @@
   }
 
   async function deleteCurrentUserFromInfo(){
-    await viewSettingsEditor({
-      label:"Confirm your password",
-      description:"Enter your password before the final account-deletion step.",
-      secret:true,
-      saveLabel:"Continue",
-      onSave: async function(password){
-        if(!password.trim()){
-          reportUiStatus("Password is required.", "warn");
-          return false;
-        }
-        await viewAccountDeleteConfirmation(password);
-        return true;
-      }
-    }, true);
+    await viewAccountDeleteConfirmation("");
   }
 
 
@@ -1046,11 +1033,16 @@
       const model = libUnifiedSearchModel();
       const items = [];
       const status = Array.isArray(state.libSearch.providerStatus) ? state.libSearch.providerStatus : [];
+      // Same grouping as the results page: known sources first, then any
+      // other provider_group the backend reports, under its own label.
+      const labelOf = name => name === "library" ? "Library" : (name === "torrents" || name === "torrent") ? "Torrents" : name === "soulseek" ? "Soulseek" : (name === "ytdlp" || name === "youtube") ? "YouTube" : name.charAt(0).toUpperCase() + name.slice(1);
       const sourceRows = {Library:{done:false,count:0,error:""},Torrents:{done:false,count:0,error:""},Soulseek:{done:false,count:0,error:""},YouTube:{done:false,count:0,error:""}};
       status.forEach(group=>{
         const name = String(group.provider_group || "");
-        const target = name === "library" ? sourceRows.Library : name === "torrents" ? sourceRows.Torrents : name === "soulseek" ? sourceRows.Soulseek : (name === "ytdlp" || name === "youtube") ? sourceRows.YouTube : null;
-        if(!target) return;
+        if(!name) return;
+        const label = labelOf(name);
+        if(!sourceRows[label]) sourceRows[label] = {done:false,count:0,error:""};
+        const target = sourceRows[label];
         target.done = true;
         target.count += Number(group.result_count || 0);
         if(group.error) target.error = String(group.error);
@@ -2245,7 +2237,7 @@ async function libDoSearch(engine, q){
     }
     if(action === "account_delete_confirmed"){
       const current = state.current || {};
-      const res = await apiPost("/api/auth/users/delete_current", {password:String(current.deleteCurrentUserPassword || "")});
+      const res = await apiPost("/api/auth/users/delete_current", {});
       const js = (res && res.json) ? res.json : {};
       if(!res || !res.ok || !js.ok){
         reportUiStatus(String((js && js.error) ? js.error : "Could not delete user"), "warn");

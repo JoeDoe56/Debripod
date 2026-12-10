@@ -29,8 +29,7 @@
     <form id="loginForm" method="post">
       <input id="csrfToken" type="hidden" name="csrf_token" value="">
       <label>Username<input name="username" autocomplete="username" required autofocus></label>
-      <label>Password<input id="passwordInput" name="password" type="password" autocomplete="current-password" required></label>
-      <label id="confirmLabel" hidden>Confirm password<input name="confirm_password" type="password" autocomplete="new-password"></label>
+      <label>Login token<input id="tokenInput" name="token" autocomplete="one-time-code" autofocus></label>
       <button id="submitButton" type="submit">Continue</button>
       <button class="secondary" type="button" id="passkeyBtn" hidden>Sign in with passkey</button>
       <div class="error" id="authError" role="status"></div>

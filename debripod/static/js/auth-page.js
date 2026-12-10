@@ -75,6 +75,21 @@
     }
   }
 
+  form.addEventListener("submit", async function(event){
+    if(bootstrap && bootstrap.setup) return;
+    event.preventDefault();
+    errorNode.textContent = "";
+    const token = String(document.getElementById("tokenInput").value || "").trim();
+    try{
+      const response = await fetch("/api/auth/token/verify", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({token:token})});
+      const js = await response.json();
+      if(!response.ok || !js.ok) throw new Error(js.error || "That token is not valid.");
+      window.location.replace("/");
+    }catch(error){
+      errorNode.textContent = error && error.message ? error.message : String(error);
+    }
+  });
+
   (async ()=>{
     const mode = location.pathname === "/setup" ? "setup" : (location.pathname === "/account/create" ? "create" : "login");
     const response = await fetch("/api/auth/bootstrap?mode=" + encodeURIComponent(mode) + "&next=" + encodeURIComponent(new URLSearchParams(location.search).get("next") || "/"));
@@ -87,9 +102,7 @@
     document.getElementById("submitButton").textContent = bootstrap.button;
     form.action = bootstrap.action;
     const setup = !!bootstrap.setup;
-    document.getElementById("confirmLabel").hidden = !setup;
-    document.querySelector("input[name=confirm_password]").required = setup;
-    document.getElementById("passwordInput").autocomplete = setup ? "new-password" : "current-password";
+    document.getElementById("tokenInput").autocomplete = "one-time-code";
     errorNode.textContent = bootstrap.error || "";
     const supported = !!(window.PublicKeyCredential && navigator.credentials && bootstrap.passkey);
     passkeyButton.hidden = !supported;

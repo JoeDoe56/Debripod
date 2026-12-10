@@ -55,6 +55,10 @@ def _print_startup_banner(_aiohttp_message: str) -> None:
     _emit_event("backend", "info", f"Local URL: {local_url}", source="runtime", kind="startup")
     print("Phone access: use the HTTPS address configured by Tailscale Serve.")
     _emit_event("backend", "info", "Phone access: use the HTTPS address configured by Tailscale Serve.", source="runtime", kind="startup")
+    if usable_users:
+        from .auth import _issue_and_announce_login_token
+        owner = next((u for u in usable_users if str(u.get("role") or "") == "owner"), usable_users[0])
+        _issue_and_announce_login_token(owner)
     if not usable_users:
         print(f"Account setup/recovery: {local_url}/setup")
         _emit_event("backend", "warn", f"Account setup/recovery: {local_url}/setup", source="runtime", kind="startup")
@@ -66,12 +70,20 @@ def _print_startup_banner(_aiohttp_message: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="debripod")
     parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--issue-login-token", metavar="USERNAME", default=None, help="print a one-time login token for USERNAME and exit")
     args = parser.parse_args()
     if args.port is not None:
         state.PORT = args.port
         globals()["PORT"] = args.port
     _sync_config_overrides()
     state.ensure_dirs()
+    if args.issue_login_token:
+        from .auth import _find_user, _issue_and_announce_login_token
+        user = _find_user(args.issue_login_token)
+        if not user:
+            raise SystemExit(f"No DebriPod user named {args.issue_login_token!r}.")
+        _issue_and_announce_login_token(user)
+        return
     configure_logging(Path(__file__).resolve().parent.parent / "data" / "logs")
     state.load_playback_state()
     try:

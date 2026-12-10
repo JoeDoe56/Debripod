@@ -321,7 +321,11 @@
       overlay.style.width = width + "px";
       let x = 12;
       let y = 12;
-      if(wr){
+      // Wide layout: anchor the panel to the bottom so it stays off the app's top row.
+      if(vw > 700) y = Math.max(12, vh - Math.min(vh * 0.46, 260) - 12);
+      // Wide layout: solid backing so the log text stays readable over the menu.
+      overlay.style.background = vw > 700 ? "rgba(10,12,16,0.88)" : "";
+      if(wr && vw <= 700){
         const rightSpace = vw - wr.right - 16;
         const leftSpace = wr.left - 16;
         if(rightSpace >= width) x = wr.right + 8;
