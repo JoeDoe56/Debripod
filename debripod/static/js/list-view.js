@@ -1771,6 +1771,15 @@ function vibeTick(){
     replaceListItems(arr, {preserveSelection:false, preserveScroll:false, preserveEntryAnchor:preserveEntryAnchor, selectionIndex:state.sel, transitionSelectionIdentity:transitionSelectionIdentity, reason:"page load"});
     setHeader();
     if(Number.isFinite(requestedAnchorY) && libList){
+      // A far-down selection is outside the window rendered at scrollTop 0.
+      // Move to its virtual offset and render that window before correcting.
+      try{
+        if(!libList.querySelector(".ipodItem.sel") && libList._dpVirtualized){
+          libList._dpProgrammaticUntil=performance.now()+150;
+          libList.scrollTop = Math.max(0, virtualOffsetForIndex(state.sel) - requestedAnchorY);
+          renderList();
+        }
+      }catch(e){}
       // Correct the estimated prefix against the actual rendered row before
       // the browser gets a chance to paint. This keeps the selected pill
       // stationary without a deferred scroll jump.
