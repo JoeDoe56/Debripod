@@ -1,0 +1,109 @@
+import assert from "node:assert";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import vm from "node:vm";
+import {fileURLToPath} from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const sourcePath = path.resolve(here, "../../debripod/static/js/gapless-feed.js");
+const source = fs.readFileSync(sourcePath, "utf8");
+
+function load(){
+  const sandbox = {module:{exports:{}}, console, URL};
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox, {filename: sourcePath});
+  return sandbox.module.exports.testing;
+}
+const T = load();
+
+test("songTiming places the song at its offset and removes priming by offset", () => {
+  const w = T.songTiming(9.37, 10.63, 1024, 48000);
+  assert.equal(w.appendWindowStart, 9.37);
+  assert.equal(w.appendWindowEnd, 9.37 + 10.63);
+  assert.ok(Math.abs(w.timestampOffset - (9.37 - 1024 / 48000)) < 1e-12);
+});
+
+test("songTiming with no priming keeps timestampOffset equal to the start", () => {
+  const w = T.songTiming(0, 9.37, 0, 48000);
+  assert.equal(w.timestampOffset, 0);
+  assert.equal(w.appendWindowStart, 0);
+  assert.equal(w.appendWindowEnd, 9.37);
+});
+
+test("songTiming rejects empty songs", () => {
+  assert.throws(() => T.songTiming(0, 0, 0, 48000));
+});
+
+test("songTiming join is exact: song2 window starts where song1 window ends", () => {
+  const d1 = 449760 / 48000;
+  const a = T.songTiming(0, d1, 1024, 48000);
+  const b = T.songTiming(a.appendWindowEnd, 10.63, 1024, 48000);
+  assert.equal(b.appendWindowStart, a.appendWindowEnd);
+  assert.ok(Math.abs(b.timestampOffset - (a.appendWindowEnd - 1024 / 48000)) < 1e-12);
+});
+
+test("primingFor: edit list media_time wins when positive, AAC falls back to 1024, FLAC to 0", () => {
+  assert.equal(T.primingFor({elst:{mediaTime:2112}}, "mp4a.40.2"), 2112);
+  assert.equal(T.primingFor({elst:{mediaTime:0}}, "mp4a.40.2"), T.AAC_PRIMING_SAMPLES);
+  assert.equal(T.primingFor(null, "mp4a.40.2"), 1024);
+  assert.equal(T.primingFor(null, "fLaC"), 0);
+  assert.equal(T.primingFor({}, "fLaC"), 0);
+});
+
+test("exactDuration prefers the edit list, then the item duration, then the playlist sum", () => {
+  assert.deepEqual(T.exactDuration({elst:{segmentSeconds:9.37}}, 10, 12), {seconds:9.37, source:"elst"});
+  assert.deepEqual(T.exactDuration(null, 9.37, 12), {seconds:9.37, source:"item"});
+  assert.deepEqual(T.exactDuration(null, 0, 12), {seconds:12, source:"extinf"});
+});
+
+test("resolveUrl resolves relative variant paths against the master", () => {
+  assert.equal(T.resolveUrl("/api/x/master.m3u8", "flac/index.m3u8"), "http://localhost/api/x/flac/index.m3u8");
+});
+
+test("parseMaster reads CODECS and BANDWIDTH per variant", () => {
+  const text = [
+    "#EXTM3U", "#EXT-X-VERSION:7",
+    '#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS="fLaC"', "flac/index.m3u8",
+    '#EXT-X-STREAM-INF:BANDWIDTH=280000,CODECS="mp4a.40.2"', "aac256/index.m3u8",
+  ].join("\n");
+  const v = T.parseMaster(text, "/s/master.m3u8");
+  assert.equal(v.length, 2);
+  assert.equal(v[0].name, "flac");
+  assert.equal(v[0].codecs, "fLaC");
+  assert.equal(v[1].bandwidth, 280000);
+});
+
+test("chooseVariant prefers lossless, then aac256, and skips unsupported MIME types", () => {
+  const variants = [
+    {name:"alac", codecs:"alac", bandwidth:1},
+    {name:"flac", codecs:"fLaC", bandwidth:1},
+    {name:"aac256", codecs:"mp4a.40.2", bandwidth:2},
+    {name:"aac128", codecs:"mp4a.40.2", bandwidth:3},
+  ];
+  const all = () => true;
+  assert.equal(T.chooseVariant(variants, all).name, "alac");
+  const noAlac = m => !m.includes("alac");
+  assert.equal(T.chooseVariant(variants, noAlac).name, "flac");
+  const onlyAac = m => m.includes("mp4a");
+  assert.equal(T.chooseVariant(variants, onlyAac).name, "aac256");
+  assert.equal(T.chooseVariant(variants, () => false), null);
+});
+
+test("parseMedia reads the init map, segment URLs and total duration", () => {
+  const text = ['#EXTM3U', '#EXT-X-MAP:URI="init.mp4"', '#EXTINF:4.000000,', 'seg0.m4s', '#EXTINF:4.000000,', 'seg1.m4s', '#EXT-X-ENDLIST'].join("\n");
+  const m = T.parseMedia(text, "/s/aac256/index.m3u8");
+  assert.equal(m.init, "http://localhost/s/aac256/init.mp4");
+  assert.equal(m.segments.length, 2);
+  assert.equal(m.duration, 8);
+});
+
+test("readBoxes walks sizes and rejects truncated boxes", () => {
+  const buf = new Uint8Array([0,0,0,8, 0x66,0x72,0x65,0x65]).buffer;
+  const boxes = T.readBoxes(new DataView(buf), 0, buf.byteLength);
+  assert.equal(boxes.length, 1);
+  assert.equal(boxes[0].type, "free");
+  const bad = new Uint8Array([0,0,0,99, 0x66,0x72,0x65,0x65]).buffer;
+  assert.equal(T.readBoxes(new DataView(bad), 0, bad.byteLength).length, 0);
+});

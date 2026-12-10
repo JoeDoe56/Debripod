@@ -74,9 +74,12 @@ def checkpoint(mode: str = "PASSIVE") -> tuple[int, int, int]:
     clean = mode.upper()
     if clean not in {"PASSIVE", "FULL", "RESTART", "TRUNCATE"}:
         raise ValueError("Invalid WAL checkpoint mode")
-    with connect() as conn:
+    conn = connect()
+    try:
         row = conn.execute(f"PRAGMA wal_checkpoint({clean})").fetchone()
         return tuple(int(x) for x in row)
+    finally:
+        conn.close()
 
 
 @contextmanager
@@ -120,8 +123,11 @@ def create_database_backup(*, reason: str = "manual backup") -> dict[str, object
 
 
 def database_storage_report() -> dict[str, object]:
-    with connect() as conn:
+    conn = connect()
+    try:
         return storage_report(conn)
+    finally:
+        conn.close()
 
 
 def restore_database_backup(source: str) -> dict[str, object]:

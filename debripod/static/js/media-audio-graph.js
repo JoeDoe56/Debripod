@@ -35,10 +35,30 @@
     }catch(error){}
   }
 
+  // A parked record keeps its source (createMediaElementSource is once per element)
+  // but is silenced, disconnected from the destination and dropped from knownRecords.
+  function parkRecord(record){
+    if(!record || record.parked) return;
+    try{ record.gain.gain.value = 0; }catch(error){}
+    try{ if(audioContext) record.gain.disconnect(audioContext.destination); }catch(error){}
+    knownRecords.delete(record);
+    record.parked = true;
+  }
+
+  function unparkRecord(record){
+    if(!record || !record.parked || !audioContext) return;
+    try{ record.gain.connect(audioContext.destination); }catch(error){ return; }
+    knownRecords.add(record);
+    record.parked = false;
+  }
+
   function ensureRecord(element){
     if(!element || element.__gapless) return null;
     const existing = records.get(element);
-    if(existing) return existing;
+    if(existing){
+      unparkRecord(existing);
+      return existing;
+    }
     const context = getContext();
     if(!context) return null;
     try{
@@ -59,7 +79,8 @@
         transportGain: transportGain,
         gain: gain,
         frequencyData: new Uint8Array(analyser.frequencyBinCount),
-        timeData: new Uint8Array(analyser.fftSize)
+        timeData: new Uint8Array(analyser.fftSize),
+        parked: false
       };
       records.set(element, record);
       knownRecords.add(record);
@@ -88,8 +109,10 @@
   }
 
   function setActiveElement(element){
+    const previous = activeElement;
     activeElement = element || null;
     if(activeElement && audioContext) ensureRecord(activeElement);
+    if(previous && previous !== activeElement) parkRecord(records.get(previous));
     applyActiveVolume();
     return !!(activeElement && records.get(activeElement));
   }
@@ -191,6 +214,8 @@
     testing: {
       getRecord: (element)=>records.get(element) || null,
       getActiveElement: ()=>activeElement,
+      isParked: (element)=>{ const record = records.get(element); return !!(record && record.parked); },
+      isKnown: (element)=>{ const record = records.get(element); return !!(record && knownRecords.has(record)); },
       getContext: ()=>audioContext
     }
   };

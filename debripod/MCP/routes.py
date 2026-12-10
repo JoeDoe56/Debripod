@@ -16,6 +16,7 @@ from ..Library.search_ranker import infer_query_intent, normalize_search_text
 from ..auth import UserContext, current_user
 from ..storage import users as user_repository
 from ..user_runtime import UserRuntime
+from ..event_log import emit as _emit_event
 
 
 async def _mcp_runtime(request: web.Request) -> UserRuntime:
@@ -640,6 +641,8 @@ async def _mcp_handle_message(msg: dict, session_id: str = '', http=None, runtim
     if not isinstance(msg, dict):
         return {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32600, 'message': 'Invalid Request'}}, session_id, 400
     method = str(msg.get('method') or '').strip()
+    if method:
+        _emit_event("ai", "info", f"MCP {method}", source="mcp", kind="mcp-request")
     msg_id = msg.get('id')
     params = msg.get('params') if isinstance(msg.get('params'), dict) else {}
     if method == 'initialize':
@@ -666,6 +669,7 @@ async def _mcp_handle_message(msg: dict, session_id: str = '', http=None, runtim
     if method == 'tools/call':
         session_id = _mcp_ensure_session(session_id)
         tool_name = str(params.get('name') or '').strip()
+        _emit_event("ai", "info", f"MCP tool {tool_name}", source="mcp", kind="tool-call")
         tool_args = params.get('arguments') if isinstance(params.get('arguments'), dict) else {}
         if runtime is None:
             return {'jsonrpc': '2.0', 'id': msg_id, 'error': {'code': -32001, 'message': 'User runtime unavailable'}}, session_id, 500

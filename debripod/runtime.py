@@ -14,9 +14,9 @@ from .MCP import routes as mcp_routes
 from .config import CONFIG_KEYS
 from .runtime_downloads import *  # noqa: F401,F403
 from .runtime_state import *  # noqa: F401,F403
-from .passwords import password_hash_supported
 from .config import ensure_startup_security_config
 from .logging_setup import configure_logging
+from .event_log import emit as _emit_event
 
 
 _RUNTIME_MODULES = (state, downloads, route_state, mcp_routes, routes)
@@ -47,17 +47,19 @@ def _print_startup_banner(_aiohttp_message: str) -> None:
     version = str(state.VERSION_INFO.get("display_version") or state.VERSION or "dev")
     local_url = f"http://127.0.0.1:{state.PORT}"
     users = ensure_startup_security_config().get("USERS") or []
-    usable_users = [
-        user for user in users
-        if isinstance(user, dict) and password_hash_supported(str(user.get("password_hash") or ""))
-    ]
+    usable_users = [user for user in users if isinstance(user, dict) and str(user.get("username") or "").strip()]
     print()
     print(f"DebriPod {version} is running.")
+    _emit_event("backend", "ok", f"DebriPod {version} is running", source="runtime", kind="startup")
     print(f"Local URL: {local_url}")
+    _emit_event("backend", "info", f"Local URL: {local_url}", source="runtime", kind="startup")
     print("Phone access: use the HTTPS address configured by Tailscale Serve.")
+    _emit_event("backend", "info", "Phone access: use the HTTPS address configured by Tailscale Serve.", source="runtime", kind="startup")
     if not usable_users:
         print(f"Account setup/recovery: {local_url}/setup")
+        _emit_event("backend", "warn", f"Account setup/recovery: {local_url}/setup", source="runtime", kind="startup")
     print("Press Ctrl+C to stop.")
+    _emit_event("backend", "info", "Press Ctrl+C to stop.", source="runtime", kind="startup")
     print()
 
 

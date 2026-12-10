@@ -655,6 +655,37 @@
     }, push);
   }
 
+  // Per-source page for the search results: one header per source with its
+  // count, an error row when the source failed, and its results.
+  function viewLibSearchResultGroupItems(){
+    const ls = state.libSearch || {};
+    const groups = DebriPod.searchResultGroups(ls.providerStatus, ls.allResults, ls.running);
+    const items = [];
+    for(const g of groups){
+      items.push({kind:"libsearch_group_header", label:g.label, loading:g.loading, sub_label:"",
+        pills:[{text: g.error ? "Error" : (g.loading ? "…" : String(g.count)), tone: g.error ? "warn" : ""}]});
+      if(g.error){
+        items.push({kind:"libsearch_group_error", label:"Source failed", sub_label:g.error, pills:[{text:"Error", tone:"warn"}]});
+      }else if(!g.loading && !g.count){
+        items.push({kind:"info", label:"No results from " + g.label});
+      }
+      for(const r of g.results){
+        items.push({kind:"libsearch_result", label:String(r.title || "Result"), sub_label:String(r.subtitle || r.artist || r.album || ""),
+          source:String(r.source || ""), result_id:String(r.result_id || ""), raw:r, pills:[]});
+      }
+    }
+    return items;
+  }
+
+  async function viewLibSearchResultGroups(push){
+    showNowPlaying(false);
+    await setView({
+      kind:"libsearch_result_groups",
+      label:"Search results",
+      load: async function(){ resetList(viewLibSearchResultGroupItems()); }
+    }, push);
+  }
+
   async function viewLibSearchSlskFiles(push, item){
     showNowPlaying(false);
     await setView({

@@ -1771,6 +1771,11 @@ if(it.kind === "libsearch_history_action"){
       return;
     }
 
+    if(it.kind === "libsearch_results_summary"){
+      await viewLibSearchResultGroups(true);
+      return;
+    }
+
     if(it.kind === "libsearch_result"){
       await openSearchResultDetail(it);
       return;

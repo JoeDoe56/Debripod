@@ -25,6 +25,15 @@ TONE = ["-f", "lavfi", "-i", "sine=frequency=440:duration=20"]
 FRAME = 1.0 / 24.0
 
 
+@pytest.fixture(autouse=True)
+def _ffprobe_provider(monkeypatch):
+    # Other test modules import runtime_state, which points ffprobe at a config value that is None
+    # when no keyring is available. Pin the probe to the real ffprobe binary for this module.
+    from debripod.playback import probe
+    monkeypatch.setattr(probe, "_ffprobe_path_provider", lambda: FFPROBE)
+    yield
+
+
 def _make(tmp_path, name, args):
     out = tmp_path / name
     subprocess.run([FFMPEG, "-v", "error", "-y", *args, str(out)], check=True, timeout=120)
@@ -131,14 +140,22 @@ def test_non_matroska_without_cues_uses_encode_grid(ts_encode):
     assert "libx264" in v.media_args or "h264_nvenc" in v.media_args
 
 
-def test_flac_plan_has_variants_on_4s_grid(tone_flac):
+def test_flac_plan_has_variants_on_frame_grid(tone_flac):
     plan = hls.build_plan(tone_flac)
     assert plan is not None and plan.kind == "audio"
-    assert [v.name for v in plan.variants] == ["aac256", "lossless", "aac128"]
-    assert plan.starts == [0.0, 4.0, 8.0, 12.0, 16.0]
-    lossless = plan.variant("lossless")
-    assert lossless.codecs == "alac"
-    assert lossless.media_args[lossless.media_args.index("-c:a") + 1] == "alac"
+    assert [v.name for v in plan.variants] == ["alac", "flac", "aac256", "aac128"]
+    seg = 43 * 4096 / 44100          # 43 blocks of 4096 samples at 44.1 kHz
+    assert plan.frag_seconds == pytest.approx(seg, abs=1e-9)
+    assert plan.starts == pytest.approx([i * seg for i in range(6)], abs=1e-6)
+    alac = plan.variant("alac")
+    assert alac.codecs == "alac" and alac.label == "ALAC"
+    assert alac.media_args[alac.media_args.index("-c:a") + 1] == "alac"
+    flac = plan.variant("flac")
+    assert flac.codecs == "fLaC" and flac.label == "FLAC"
+    assert flac.media_args[flac.media_args.index("-c:a") + 1] == "flac"
+    assert flac.media_args[flac.media_args.index("-frame_size") + 1] == "4096"
+    assert [v.label for v in plan.variants] == ["ALAC", "FLAC", "AAC 256", "AAC 128"]
+    assert plan.source_label == "FLAC 16/44.1"
 
 
 def test_direct_playable_mp4_has_no_hls(hls_env, mp4_direct):
@@ -180,10 +197,10 @@ def test_audio_playlists(tone_flac):
     codecs = re.findall(r'CODECS="([^"]+)"', master)
     assert codecs == [v.codecs for v in plan.variants]
     assert "alac" in codecs
-    media = hls.media_playlist(plan, "lossless", url)
+    media = hls.media_playlist(plan, "alac", url)
     durs = [float(d) for d in re.findall(r"#EXTINF:([\d.]+),", media)]
     assert sum(durs) == pytest.approx(plan.duration, abs=0.01)
-    assert '#EXT-X-MAP:URI="/x/lossless/init.mp4"' in media
+    assert '#EXT-X-MAP:URI="/x/alac/init.mp4"' in media
 
 
 # ----------------------------------------------------------- 3. segments
@@ -293,6 +310,231 @@ def test_aac_in_mkv_copy_audio_segments_mux(hls_env, tmp_path):
 
 # ------------------------------------------------- 6. AAC audio stream copy
 
+# ------------------------------------------------- 7. audio grid
+
+@pytest.mark.parametrize("rate", [44100, 48000])
+def test_audio_grid_is_frame_aligned(tmp_path, rate):
+    path = _make(tmp_path, f"grid{rate}.flac",
+                 ["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={rate}:duration=20", "-c:a", "flac"])
+    plan = hls.build_plan(path)
+    blocks = max(1, round(4.0 * rate / 4096))
+    seg = blocks * 4096 / rate
+    assert plan.frag_seconds == pytest.approx(seg, abs=1e-9)
+    for i, start in enumerate(plan.starts):
+        samples = start * rate
+        assert abs(samples - round(samples)) < 1e-3
+        assert round(samples) == i * blocks * 4096
+    for v in plan.variants:
+        if "-ar" in v.media_args:
+            assert int(v.media_args[v.media_args.index("-ar") + 1]) == rate, v.name
+
+
+def test_audio_segments_match_extinf_within_1ms(hls_env, tone_flac):
+    s = hls.session_for(tone_flac)
+    hls_env.sessions.append(s)
+    plan = s.plan
+    n = len(plan.starts)
+    for i in [n - 1, 0] + list(range(1, n - 1)):   # a seek first, then restarts
+        assert s.wait_segment("aac256", i)
+    tracks = hls.init_tracks(_read(s.wait_init("aac256")))
+    ref = _ref_track(tracks, "audio")
+    for i in range(n):
+        t = hls.fragment_time(_read(s.states["aac256"].segment_path(i)), tracks, ref)
+        assert t is not None
+        assert abs(t - plan.starts[i]) <= 0.001, (i, t, plan.starts[i])
+    media = hls.media_playlist(plan, "aac256", lambda p: p)
+    durs = [float(d) for d in re.findall(r"#EXTINF:([\d.]+),", media)]
+    for i in range(n - 1):
+        assert abs(durs[i] - (plan.starts[i + 1] - plan.starts[i])) < 0.001, i
+
+
+def test_audio_variants_share_grid(hls_env, tone_flac):
+    s = hls.session_for(tone_flac)
+    hls_env.sessions.append(s)
+    plan = s.plan
+    n = len(plan.starts)
+    for v in plan.variants:
+        for i in [n - 1] + list(range(n - 1)):
+            assert s.wait_segment(v.name, i), (v.name, i)
+        tracks = hls.init_tracks(_read(s.wait_init(v.name)))
+        ref = _ref_track(tracks, "audio")
+        for i in range(n):
+            t = hls.fragment_time(_read(s.states[v.name].segment_path(i)), tracks, ref)
+            assert t is not None
+            assert abs(t - plan.starts[i]) <= 0.001, (v.name, i, t, plan.starts[i])
+        # Duration check: EXTINF must equal the tfdt spacing to the next segment, within 1 ms.
+        media = hls.media_playlist(plan, v.name, lambda p: p)
+        durs = [float(d) for d in re.findall(r"#EXTINF:([\d.]+),", media)]
+        starts_t = [hls.fragment_time(_read(s.states[v.name].segment_path(i)), tracks, ref) for i in range(n)]
+        for i in range(n - 1):
+            assert abs((starts_t[i + 1] - starts_t[i]) - durs[i]) <= 0.001, (v.name, i)
+
+
+def test_audio_variants_share_grid_48k(hls_env, tmp_path):
+    path = _make(tmp_path, "tone48.flac", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20",
+                                           "-c:a", "flac"])
+    s = hls.session_for(path)
+    hls_env.sessions.append(s)
+    plan = s.plan
+    n = len(plan.starts)
+    assert plan.frag_seconds == pytest.approx(47 * 4096 / 48000, abs=1e-9)
+    for v in plan.variants:
+        for i in [n - 1] + list(range(n - 1)):
+            assert s.wait_segment(v.name, i), (v.name, i)
+        tracks = hls.init_tracks(_read(s.wait_init(v.name)))
+        ref = _ref_track(tracks, "audio")
+        for i in range(n):
+            t = hls.fragment_time(_read(s.states[v.name].segment_path(i)), tracks, ref)
+            assert t is not None
+            assert abs(t - plan.starts[i]) <= 0.001, (v.name, i, t, plan.starts[i])
+
+
+def test_hires_flac_lossless_keeps_rate_aac_on_48k(hls_env, tmp_path):
+    path = _make(tmp_path, "tone96.flac", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=96000:duration=20",
+                                           "-c:a", "flac"])
+    s = hls.session_for(path)
+    hls_env.sessions.append(s)
+    plan = s.plan
+    n = len(plan.starts)
+    assert plan.frag_seconds == pytest.approx(47 * 4096 / 48000, abs=1e-9)
+    assert plan.variant("alac") is not None and plan.variant("flac") is not None
+    assert "-ar" not in plan.variant("alac").media_args and "-ar" not in plan.variant("flac").media_args
+    for v in plan.variants:
+        expected = 96000 if v.name in ("alac", "flac") else 48000
+        for i in [n - 1] + list(range(n - 1)):
+            assert s.wait_segment(v.name, i), (v.name, i)
+        tracks = hls.init_tracks(_read(s.wait_init(v.name)))
+        ref = _ref_track(tracks, "audio")
+        assert tracks[ref][0] == expected, (v.name, tracks[ref][0])
+        starts_t = []
+        for i in range(n):
+            t = hls.fragment_time(_read(s.states[v.name].segment_path(i)), tracks, ref)
+            assert t is not None
+            assert abs(t - plan.starts[i]) <= 0.001, (v.name, i, t, plan.starts[i])
+            starts_t.append(t)
+        media = hls.media_playlist(plan, v.name, lambda p: p)
+        durs = [float(d) for d in re.findall(r"#EXTINF:([\d.]+),", media)]
+        for i in range(n - 1):
+            assert abs((starts_t[i + 1] - starts_t[i]) - durs[i]) <= 0.001, (v.name, i)
+
+
+def test_flac441_lossless_keeps_rate_and_grid(hls_env, tmp_path):
+    path = _make(tmp_path, "tone441.flac", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=20",
+                                           "-c:a", "flac"])
+    s = hls.session_for(path)
+    hls_env.sessions.append(s)
+    plan = s.plan
+    n = len(plan.starts)
+    assert plan.frag_seconds == pytest.approx(43 * 4096 / 44100, abs=1e-9)
+    assert plan.variant("alac") is not None and plan.variant("flac") is not None
+    assert "-ar" not in plan.variant("alac").media_args and "-ar" not in plan.variant("flac").media_args
+    for v in plan.variants:
+        expected = 44100
+        for i in [n - 1] + list(range(n - 1)):
+            assert s.wait_segment(v.name, i), (v.name, i)
+        tracks = hls.init_tracks(_read(s.wait_init(v.name)))
+        ref = _ref_track(tracks, "audio")
+        assert tracks[ref][0] == expected, (v.name, tracks[ref][0])
+        starts_t = []
+        for i in range(n):
+            t = hls.fragment_time(_read(s.states[v.name].segment_path(i)), tracks, ref)
+            assert t is not None
+            assert abs(t - plan.starts[i]) <= 0.001, (v.name, i, t, plan.starts[i])
+            starts_t.append(t)
+        media = hls.media_playlist(plan, v.name, lambda p: p)
+        durs = [float(d) for d in re.findall(r"#EXTINF:([\d.]+),", media)]
+        for i in range(n - 1):
+            assert abs((starts_t[i + 1] - starts_t[i]) - durs[i]) <= 0.001, (v.name, i)
+
+
+def _assert_variants_on_grid(s):
+    """Every variant: tfdt and EXTINF match plan.starts within 1 ms. Returns {variant: audio timescale}."""
+    plan = s.plan
+    n = len(plan.starts)
+    scales = {}
+    for v in plan.variants:
+        for i in [n - 1] + list(range(n - 1)):
+            assert s.wait_segment(v.name, i), (v.name, i)
+        tracks = hls.init_tracks(_read(s.wait_init(v.name)))
+        ref = _ref_track(tracks, "audio")
+        scales[v.name] = tracks[ref][0]
+        starts_t = []
+        for i in range(n):
+            t = hls.fragment_time(_read(s.states[v.name].segment_path(i)), tracks, ref)
+            assert t is not None, (v.name, i)
+            assert abs(t - plan.starts[i]) <= 0.001, (v.name, i, t, plan.starts[i])
+            starts_t.append(t)
+        media = hls.media_playlist(plan, v.name, lambda p: p)
+        durs = [float(d) for d in re.findall(r"#EXTINF:([\d.]+),", media)]
+        for i in range(n - 1):
+            assert abs((starts_t[i + 1] - starts_t[i]) - durs[i]) <= 0.001, (v.name, i)
+    return scales
+
+
+def test_mp3_source_ladder_labels_and_grid(hls_env, tmp_path):
+    path = _make(tmp_path, "tone.mp3", TONE + ["-c:a", "libmp3lame", "-b:a", "320k"])
+    plan = hls.build_plan(path)
+    assert [v.name for v in plan.variants] == ["alac", "flac", "aac256", "aac128"]
+    assert [v.label for v in plan.variants] == ["ALAC", "FLAC", "AAC 256", "AAC 128"]
+    assert [v.codecs for v in plan.variants] == ["alac", "fLaC", "mp4a.40.2", "mp4a.40.2"]
+    ch = max(1, int(hls.probe_media(path).audio["channels"]))
+    assert plan.variant("alac").bandwidth == 1_000_000 * 44100 * ch // 96_000
+    assert plan.source_label == "MP3 320"
+    master = hls.master_playlist(plan, lambda p: p)
+    assert re.findall(r'CODECS="([^"]+)"', master) == [v.codecs for v in plan.variants]
+    s = hls.session_for(path)
+    hls_env.sessions.append(s)
+    assert _assert_variants_on_grid(s) == {"alac": 44100, "flac": 44100, "aac256": 44100, "aac128": 44100}
+
+
+def test_hires_flac_ladder_labels_and_grid(hls_env, tmp_path):
+    path = _make(tmp_path, "hires96.flac", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=96000:duration=20",
+                                            "-c:a", "flac", "-sample_fmt", "s32"])
+    plan = hls.build_plan(path)
+    assert [v.name for v in plan.variants] == ["alac", "flac", "aac256", "aac128"]
+    assert plan.source_label == "FLAC 24/96"
+    s = hls.session_for(path)
+    hls_env.sessions.append(s)
+    assert _assert_variants_on_grid(s) == {"alac": 96000, "flac": 96000, "aac256": 48000, "aac128": 48000}
+    assert b"fLaC" in _read(s.wait_init("flac"))
+
+
+def test_alac_source_alac_variant_is_copy(hls_env, tmp_path):
+    path = _make(tmp_path, "tone_alac.m4a", TONE + ["-c:a", "alac"])
+    plan = hls.build_plan(path)
+    assert [v.name for v in plan.variants] == ["alac", "flac", "aac256", "aac128"]
+    alac = plan.variant("alac")
+    assert alac.media_args[alac.media_args.index("-c:a") + 1] == "copy"
+    s = hls.session_for(path)
+    hls_env.sessions.append(s)
+    assert _assert_variants_on_grid(s)["alac"] == 44100
+
+
+@pytest.mark.parametrize("rate", [88200, 176400])
+def test_flac_multiple_of_441_keeps_rate_and_grid(hls_env, tmp_path, rate):
+    # 88.2k and 176.4k are multiples of 44.1k: lossless keeps its rate, AAC stays on 44.1k.
+    path = _make(tmp_path, f"tone{rate}.flac", ["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={rate}:duration=20",
+                                               "-c:a", "flac", "-sample_fmt", "s32"])
+    plan = hls.build_plan(path)
+    assert [v.name for v in plan.variants] == ["alac", "flac", "aac256", "aac128"]
+    assert plan.frag_seconds == pytest.approx(43 * 4096 / 44100, abs=1e-9)
+    for name in ("alac", "flac"):
+        assert "-ar" not in plan.variant(name).media_args
+    s = hls.session_for(path)
+    hls_env.sessions.append(s)
+    scales = _assert_variants_on_grid(s)
+    assert scales == {"alac": rate, "flac": rate, "aac256": 44100, "aac128": 44100}
+
+
+def test_aac_src_label_and_ladder(tmp_path):
+    path = _make(tmp_path, "src256.m4a", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=20",
+                                          "-c:a", "aac", "-b:a", "256k"])
+    plan = hls.build_plan(path)
+    # A source at or below 160 kb/s skips aac128; this one probes at ~130 kb/s, so only src remains.
+    assert [v.name for v in plan.variants] == ["src"]
+    assert plan.variant("src").label.startswith("AAC ")
+
+
 def test_aac_in_ts_copy_audio_segments_mux(hls_env, tmp_path):
     path = _make(tmp_path, "aac.ts", SRC + TONE + [
         "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-g", "48", "-pix_fmt", "yuv420p",
@@ -300,3 +542,60 @@ def test_aac_in_ts_copy_audio_segments_mux(hls_env, tmp_path):
     s = hls.session_for(path)
     hls_env.sessions.append(s)
     assert s.wait_segment("v", 1)
+
+
+# ------------------------------------------- 8. AAC src copy and seek restarts
+
+def _assert_on_grid(s, name, indices):
+    """Each listed segment starts at its grid point, and EXTINF matches the spacing to the next one."""
+    plan = s.plan
+    tracks = hls.init_tracks(_read(s.wait_init(name)))
+    ref = _ref_track(tracks, "audio")
+    starts_t = {}
+    for i in indices:
+        t = hls.fragment_time(_read(s.states[name].segment_path(i)), tracks, ref)
+        assert t is not None, (name, i)
+        assert abs(t - plan.starts[i]) <= 0.001, (name, i, t, plan.starts[i])
+        starts_t[i] = t
+    media = hls.media_playlist(plan, name, lambda p: p)
+    durs = [float(d) for d in re.findall(r"#EXTINF:([\d.]+),", media)]
+    for i in indices:
+        if i + 1 in starts_t:
+            assert abs((starts_t[i + 1] - starts_t[i]) - durs[i]) <= 0.001, (name, i)
+
+
+def test_aac_source_src_variant_on_grid(hls_env, tmp_path):
+    # The user's failing case: 44.1 kHz AAC copied as "src" (1.02 s fragments before the fix).
+    path = _make(tmp_path, "src44.m4a", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=20",
+                                         "-c:a", "aac", "-ar", "44100"])
+    s = hls.session_for(path)
+    hls_env.sessions.append(s)
+    plan = s.plan
+    n = len(plan.starts)
+    assert plan.variants[0].name == "src"
+    assert plan.frag_seconds == pytest.approx(43 * 4096 / 44100, abs=1e-9)
+    for v in plan.variants:
+        assert s.wait_segment(v.name, n - 1), v.name
+        assert s.wait_segment(v.name, 0), v.name
+        for i in range(1, n - 1):
+            assert s.wait_segment(v.name, i), (v.name, i)
+        _assert_on_grid(s, v.name, list(range(n)))
+
+
+@pytest.mark.parametrize("variant", ["src", "aac256"])
+def test_seek_restart_lands_on_grid(hls_env, tmp_path, tone_flac, variant):
+    # Fresh session: the first request is segment 3, so the job starts at index 3 with -ss.
+    if variant == "src":
+        path = _make(tmp_path, "src44b.m4a", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=20",
+                                               "-c:a", "aac", "-ar", "44100"])
+    else:
+        path = tone_flac
+    s = hls.session_for(path)
+    hls_env.sessions.append(s)
+    plan = s.plan
+    assert s.plan.variant(variant) is not None
+    for i in (3, 4, 5):
+        assert s.wait_segment(variant, i), (variant, i)
+    st = s.states[variant]
+    assert any(j.start_index == 3 and j.state is st for j in hls_env.jobs), "the variant's own job did not start at 3"
+    _assert_on_grid(s, variant, [3, 4, 5])

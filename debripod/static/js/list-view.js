@@ -374,7 +374,8 @@
     let same = previous.length === next.length && previous.length > 0;
     for(let i=0; same && i<next.length; i++){
       const a = previous[i], b = next[i];
-      if(!a || !b || String(a.kind || "") !== String(b.kind || "") || virtualItemIdentity(a, i) !== virtualItemIdentity(b, i) || !!a.disabled !== !!b.disabled) same = false;
+      // A loading flip needs a rebuilt row: the spinner is only drawn on creation.
+      if(!a || !b || String(a.kind || "") !== String(b.kind || "") || virtualItemIdentity(a, i) !== virtualItemIdentity(b, i) || !!a.disabled !== !!b.disabled || !!a.loading !== !!b.loading) same = false;
     }
     if(!same) return replaceListItems(next, Object.assign({preserveSelection:true, preserveScroll:true}, options || {}));
     for(let i=0; i<next.length; i++){

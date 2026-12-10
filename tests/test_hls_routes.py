@@ -35,6 +35,15 @@ async def _as_test_user(request, handler):
     return await handler(request)
 
 
+@pytest.fixture(autouse=True)
+def _ffprobe_provider(monkeypatch):
+    # runtime_state points ffprobe at a config value that is None when no keyring is available.
+    # Pin the probe to the real binary for this module, as test_hls_playback.py does.
+    from debripod.playback import probe
+    monkeypatch.setattr(probe, "_ffprobe_path_provider", lambda: shutil.which("ffprobe") or "ffprobe")
+    yield
+
+
 def _app():
     app = web.Application(middlewares=[_as_test_user])
     app.router.add_get("/stream/{root_id}/{relpath:.*}", stream)
@@ -162,7 +171,7 @@ def test_flac_master_lists_three_audio_variants_and_each_serves_a_segment(hls_en
             assert response.status == 200, master[:300]
             assert response.content_type == HLS_MIME
             uris = _uris(master)
-            for name in ("aac256", "lossless", "aac128"):
+            for name in ("alac", "flac", "aac256", "aac128"):
                 matches = [uri for uri in uris if name in uri]
                 assert matches, (name, master)
                 variant_url = _local(master_url, matches[0])

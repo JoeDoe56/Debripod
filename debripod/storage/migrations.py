@@ -459,6 +459,27 @@ def _v17(conn: sqlite3.Connection) -> None:
         conn.execute("DELETE FROM search_cache WHERE expires_at IS NOT NULL AND expires_at < strftime('%s','now')")
 
 
+def _v18(conn: sqlite3.Connection) -> None:
+    """Passwords are removed. Login is by one-time token, then passkey only.
+
+    Existing accounts keep their id, library, settings and history. Their password
+    hashes and passkeys are cleared so each user signs in again with a new token.
+    """
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS login_tokens(
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      created_at REAL NOT NULL,
+      expires_at REAL NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_login_tokens_user ON login_tokens(user_id);
+    """)
+    conn.execute("UPDATE users SET password_hash=''")
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "user_passkeys" in tables:
+        conn.execute("DELETE FROM user_passkeys")
+
+
 MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
     (1, "structured_state", _v1),
     (2, "compact_palettes", _v2),
@@ -477,6 +498,7 @@ MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = 
     (15, "client_video_ambient_lighting", _v15),
     (16, "preserve_existing_library_setup", _v16),
     (17, "fifteen_hz_visualizer_analysis", _v17),
+    (18, "passwordless_login_tokens", _v18),
 )
 
 

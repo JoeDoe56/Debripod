@@ -13,11 +13,12 @@ from aiohttp import web
 
 from .config import ensure_startup_security_config, save_config
 from .factory import SERVICES_KEY, json_response, session_for
-from .passwords import generate_password_hash, password_hash_supported, verify_password_hash
 from .settings import ensure_app_settings
+from .event_log import emit as _emit_event
 from .security import external_scheme
 from .storage import sessions as session_repository
 from .storage import users as user_repository
+from .storage import login_tokens
 from .storage.account_deletion import delete_user_owned_data
 from .secrets import delete_user_secrets
 from .Tasks.manager import clear_all_tasks
@@ -69,6 +70,8 @@ FAILED_LOGINS: dict[str, dict[str, Any]] = {}
 FAILED_LOGINS_LOCKOUT_AFTER = 5
 FAILED_LOGINS_LOCKOUT_SECONDS = 120
 PASSKEY_RECENT_PASSWORD_SECONDS = 300
+PENDING_REGISTRATION_SECONDS = 900
+PENDING_REGISTRATION_PATHS = {"/api/auth/passkey/register/options", "/api/auth/passkey/register/verify"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,14 +143,14 @@ def _users() -> list[dict[str, Any]]:
 def _valid_users() -> list[dict[str, Any]]:
     stored = user_repository.list_users()
     if stored:
-        return [user for user in stored if password_hash_supported(str(user.get("password_hash") or ""))]
+        return [user for user in stored if str(user.get("username") or "").strip()]
     out: list[dict[str, Any]] = []
     for user in _users():
         if not isinstance(user, dict):
             continue
         username = str(user.get("username") or "").strip()
         password_hash = str(user.get("password_hash") or "").strip()
-        if username and password_hash_supported(password_hash):
+        if username:
             out.append(user)
     return user_repository.bootstrap_legacy_users(out) if out else []
 
@@ -212,42 +215,34 @@ def _set_session_user(request: web.Request, user: dict[str, Any] | UserContext) 
         session["username"] = str(user.get("username") or "")
 
 
-def _current_user_password_valid(request: web.Request, password: str) -> bool:
-    user = user_repository.get_user_by_id(current_user(request).user_id) if current_user(request) else None
-    password_hash = str((user or {}).get("password_hash") or "")
-    return bool(user and password_hash and _verify_user_password(user, password or ""))
-
-
-def _verify_user_password(user: dict[str, Any] | None, password: str) -> bool:
-    if not user:
-        return False
-    encoded = str(user.get("password_hash") or "")
-    valid, needs_upgrade = verify_password_hash(encoded, password)
-    if valid and needs_upgrade:
-        user_id = str(user.get("user_id") or user.get("id") or "")
-        if user_id:
-            user_repository.update_password_hash(user_id, generate_password_hash(password))
-        else:
-            username = str(user.get("username") or "").strip().lower()
-            upgraded = []
-            for item in _valid_users():
-                replacement = dict(item)
-                if str(item.get("username") or "").strip().lower() == username:
-                    replacement["password_hash"] = generate_password_hash(password)
-                upgraded.append(replacement)
-            _save_users(upgraded)
-    return valid
-
-
-def _mark_recent_password_auth(request: web.Request) -> None:
+def _pending_registration_user(request: web.Request) -> UserContext | None:
     session = session_for(request)
-    session["password_authenticated_at"] = _now()
+    user_id = str(session.get("pending_registration_user_id") or "")
+    try:
+        until = float(session.get("pending_registration_until") or 0.0)
+    except Exception:
+        until = 0.0
+    if not user_id or until <= _now():
+        return None
+    user = user_repository.get_user_by_id(user_id)
+    if not user:
+        return None
+    return UserContext(str(user["user_id"]), str(user.get("username") or ""), str(user.get("role") or "user"))
 
 
-def _has_recent_password_auth(request: web.Request) -> bool:
+def _registration_user(request: web.Request) -> UserContext | None:
+    return current_user(request) or _pending_registration_user(request)
+
+
+def _mark_recent_passkey_auth(request: web.Request) -> None:
+    session = session_for(request)
+    session["passkey_authenticated_at"] = _now()
+
+
+def _has_recent_passkey_auth(request: web.Request) -> bool:
     session = session_for(request)
     try:
-        ts = float(session.get("password_authenticated_at") or 0.0)
+        ts = float(session.get("passkey_authenticated_at") or 0.0)
     except Exception:
         ts = 0.0
     return ts > 0 and (_now() - ts) <= PASSKEY_RECENT_PASSWORD_SECONDS
@@ -261,17 +256,27 @@ def _save_users(users: list[dict[str, Any]]) -> None:
     save_config(cfg)
 
 
-def _create_user(username: str, password: str) -> tuple[bool, str]:
+def _create_user(username: str) -> tuple[bool, str, dict[str, Any] | None]:
+    """Create a passwordless account. Returns (ok, error, user). The caller issues its login token."""
     username = (username or "").strip()
-    password = password or ""
-    if len(username) < 2 or len(password) < 8:
-        return False, "Invalid user details"
-    users = _valid_users()
+    if len(username) < 2:
+        return False, "Invalid user details", None
+    users = user_repository.list_users()
     if any(str(u.get("username") or "").strip().lower() == username.lower() for u in users):
-        return False, "User already exists"
-    created = user_repository.create_user(username, generate_password_hash(password), role="owner" if not users else "user")
+        return False, "User already exists", None
+    created = user_repository.create_user(username, "", role="owner" if not users else "user")
     _initialize_new_user_settings(created)
-    return True, ""
+    return True, "", created
+
+
+def _issue_and_announce_login_token(user: dict[str, Any]) -> str:
+    """Issue a one-time login token. The raw token goes to the terminal only, never to the event log."""
+    user_id = str(user.get("user_id") or user.get("id") or "")
+    username = str(user.get("username") or "")
+    raw = login_tokens.issue(user_id)
+    print(f"DebriPod login token for {username}: {raw}", flush=True)
+    _emit_event("auth", "info", "Login token issued", source="auth", fields={"username": username}, kind="token-issued")
+    return raw
 
 
 def _initialize_new_user_settings(user: dict[str, Any] | str) -> None:
@@ -292,8 +297,8 @@ async def _delete_current_user(request: web.Request, password: str) -> tuple[boo
         return False, "Authentication required", _setup_needed()
     user = await asyncio.to_thread(user_repository.get_user_by_id, active.user_id)
     password_hash = str((user or {}).get("password_hash") or "")
-    if not user or not password_hash or not _verify_user_password(user, password or ""):
-        return False, "Password did not match.", _setup_needed()
+    if not user or not _has_recent_passkey_auth(request):
+        return False, "Sign in with your passkey again before deleting this user.", _setup_needed()
     users = await asyncio.to_thread(_valid_users)
     remaining = [u for u in users if str(u.get("user_id") or u.get("id") or "") != active.user_id]
     if active.role == "owner" and remaining:
@@ -336,7 +341,7 @@ def _is_static_or_public_path(request: web.Request) -> bool:
         return True
     if path in {"/login", "/logout", "/setup", "/api/auth/bootstrap"}:
         return True
-    if path in {"/api/auth/passkey/login/options", "/api/auth/passkey/login/verify"}:
+    if path in {"/api/auth/passkey/login/options", "/api/auth/passkey/login/verify", "/api/auth/token/verify"}:
         return True
     return False
 
@@ -468,13 +473,13 @@ async def auth_middleware(request: web.Request, handler):
     elif _setup_needed():
         if not _is_static_or_public_path(request):
             raise web.HTTPFound(location="/setup")
-    elif not (_is_static_or_public_path(request) or _is_logged_in(request)):
+    elif not (_is_static_or_public_path(request) or _is_logged_in(request) or (request.path in PENDING_REGISTRATION_PATHS and _pending_registration_user(request))):
         return _auth_required_response(request)
 
     if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
         if request.path == "/mcp" and _mcp_bearer_token_valid(request):
             return await handler(request)
-        if request.path in {"/api/auth/passkey/login/options", "/api/auth/passkey/login/verify"}:
+        if request.path in {"/api/auth/passkey/login/options", "/api/auth/passkey/login/verify", "/api/auth/token/verify"}:
             return await handler(request)
         expected = session_for(request).get("csrf_token")
         supplied = await _request_csrf_token(request)
@@ -521,17 +526,11 @@ def register_auth_routes(app: web.Application) -> None:
         if request.method == "POST":
             form = await request.post()
             username = str(form.get("username") or "").strip()
-            password = str(form.get("password") or "")
-            confirm = str(form.get("confirm_password") or "")
-            if len(username) < 2 or len(password) < 8 or password != confirm:
+            ok, _err, first_user = _create_user(username)
+            if not ok or first_user is None:
                 raise web.HTTPFound(location="/setup?error=1")
-            else:
-                first_user = user_repository.create_user(username, generate_password_hash(password), role="owner")
-                _initialize_new_user_settings(first_user)
-                _set_session_user(request, first_user)
-                _mark_recent_password_auth(request)
-                _csrf_token(request)
-                raise web.HTTPFound(location="/")
+            _issue_and_announce_login_token(first_user)
+            raise web.HTTPFound(location="/login")
         return _auth_page()
 
     async def login(request: web.Request) -> web.Response:
@@ -540,23 +539,29 @@ def register_auth_routes(app: web.Application) -> None:
         session = session_for(request)
         if request.method == "POST":
             form = await request.post()
-            username = str(form.get("username") or "").strip()
-            password = str(form.get("password") or "")
-            user = None if _login_locked(request, username) else _find_user(username)
-            password_hash = str((user or {}).get("password_hash") or "")
-            if user and password_hash and _verify_user_password(user, password):
-                _login_succeeded(request, username)
-                _set_session_user(request, user)
-                _mark_recent_password_auth(request)
-                _csrf_token(request)
-                raise web.HTTPFound(location=_safe_next_url(request, "/"))
-            _login_failed(request, username)
-            next_url = _safe_next_url(request, "/")
-            location = "/login?error=1"
-            if next_url != "/":
-                location += "&next=" + quote(next_url, safe="/")
-            raise web.HTTPFound(location=location)
+            # Passwords are removed: sign in with a passkey, or with a one-time token at /api/auth/token/verify.
+            raise web.HTTPFound(location="/login")
         return _auth_page()
+
+    async def api_auth_token_verify(request: web.Request) -> web.Response:
+        """Spend a one-time login token. It opens a short pending-registration session so the user can add a passkey."""
+        data = await request.json()
+        raw = str(data.get("token") or "").strip()
+        if _login_locked(request, "token"):
+            return json_response(ok=False, error="Too many attempts. Wait a few minutes and try again.", status=429)
+        user_id = await asyncio.to_thread(login_tokens.consume, raw)
+        user = await asyncio.to_thread(user_repository.get_user_by_id, user_id) if user_id else None
+        if not user:
+            _login_failed(request, "token")
+            _emit_event("auth", "warn", "Login token rejected", source="auth", kind="login-fail")
+            return json_response(ok=False, error="That token is not valid.", status=400)
+        _login_succeeded(request, "token")
+        session = session_for(request)
+        session.clear()
+        session["pending_registration_user_id"] = str(user["user_id"])
+        session["pending_registration_until"] = _now() + PENDING_REGISTRATION_SECONDS
+        _csrf_token(request)
+        return json_response(ok=True, username=str(user.get("username") or ""), next_url="/")
 
     async def logout(request: web.Request) -> web.Response:
         session_for(request).clear()
@@ -570,15 +575,11 @@ def register_auth_routes(app: web.Application) -> None:
         if request.method == "POST":
             form = await request.post()
             username = str(form.get("username") or "").strip()
-            password = str(form.get("password") or "")
-            confirm = str(form.get("confirm_password") or "")
-            if password != confirm:
+            ok, _err, created = _create_user(username)
+            if not ok or created is None:
                 raise web.HTTPFound(location="/account/create?error=1")
-            else:
-                ok, _err = _create_user(username, password)
-                if ok:
-                    raise web.HTTPFound(location="/?account=created")
-                raise web.HTTPFound(location="/account/create?error=1")
+            _issue_and_announce_login_token(created)
+            raise web.HTTPFound(location="/?account=created")
         return _auth_page()
 
     async def api_auth_passkeys(request: web.Request) -> web.Response:
@@ -613,13 +614,13 @@ def register_auth_routes(app: web.Application) -> None:
         return json_response(ok=True)
 
     async def api_auth_passkey_register_options(request: web.Request) -> web.Response:
-        if not _is_logged_in(request):
+        if not _registration_user(request):
             return json_response(ok=False, error="Authentication required", status=401)
         if not _webauthn_available():
             return _passkey_error()
         data = await request.json()
-        if not _has_recent_password_auth(request) and not _current_user_password_valid(request, str(data.get("password") or "")):
-            return json_response(ok=False, error="Enter your DebriPod password before adding a passkey.", status=403)
+        if not _has_recent_passkey_auth(request) and not session_for(request).get("pending_registration_user_id"):
+            return json_response(ok=False, error="Sign in again before adding a passkey.", status=403)
         user = current_user(request)
         username = user.username
         existing = []
@@ -645,7 +646,7 @@ def register_auth_routes(app: web.Application) -> None:
         return json_response(ok=True, available=True, challenge_id=challenge_id, publicKey=public_key)
 
     async def api_auth_passkey_register_verify(request: web.Request) -> web.Response:
-        if not _is_logged_in(request):
+        if not _registration_user(request):
             return json_response(ok=False, error="Authentication required", status=401)
         if not _webauthn_available():
             return _passkey_error()
@@ -653,7 +654,7 @@ def register_auth_routes(app: web.Application) -> None:
         pending = await asyncio.to_thread(pop_passkey_challenge, str(data.get("challenge_id") or ""), action="register")
         if not pending:
             return json_response(ok=False, error="Passkey setup expired. Try again.", status=400)
-        user = current_user(request)
+        user = _registration_user(request)
         if str(pending.get("user_id") or "") != user.user_id:
             return json_response(ok=False, error="Passkey setup user changed. Try again.", status=400)
         public_key = pending.get("challenge") if isinstance(pending.get("challenge"), dict) else {}
@@ -681,6 +682,11 @@ def register_auth_routes(app: web.Application) -> None:
             )
             saved = passkeys_for_user(user.user_id)
             logging.info("Passkey registered for user %s; active passkeys: %s", user.user_id, len(saved))
+            _emit_event("auth", "ok", "Passkey registered", source="auth", kind="passkey-registered")
+            if not _is_logged_in(request):
+                _set_session_user(request, user)
+                _mark_recent_passkey_auth(request)
+                _csrf_token(request)
             return json_response(ok=True, message="Passkey enabled for this device.", passkey_count=len(saved))
         except Exception as exc:
             logging.warning("Passkey registration verification failed (%s)", type(exc).__name__)
@@ -701,7 +707,7 @@ def register_auth_routes(app: web.Application) -> None:
                 except Exception:
                     pass
         if not allow:
-            return json_response(ok=True, available=False, error="No passkeys are registered. Use your password.")
+            return json_response(ok=True, available=False, error="No passkeys are registered for this account.")
         options = generate_authentication_options(  # type: ignore[misc]
             rp_id=_webauthn_rp_id(request),
             allow_credentials=allow,
@@ -744,6 +750,7 @@ def register_auth_routes(app: web.Application) -> None:
             return json_response(ok=True, username=str(user.get("username") or ""))
         except Exception as exc:
             logging.warning("Passkey login verification failed (%s)", type(exc).__name__)
+            _emit_event("auth", "warn", "Passkey login failed", source="auth", kind="login-fail")
             return json_response(ok=False, error="Passkey sign in failed. Use your password.", status=400)
 
     async def api_auth_status(request: web.Request) -> web.Response:
@@ -761,14 +768,11 @@ def register_auth_routes(app: web.Application) -> None:
         require_owner(request)
         data = await request.json()
         username = str(data.get("username") or "").strip()
-        password = str(data.get("password") or "")
-        confirm = str(data.get("confirm_password") or "")
-        if password != confirm:
+        ok, _err, created = _create_user(username)
+        if not ok or created is None:
             return json_response(ok=False, error="Could not create user", status=400)
-        ok, _err = _create_user(username, password)
-        if not ok:
-            return json_response(ok=False, error="Could not create user", status=400)
-        return json_response(ok=True, users=[_public_user(user) for user in _valid_users()], setup_required=False)
+        token = _issue_and_announce_login_token(created)
+        return json_response(ok=True, login_token=token, users=[_public_user(user) for user in _valid_users()], setup_required=False)
 
     async def api_auth_transfer_ownership(request: web.Request) -> web.Response:
         owner = require_owner(request)
@@ -802,6 +806,7 @@ def register_auth_routes(app: web.Application) -> None:
     app.router.add_post("/api/auth/passkey/login/options", api_auth_passkey_login_options)
     app.router.add_post("/api/auth/passkey/login/verify", api_auth_passkey_login_verify)
     app.router.add_get("/api/auth/status", api_auth_status)
+    app.router.add_post("/api/auth/token/verify", api_auth_token_verify)
     app.router.add_post("/api/auth/users", api_auth_create_user)
     app.router.add_post("/api/auth/ownership/transfer", api_auth_transfer_ownership)
     app.router.add_post("/api/auth/users/delete_current", api_auth_delete_current_user)

@@ -140,11 +140,13 @@ def restore_backup(source: str | Path, destination: str | Path) -> dict[str, Any
     validated = validate_backup(source_path)
     destination_path.parent.mkdir(parents=True, exist_ok=True)
     source_conn = sqlite3.connect(source_path)
-    destination_conn = sqlite3.connect(destination_path)
     try:
-        source_conn.backup(destination_conn)
+        destination_conn = sqlite3.connect(destination_path)
+        try:
+            source_conn.backup(destination_conn)
+        finally:
+            destination_conn.close()
     finally:
-        destination_conn.close()
         source_conn.close()
     return validated
 

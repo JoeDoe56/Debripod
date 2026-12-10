@@ -181,7 +181,48 @@
       return {kind:"libsearch_result",row_layout_key:"search-result-fixed",label:String(result.title||"Result"),sub_label:String(result.subtitle||result.artist||result.album||""),source:String(result.source||""),result_id:String(result.result_id||""),raw:result,pills:pills};
     }
   }
+  // Per-source groups shown on the search results page. Aliases cover the
+  // provider_group names the backend sends and the result.source values.
+  const SOURCE_GROUPS = [
+    {id:"library", label:"Library", aliases:["library"]},
+    {id:"torrents", label:"Torrents", aliases:["torrents","torrent"]},
+    {id:"soulseek", label:"Soulseek", aliases:["soulseek"]},
+    {id:"ytdlp", label:"YouTube", aliases:["ytdlp","youtube"]}
+  ];
+  function groupOf(value){
+    const v = String(value || "").toLowerCase();
+    const group = SOURCE_GROUPS.find(item=>item.aliases.includes(v));
+    return group ? group.id : v;
+  }
+  // Live total: while searching, the sum of each source's reported count;
+  // once finished, the length of the final ranked list.
+  function searchTotalCount(providerStatus, results, running){
+    if(!running) return (Array.isArray(results) ? results : []).length;
+    return (Array.isArray(providerStatus) ? providerStatus : []).reduce((n,row)=>n + Number((row && row.result_count) || 0), 0);
+  }
+  // One entry per source: its status (reported, error, count), its loading
+  // state, and its results. A source that has not reported yet while the
+  // search runs is loading.
+  function searchResultGroups(providerStatus, results, running){
+    const status = Array.isArray(providerStatus) ? providerStatus : [];
+    const list = Array.isArray(results) ? results : [];
+    return SOURCE_GROUPS.map(group=>{
+      const row = status.find(item=>groupOf(item && (item.provider_group || item.source_id)) === group.id);
+      const items = list.filter(result=>groupOf(result && (result.provider_group || result.source)) === group.id);
+      return {
+        id: group.id,
+        label: group.label,
+        reported: !!row,
+        loading: !row && !!running,
+        error: row ? String(row.error || "") : "",
+        count: running && row ? Number(row.result_count || 0) : items.length,
+        results: items
+      };
+    });
+  }
   DebriPod.SearchResultsModel = SearchResultsModel;
   DebriPod.createSearchResultsState = createState;
-  if(typeof module !== "undefined" && module.exports) module.exports={SearchResultsModel:SearchResultsModel,createState:createState};
+  DebriPod.searchTotalCount = searchTotalCount;
+  DebriPod.searchResultGroups = searchResultGroups;
+  if(typeof module !== "undefined" && module.exports) module.exports={SearchResultsModel:SearchResultsModel,createState:createState,searchTotalCount:searchTotalCount,searchResultGroups:searchResultGroups};
 })(typeof window !== "undefined" ? window : globalThis);

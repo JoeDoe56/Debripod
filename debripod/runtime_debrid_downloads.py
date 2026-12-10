@@ -9,6 +9,7 @@ import aiohttp
 from typing import Any, Dict, List, Optional
 
 from .storage.tasks import save_task_metadata
+from .event_log import emit as _emit_event, progress_milestone
 from .Services.debrid import DebridFile, DebridProviderError, get_provider
 from .Services.http import HttpClient
 from .Services.debrid.identifiers import first_identifier, normalize_identifier, normalize_identifier_list
@@ -144,6 +145,9 @@ def _recompute_overall(task_id: str) -> None:
     totals = [max(0, int(item.get("total") or 0)) for item in files]
     total = sum(totals) if any(totals) else None
     set_task(task_id, overall_done=done, overall_total=total)
+    mark = progress_milestone(task_id, done, total)
+    if mark:
+        _emit_event("tasks", "info", f"Debrid download {mark}% complete", source="tasks", kind="progress")
 
 
 def _completed_paths(task_id: str) -> list[str]:
@@ -249,12 +253,16 @@ async def debrid_download_remaining_worker(task_id: str) -> None:
         set_task(task_id, downloaded_files=completed, current_file="", current_done=0, current_total=None, downloads_complete=complete and not failed)
         if failed:
             set_task(task_id, state="error", message="Some files failed. You can retry failed files.")
+            _emit_event("tasks", "error", "Debrid download: some files failed", source="tasks", kind="failed")
         elif complete:
             set_task(task_id, state="done", message="Finished")
+            _emit_event("tasks", "ok", "Debrid download finished", source="tasks", kind="finished")
     except Cancelled:
         set_task(task_id, state="canceled", message="Canceled", current_file="", current_done=0, current_total=None)
+        _emit_event("tasks", "info", "Debrid download cancelled", source="tasks", kind="cancelled")
     except Exception as exc:
         set_task(task_id, state="error", message=str(exc)[:300] or "Debrid download failed", current_file="", current_done=0, current_total=None)
+        _emit_event("tasks", "error", "Debrid download failed", source="tasks", kind="failed")
 
 
 def schedule_debrid_download_remaining(task_id: str) -> None:
@@ -329,6 +337,7 @@ async def worker(task_id: str) -> None:
             })
             _set_file_control(task_id, file_id, paused=False, canceled=False)
         set_task(task_id, debrid_files=entries, overall_done=0, overall_total=None, state="downloading", message=f"Downloading {len(entries)} file(s)")
+        _emit_event("tasks", "info", f"Debrid download started: {len(entries)} file(s)", source="tasks", kind="started")
         save_task_metadata(task, original_result_title=task.title, remote_files=entries, selected_file_ids=selected_ids, version=str(VERSION))
         completed = await _download_from_queue(task_id)
         with TASKS_LOCK:
@@ -339,14 +348,18 @@ async def worker(task_id: str) -> None:
         set_task(task_id, downloaded_files=completed, current_file="", current_done=0, current_total=None, downloads_complete=all_ok and not failed)
         if failed:
             set_task(task_id, state="error", message="Some files failed. You can retry failed files.")
+            _emit_event("tasks", "error", "Debrid download: some files failed", source="tasks", kind="failed")
         else:
             set_task(task_id, state="done", message="Finished")
+            _emit_event("tasks", "ok", "Debrid download finished", source="tasks", kind="finished")
     except Cancelled:
         if provider:
             await provider.delete_task_best_effort(getattr(task, "debrid_task_id", None))
         set_task(task_id, state="canceled", message="Canceled", current_file="", current_done=0, current_total=None)
+        _emit_event("tasks", "info", "Debrid download cancelled", source="tasks", kind="cancelled")
     except Exception as exc:
         set_task(task_id, state="error", message=str(exc)[:300] or "Debrid download failed", current_file="", current_done=0, current_total=None)
+        _emit_event("tasks", "error", "Debrid download failed", source="tasks", kind="failed")
 
 
 __all__ = [name for name in globals() if not name.startswith("__")]

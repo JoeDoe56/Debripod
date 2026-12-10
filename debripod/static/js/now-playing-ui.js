@@ -59,6 +59,7 @@ function playbackTitlePlain(meta, fallbackLabel){
 
 function setPlaybackPillMetadata(meta, fallbackLabel){
   var m = meta || {};
+  try{ if(window.DebriPod && DebriPod.streamInfo) DebriPod.streamInfo.sync(); }catch(e){}
   if(window.DebriPod && DebriPod.lyrics) DebriPod.lyrics.trackChanged(m);
   try{
     const hasMetadata = !!(state && state.now) || Object.keys(m).length > 0 || !!String(fallbackLabel || "").trim();
@@ -130,8 +131,9 @@ function renderInfoPillLabels(){
       right: fmtTime(gapless ? Number(gapless.duration || 0) : (media && isFinite(media.duration) ? Number(media.duration) : 0))
     };
     var labels = infoPillLabelValues(npControlMode, userVol, progress);
+    if(npControlMode === "progress" && window.DebriPod && DebriPod.streamInfo) labels.center = DebriPod.streamInfo.compose(labels.center);
     if(npCur) npCur.textContent = labels.left;
-    if(npTech) npTech.textContent = labels.center;
+    if(npTech && npTech.textContent !== labels.center) npTech.textContent = labels.center;
     if(npDur) npDur.textContent = labels.right;
   }catch(e){}
 }

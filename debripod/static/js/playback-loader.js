@@ -468,12 +468,134 @@ function beginPlaybackLoad(el, rootId, rel, kind){
   }
   var src = playbackSourceUrl(rootId, rel, el);
   if(kind === "audio") resetStallRecovery();
-  try{ el.src = src; el.load(); }catch(e){}
-  const ready = waitForMediaReady(el, kind === "preload" ? 1200 : 5000).catch((e)=>{
+  destroyHls(el);
+  var mode = hlsSourceMode(elementPlaysHls(el), hlsJsAvailable(), isAppleWebKit(window.navigator));
+  if(mode === "hlsjs"){
+    src = httpStreamUrl(rootId, rel);
+    startHlsDecision(el, rootId, rel, src);
+  }else{
+    try{ el.src = src; el.load(); }catch(e){}
+  }
+  // The hls.js path attaches the source only after the hls_source fetch, so give it the full timeout.
+  const readyTimeout = (kind === "preload" && mode !== "hlsjs") ? 1200 : 5000;
+  const ready = waitForMediaReady(el, readyTimeout).catch((e)=>{
     warnMedia(kind, "load failed", el);
     throw e;
   });
   return {src:src, ready:ready};
+}
+
+// hls.js path for browsers without native HLS. One Hls instance per element;
+// the server decides (hls_source) whether the file plays as HLS or as the plain file.
+var hlsByElement = new WeakMap();
+var hlsElementTokens = new WeakMap();
+
+function hlsJsAvailable(){
+  try{ return !!(window.Hls && window.Hls.isSupported && window.Hls.isSupported()); }catch(e){ return false; }
+}
+
+function destroyHls(el){
+  var hls = hlsByElement.get(el);
+  hlsByElement.delete(el);
+  if(hls){ try{ hls.destroy(); }catch(e){} }
+}
+
+function hlsLevelName(level){
+  var url = (level && level.url && level.url[0]) || (level && level.uri) || "";
+  var m = /\/([^\/?#]+)\/index\.m3u8/.exec(String(url));
+  return m ? decodeURIComponent(m[1]) : "";
+}
+
+function reportHlsLevel(el, hls, index){
+  try{
+    var level = hls.levels && hls.levels[index];
+    if(!level) return;
+    var info = window.DebriPod && DebriPod.streamInfo;
+    if(info && info.setLevel) info.setLevel(el, {name: hlsLevelName(level), codecs: level.codecs || "", bitrate: level.bitrate || 0});
+  }catch(e){}
+}
+
+function fallbackToPlainHls(el, plainSrc){
+  var at = Number(el.currentTime || 0);
+  destroyHls(el);
+  try{
+    if(at > 0) el.addEventListener("loadedmetadata", function(){ try{ el.currentTime = at; }catch(e){} }, {once:true});
+    el.src = plainSrc;
+    el.load();
+  }catch(e){}
+}
+
+// Apple WebKit (Safari, iOS browsers) plays HLS natively; other browsers use hls.js when it is loaded.
+function isAppleWebKit(nav){
+  var ua = String((nav && nav.userAgent) || ""), vendor = String((nav && nav.vendor) || "");
+  if(/iPhone|iPad|iPod/.test(ua)) return true;
+  if(/Apple/.test(vendor)) return true;
+  return /Safari/.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|Edg|Android/.test(ua);
+}
+
+// "hlsjs" when hls.js can run here, else "native" when the element advertises HLS, else "plain".
+function hlsSourceMode(canPlayHls, hlsJsOk, appleWebKit){
+  if(hlsJsOk && !appleWebKit) return "hlsjs";
+  if(canPlayHls) return "native";
+  return "plain";
+}
+
+// Chromium cannot decode ALAC through MSE, so such levels are never the start or cap.
+function levelPlayable(level){
+  try{
+    var MS = window.MediaSource;
+    if(!MS || !MS.isTypeSupported || !level || !level.codecs) return true;
+    return String(level.codecs).split(",").every(function(c){
+      var codec = c.trim();
+      return MS.isTypeSupported('audio/mp4; codecs="' + codec + '"') || MS.isTypeSupported('video/mp4; codecs="' + codec + '"');
+    });
+  }catch(e){ return true; }
+}
+
+function attachHls(el, url, plainSrc){
+  destroyHls(el);
+  var Hls = window.Hls;
+  var hls = new Hls({});
+  hlsByElement.set(el, hls);
+  var recovered = false;
+  var networkRetries = 0;
+  hls.on(Hls.Events.MANIFEST_PARSED, function(){
+    // Start at the highest level this browser can decode; ABR steps down only when the network needs it.
+    var levels = hls.levels || [];
+    var top = -1, best = -1;
+    for(var i = 0; i < levels.length; i++){
+      if(!levelPlayable(levels[i])) continue;
+      var b = Number(levels[i].bitrate) || 0;
+      if(b > best){ best = b; top = i; }
+    }
+    if(top >= 0){
+      hls.startLevel = top;
+      hls.autoLevelCapping = top;
+    }
+  });
+  hls.on(Hls.Events.LEVEL_SWITCHED, function(_e, data){ reportHlsLevel(el, hls, data && data.level); });
+  hls.on(Hls.Events.ERROR, function(_e, data){
+    if(!data || !data.fatal || hlsByElement.get(el) !== hls) return;
+    if(data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 3){ networkRetries++; hls.startLoad(); return; }
+    if(data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered){ recovered = true; hls.recoverMediaError(); return; }
+    fallbackToPlainHls(el, plainSrc);
+  });
+  hls.loadSource(url);
+  hls.attachMedia(el);
+}
+
+function startHlsDecision(el, rootId, rel, plainSrc){
+  var token = (hlsElementTokens.get(el) || 0) + 1;
+  hlsElementTokens.set(el, token);
+  try{ el.removeAttribute("src"); el.load(); }catch(e){}
+  fetch("/api/playback/hls_source?root_id=" + encodeURIComponent(rootId) + "&rel=" + encodeRel(rel || ""), {credentials: "same-origin", cache: "no-store"})
+    .then(function(r){ return r.ok ? r.json() : null; })
+    .catch(function(){ return null; })
+    .then(function(info){
+      if(hlsElementTokens.get(el) !== token) return;
+      if(info && info.hls && info.url && hlsJsAvailable()) attachHls(el, info.url, plainSrc);
+      else{ try{ el.src = plainSrc; el.load(); }catch(e){} }
+    });
 }
 
 async function loadPlaybackIntoElement(el, rootId, rel, kind){
@@ -515,7 +637,8 @@ async function preloadNextAudio(){
     await loadPlaybackIntoElement(preloadAudioEl, next.root.id, next.rel, "preload");
     if(nonce !== preloadRequestNonce) return;
     try{
-      if(preloadAudioEl.load) preloadAudioEl.load();
+      // hls.js owns the MediaSource; a load() here would detach it.
+      if(preloadAudioEl.load && !hlsByElement.get(preloadAudioEl)) preloadAudioEl.load();
     }catch(e){}
     try{
       if(preloadAudioEl.play){
@@ -645,6 +768,11 @@ function resetStallRecovery(){
 
 function reloadAudioAt(el){
   if(!el || el !== activeAudio || el.__gapless) return;
+  var hls = hlsByElement.get(el);
+  if(hls){
+    try{ hls.startLoad(Number(el.currentTime || 0)); var hp = el.play(); if(hp && hp.catch) hp.catch(()=>{}); }catch(e){}
+    return;
+  }
   const src = el.currentSrc || el.src;
   if(!src) return;
   const at = Number(el.currentTime || 0);

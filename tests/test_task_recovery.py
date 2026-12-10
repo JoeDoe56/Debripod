@@ -8,7 +8,6 @@ from aiohttp.test_utils import TestClient, TestServer
 from debripod import auth
 from debripod.Routes import tasks as task_routes
 from debripod.Tasks import manager
-from debripod.passwords import generate_password_hash
 from debripod.storage import database, users
 from debripod.storage.tasks import save_task_metadata
 from debripod.user_runtime import USER_RUNTIME_KEY
@@ -17,8 +16,8 @@ from debripod.user_runtime import USER_RUNTIME_KEY
 def test_startup_recovery_marks_only_active_tasks_interrupted_and_restart_creates_new_attempt(tmp_path, monkeypatch):
     monkeypatch.setenv("DEBRIPOD_DATABASE", str(tmp_path / "tasks.sqlite3"))
     database.initialize_database()
-    alice = users.create_user("alice", generate_password_hash("alice-password"), role="owner")
-    bob = users.create_user("bob", generate_password_hash("bob-password"), role="user")
+    alice = users.create_user("alice", "", role="owner")
+    bob = users.create_user("bob", "", role="user")
     active = manager.Task("active-task", "Active", "magnet:?xt=urn:btih:abc", str(tmp_path / "active"), owner_user_id=alice["user_id"], source="debrid", state="downloading")
     complete = manager.Task("complete-task", "Complete", "", str(tmp_path / "complete"), owner_user_id=bob["user_id"], source="youtube", state="done")
     save_task_metadata(active)

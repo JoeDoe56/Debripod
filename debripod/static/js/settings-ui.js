@@ -1071,11 +1071,11 @@
       items.push({kind:"libsearch_filter",row_layout_key:"search-filter-fixed",label:"Enter filters",pills:activeCount?[{text:String(activeCount)+" active"}]:[]});
       items.push({kind:"libsearch_action",label:"Clear"});
       items.push({kind:"libsearch_status",row_layout_key:"search-sources",label:"",pills:sourcePills});
-      if(state.libSearch.running){
-        items.push({kind:"loading",row_layout_key:"search-loading",label:"Searching",loading:true});
-        return items;
-      }
-      return items.concat(model.resultRows());
+      // One summary row instead of the result rows. Tapping it opens the
+      // per-source page. The spinner shows while any source is still searching.
+      const total = DebriPod.searchTotalCount(state.libSearch.providerStatus, state.libSearch.allResults, state.libSearch.running);
+      items.push({kind:"libsearch_results_summary", label:"Search results: " + String(total), loading:!!state.libSearch.running, sub_label:""});
+      return items;
     }
     const q = state.libSearch.q || "";
     const filt = libParseFilter(state.libSearch.filter || "");
@@ -1185,6 +1185,7 @@
   // never draw search rows over it. Returning to Search rebuilds from state.
   function libRefreshSearchIfVisible(){
     if(state.current && state.current.kind === "libsearch") libRefreshList(true);
+    else if(state.current && state.current.kind === "libsearch_result_groups" && typeof state.current.load === "function") state.current.load();
   }
 
   function libRefreshList(preserveSel){

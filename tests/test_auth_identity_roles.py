@@ -1,26 +1,26 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from debripod import auth
 from debripod.factory import SESSION_COOKIE, json_response, session_middleware
-from debripod.passwords import generate_password_hash
 from debripod.storage import sessions, users
 
 
 def _session_token(user_id: str, username: str, csrf_token: str = "csrf-token") -> str:
     token = f"token-{user_id}"
-    sessions.save(token, {"user_id": user_id, "username": username, "csrf_token": csrf_token}, max_age=3600)
+    sessions.save(token, {"user_id": user_id, "username": username, "csrf_token": csrf_token, "passkey_authenticated_at": time.time()}, max_age=3600)
     return token
 
 
 def test_immutable_ids_roles_and_session_revocation(tmp_path, monkeypatch):
     monkeypatch.setenv("DEBRIPOD_DATABASE", str(tmp_path / "identities.sqlite3"))
-    alice = users.create_user("alice", generate_password_hash("alice-password"), role="owner")
-    bob = users.create_user("bob", generate_password_hash("bob-password"), role="user")
+    alice = users.create_user("alice", "", role="owner")
+    bob = users.create_user("bob", "", role="user")
     assert alice["role"] == "owner"
     assert bob["role"] == "user"
 
@@ -36,8 +36,8 @@ def test_immutable_ids_roles_and_session_revocation(tmp_path, monkeypatch):
 
 def test_owner_route_rejects_normal_user_and_delete_revokes_session(tmp_path, monkeypatch):
     monkeypatch.setenv("DEBRIPOD_DATABASE", str(tmp_path / "owner-routes.sqlite3"))
-    alice = users.create_user("alice", generate_password_hash("alice-password"), role="owner")
-    bob = users.create_user("bob", generate_password_hash("bob-password"), role="user")
+    alice = users.create_user("alice", "", role="owner")
+    bob = users.create_user("bob", "", role="user")
 
     async def admin_probe(request: web.Request) -> web.Response:
         owner = auth.require_owner(request)
@@ -56,7 +56,7 @@ def test_owner_route_rejects_normal_user_and_delete_revokes_session(tmp_path, mo
             assert denied.status == 403
 
             deleted = await client.post("/api/auth/users/delete_current", json={"password": "bob-password"}, headers={"X-CSRF-Token": "csrf-token"})
-            assert deleted.status == 200
+            assert deleted.status == 200, await deleted.text()
             assert (await deleted.json())["ok"] is True
             assert sessions.load(bob_token) is None
 

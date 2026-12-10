@@ -227,7 +227,92 @@ def _hls_access_allowed(token: str, user_id: str, key: str) -> bool:
             return False
     if not secrets.compare_digest(owner, str(user_id or "")) or not secrets.compare_digest(expected_key, str(key or "")):
         return False
-    return root_id == SEARCH_STREAM_ROOT_ID or root_by_id(root_id, str(user_id or "")) is not None
+    allowed = root_id == SEARCH_STREAM_ROOT_ID or root_by_id(root_id, str(user_id or "")) is not None
+    if allowed:
+        # Slide the expiry on every successful use: a playlist's token must outlive the segments it names.
+        with _HLS_ACCESS_LOCK:
+            if str(token or "") in _HLS_ACCESS:
+                _HLS_ACCESS[str(token or "")] = (owner, root_id, expected_key, time.monotonic() + _HLS_ACCESS_TTL_SECONDS)
+    return allowed
+
+
+# Which variant each HLS access token last fetched a segment for. Guarded by _HLS_ACCESS_LOCK.
+_HLS_VARIANT_SEEN: dict[str, dict[str, Any]] = {}
+_HLS_VARIANT_SEEN_MAX = 512
+_HLS_CODEC_LABELS = {
+    "mp3": "MP3", "aac": "AAC", "flac": "FLAC", "alac": "ALAC", "wav": "WAV",
+    "pcm_s16le": "WAV", "pcm_s24le": "WAV", "opus": "OPUS", "vorbis": "OGG",
+    "ac3": "AC3", "eac3": "E-AC3",
+}
+_HLS_VARIANT_LABELS = {"aac256": "AAC 256", "aac128": "AAC 128", "lossless": "ALAC", "alac": "ALAC", "flac": "FLAC", "mp3": "MP3"}
+
+
+def _hls_prune_locked(now: float) -> None:
+    stale = [t for t, e in _HLS_VARIANT_SEEN.items() if e["at"] + _HLS_ACCESS_TTL_SECONDS <= now or t not in _HLS_ACCESS]
+    for t in stale:
+        _HLS_VARIANT_SEEN.pop(t, None)
+    while len(_HLS_VARIANT_SEEN) > _HLS_VARIANT_SEEN_MAX:
+        oldest = min(_HLS_VARIANT_SEEN, key=lambda t: _HLS_VARIANT_SEEN[t]["at"])
+        _HLS_VARIANT_SEEN.pop(oldest, None)
+
+
+def _hls_note_variant(token: str, user_id: str, key: str, variant: str) -> None:
+    now = time.monotonic()
+    with _HLS_ACCESS_LOCK:
+        _HLS_VARIANT_SEEN[str(token)] = {"user": str(user_id), "key": str(key), "variant": str(variant), "at": now}
+        _hls_prune_locked(now)
+
+
+def _hls_playing_variant(user_id: str, key: str) -> dict[str, Any] | None:
+    now = time.monotonic()
+    best: dict[str, Any] | None = None
+    with _HLS_ACCESS_LOCK:
+        _hls_prune_locked(now)
+        for entry in _HLS_VARIANT_SEEN.values():
+            if entry["user"] == str(user_id) and entry["key"] == str(key) and (best is None or entry["at"] > best["at"]):
+                best = entry
+    return best
+
+
+def _hls_source_label(plan: Any, info: Any) -> str:
+    label = getattr(plan, "source_label", None) if plan is not None else None
+    if label:
+        return str(label)
+    codec = str((getattr(info, "audio", None) or {}).get("codec_name") or (getattr(info, "video", None) or {}).get("codec_name") or "").lower()
+    return _HLS_CODEC_LABELS.get(codec, codec.upper())
+
+
+def _hls_playing_label(plan: Any, variant_name: str, source: str) -> str:
+    variant = plan.variant(variant_name) if plan is not None else None
+    label = getattr(variant, "label", None) if variant is not None else None
+    if label:
+        return str(label)
+    if variant_name == "src":
+        return source
+    return _HLS_VARIANT_LABELS.get(variant_name, str(variant_name or "").upper())
+
+
+def _stream_info_work(user_id: str, root_id: str, rel: str) -> dict[str, Any] | None:
+    # Blocking: DB lookup, probe and HLS plan. Runs on a worker thread.
+    r = root_by_id(root_id, user_id)
+    if not r:
+        return None
+    _, _, root_abs, _ = r
+    try:
+        abs_path = safe_path_join(root_abs, rel)
+    except ValueError:
+        return None
+    if not os.path.isfile(abs_path):
+        return None
+    info = hls_play.probe_media(abs_path)
+    session = hls_play.session_for(abs_path)
+    plan = session.plan if session is not None else None
+    source = _hls_source_label(plan, info)
+    seen = _hls_playing_variant(user_id, plan.key) if plan is not None else None
+    if seen is None:
+        return {"source": source, "playing": None, "variant": None}
+    name = seen["variant"]
+    return {"source": source, "playing": _hls_playing_label(plan, name, source), "variant": name}
 
 
 def _remember_user_search_history(runtime: UserRuntime, query: str, source: str, cache_key: str) -> tuple[dict[str, Any], int] | None:
@@ -2418,6 +2503,29 @@ async def api_playback_recent(request: web.Request):
             out.append(d)
     return json_response({"recent": out})
 
+@routes.get("/api/playback/hls_source")
+async def playback_hls_source(request: web.Request):
+    """Whether a file should play as HLS (no download). Same root checks as the stream route."""
+    root_id = str(request.query.get("root_id") or "")
+    rel = str(request.query.get("rel") or "")
+    r = _request_root_by_id(request, root_id)
+    if not r:
+        raise web.HTTPNotFound()
+    _, _, root_abs, _ = r
+    try:
+        abs_path = safe_path_join(root_abs, rel)
+    except ValueError:
+        raise web.HTTPBadRequest()
+    if not os.path.isfile(abs_path):
+        raise web.HTTPNotFound()
+    try:
+        session = await asyncio.to_thread(hls_play.session_for, abs_path)
+    except Exception:
+        session = None
+    url = "/stream/" + quote(root_id, safe="") + "/" + quote(rel, safe="/") + "?hls=1"
+    return web.json_response({"ok": True, "hls": session is not None, "url": url if session is not None else ""}, headers={"Cache-Control": "no-store"})
+
+
 @routes.post("/api/playback/update")
 async def api_playback_update(request: web.Request):
     js = await request.json() or {}
@@ -3384,11 +3492,24 @@ async def hls_file(request: web.Request):
         path = await asyncio.to_thread(session.wait_segment, variant, int(m.group(1)))
     if not path or not os.path.isfile(path):
         return web.Response(text="Segment not available", status=503, headers={"Retry-After": "1"}, content_type="text/plain")
+    if name.endswith(".m4s"):
+        _hls_note_variant(token, _current_user_id(request), key, variant)
     response = web.FileResponse(path)
     response.content_type = "video/mp4" if session.plan.kind == "video" else "audio/mp4"
     # Segments of a file never change, so the player may keep them.
     response.headers["Cache-Control"] = "private, max-age=86400, immutable"
     return response
+
+
+@routes.get("/api/playback/stream_info")
+async def api_playback_stream_info(request: web.Request):
+    root_id = str(request.query.get("root_id") or "")
+    rel = str(request.query.get("rel") or "")
+    user_id = _current_user_id(request)
+    info = await asyncio.to_thread(_stream_info_work, user_id, root_id, rel)
+    if info is None:
+        raise web.HTTPNotFound()
+    return json_response({"ok": True, **info})
 
 
 def _proxy_url_allowed(raw_url: str, *, trusted_provider_stream: bool = False) -> bool:
@@ -3540,6 +3661,8 @@ async def create_app() -> web.Application:
     register_lastfm_routes(app)
     register_task_routes(app)
     register_notification_routes(app)
+    from .Routes.logs import register_log_routes
+    register_log_routes(app)
     register_lyrics_routes(app)
     register_auth_routes(app)
     mcp_routes.register_mcp_routes(app)

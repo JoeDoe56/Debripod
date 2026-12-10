@@ -90,8 +90,9 @@ def test_v17_drops_non_fifteen_hz_analysis_and_expired_search_cache():
     migrations._v17(conn)
     assert [r[0] for r in conn.execute("SELECT analysis_key FROM visualizer_analysis")] == ["new"]
     assert {r[0] for r in conn.execute("SELECT cache_key FROM search_cache")} == {"live", "forever"}
-    assert migrations.MIGRATIONS[-1][0] == 17
-    assert migrations.MIGRATIONS[-1][1] == "fifteen_hz_visualizer_analysis"
+    assert any(version == 17 and name == "fifteen_hz_visualizer_analysis" for version, name, _fn in migrations.MIGRATIONS)
+    assert [n for v, n, _f in migrations.MIGRATIONS if v == 17] == ["fifteen_hz_visualizer_analysis"]
+    conn.close()
 
 
 def test_youtube_stream_prune_removes_only_files_older_than_seven_days(tmp_path):

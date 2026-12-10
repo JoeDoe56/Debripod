@@ -52,6 +52,7 @@ CUT_TOLERANCE = 0.2
 LOSSLESS_AUDIO = {"flac", "alac", "wavpack", "ape", "tta", "truehd", "mlp"}
 DIRECT_VIDEO_EXTS = {".mp4", ".m4v", ".mov"}
 MATROSKA_EXTS = {".mkv", ".webm", ".mka"}
+AUDIO_BLOCK_SAMPLES = 4096    # a multiple of the AAC frame (1024) and of the ALAC frame (4096)
 
 _ffmpeg_path_provider: Callable[[], str] = lambda: "ffmpeg"
 _cache_dir_provider: Callable[[], str] = lambda: os.path.join(os.path.expanduser("~"), ".cache", "debripod-hls")
@@ -137,6 +138,7 @@ class Variant:
     codecs: str
     media_args: List[str]          # everything between the input and the output
     accurate_seek: bool = True
+    label: str = ""                # what the player shows for this level
 
 
 @dataclass
@@ -148,6 +150,8 @@ class Plan:
     duration: float
     variants: List[Variant]
     keyframes: Optional[List[float]] = None   # set when video is copied
+    frag_seconds: Optional[float] = None      # audio: one fragment per segment, this long
+    source_label: str = ""                    # audio: the source, e.g. "FLAC 24/96" or "MP3 320"
 
     def segment_duration(self, i: int) -> float:
         end = self.starts[i + 1] if i + 1 < len(self.starts) else self.duration
@@ -232,14 +236,46 @@ def _video_encode_args() -> List[str]:
     return vf + enc + ["-force_key_frames", force]
 
 
+def _aac_rate(sample_rate: int) -> int:
+    return 44100 if sample_rate == 44100 else 48000
+
+
 def _aac_args(bitrate_k: int, sample_rate: int) -> List[str]:
-    rate = 44100 if sample_rate == 44100 else 48000
-    return ["-c:a", "aac", "-b:a", f"{bitrate_k}k", "-ac", "2", "-ar", str(rate)]
+    return ["-c:a", "aac", "-b:a", f"{bitrate_k}k", "-ac", "2", "-ar", str(sample_rate)]
 
 
 def _grid(duration: float, step: float) -> List[float]:
     n = max(1, int(math.ceil(max(duration, 0.001) / step - 1e-6)))
     return [round(i * step, 6) for i in range(n)]
+
+
+def _audio_plan_rate(sample_rate: int) -> int:
+    """The grid rate of an audio plan: always an AAC rate (44100 for the 44.1k family, else 48000)."""
+    return 44100 if sample_rate > 0 and sample_rate % 44100 == 0 else 48000
+
+
+def _audio_grid(duration: float, rate: int) -> Tuple[List[float], float]:
+    """Segment starts on a whole number of 4096-sample blocks, closest to AUDIO_SEGMENT_SECONDS."""
+    blocks = max(1, int(round(AUDIO_SEGMENT_SECONDS * rate / AUDIO_BLOCK_SAMPLES)))
+    seg = blocks * AUDIO_BLOCK_SAMPLES / float(rate)
+    n = max(1, int(math.ceil(max(duration, 0.001) / seg - 1e-6)))
+    return [round(i * seg, 9) for i in range(n)], seg
+
+
+_SOURCE_NAMES = {"mp3": "MP3", "aac": "AAC", "flac": "FLAC", "alac": "ALAC", "opus": "OPUS", "vorbis": "OGG",
+                 "wmav1": "WMA", "wmav2": "WMA", "wmapro": "WMA", "wmalossless": "WMA", "ac3": "AC3", "eac3": "EAC3"}
+_SAMPLE_BITS = {"u8": 8, "s16": 16, "s16p": 16, "s32": 32, "s32p": 32}
+
+
+def _audio_source_label(a: dict, ac: str, bit_rate: int, rate: int) -> str:
+    name = "WAV" if ac.startswith("pcm_") else _SOURCE_NAMES.get(ac, ac.upper() or "AUDIO")
+    if ac in LOSSLESS_AUDIO or ac.startswith("pcm_"):
+        bits = _int(a.get("bits_per_raw_sample"), 0) or _SAMPLE_BITS.get(str(a.get("sample_fmt") or ""), 0)
+        if bits and rate > 0:
+            return f"{name} {bits}/{rate / 1000:g}"
+        return name
+    kbps = bit_rate // 1000
+    return f"{name} {kbps}" if kbps else name
 
 
 def _keyframe_segments(keyframes: List[float], duration: float) -> List[float]:
@@ -269,7 +305,7 @@ def build_plan(path: str) -> Optional[Plan]:
                     # AAC from MPEG-TS is ADTS; the MP4 muxer needs ASC framing (no-op for AAC already in MP4/MKV).
                     audio_args += ["-bsf:a", "aac_adtstoasc"]
             else:
-                audio_args, acodec = _aac_args(192, _int(info.audio.get("sample_rate"), 48000)), "mp4a.40.2"
+                audio_args, acodec = _aac_args(192, _aac_rate(_int(info.audio.get("sample_rate"), 48000))), "mp4a.40.2"
         maps = ["-map", "0:v:0"] + (["-map", "0:a:0"] if info.audio else [])
         copy = _video_copy_mode(info)
         keyframes = None
@@ -293,24 +329,42 @@ def build_plan(path: str) -> Optional[Plan]:
 
     if not info.audio:
         return None
+    # Ladder and names changed: a new key keeps caches built for the old layout from being reused.
+    key = hashlib.sha1((key + "|audio-grid-3").encode("utf-8")).hexdigest()
     a = info.audio
     ac = str(a.get("codec_name") or "").lower()
     rate = _int(a.get("sample_rate"), 44100)
+    channels = max(1, _int(a.get("channels"), 2))
+    plan_rate = _audio_plan_rate(rate)
     src_rate = _int(a.get("bit_rate"), 0) or info.bit_rate
     maps = ["-map", "0:a:0", "-vn"]
+    keep_rate = rate % plan_rate == 0
+    rate_args = [] if keep_rate else ["-ar", str(plan_rate)]
+    lossy_src = ac != "aac" and ac not in LOSSLESS_AUDIO and not ac.startswith("pcm_")
+    # Lossless levels: lossy sources get about 1000 kb/s per stereo 48 kHz; lossless ones get at least 900 kb/s.
+    lossless_bw = 1_000_000 * rate * channels // 96_000 if lossy_src else max(src_rate, 900_000)
     variants: List[Variant] = []
-    # The first variant is where Safari starts: a mid-size AAC starts fast on any
-    # connection, and the player moves up or down from there.
+    # The top level never loses data; lower AAC levels are network fallbacks. The first entry is where playback starts.
     if ac == "aac":
-        variants.append(Variant("src", max(src_rate, 128_000), "mp4a.40.2", maps + ["-c:a", "copy", "-bsf:a", "aac_adtstoasc"]))
+        kbps = src_rate // 1000
+        variants.append(Variant("src", max(src_rate, 128_000), "mp4a.40.2",
+                                maps + ["-c:a", "copy", "-bsf:a", "aac_adtstoasc"],
+                                label=f"AAC {kbps}" if kbps else "AAC"))
     else:
-        variants.append(Variant("aac256", 280_000, "mp4a.40.2", maps + _aac_args(256, rate)))
-    if ac in LOSSLESS_AUDIO or ac.startswith("pcm_"):
-        alac = ["-c:a", "copy"] if ac == "alac" else ["-c:a", "alac"]
-        variants.append(Variant("lossless", max(src_rate, 900_000), "alac", maps + alac))
+        if ac == "alac" and keep_rate:
+            alac = maps + ["-c:a", "copy"]
+        else:
+            alac = maps + ["-c:a", "alac"] + rate_args
+        variants.append(Variant("alac", lossless_bw, "alac", alac, label="ALAC"))
+        # A fixed frame size keeps FLAC frames on the 4096-sample grid (variable frames would not).
+        flac = maps + ["-c:a", "flac", "-frame_size", "4096"] + rate_args
+        variants.append(Variant("flac", lossless_bw, "fLaC", flac, label="FLAC"))
+        variants.append(Variant("aac256", 280_000, "mp4a.40.2", maps + _aac_args(256, plan_rate), label="AAC 256"))
     if not (ac == "aac" and 0 < src_rate <= 160_000):
-        variants.append(Variant("aac128", 140_000, "mp4a.40.2", maps + _aac_args(128, rate)))
-    return Plan(key, path, "audio", _grid(info.duration, AUDIO_SEGMENT_SECONDS), info.duration, variants)
+        variants.append(Variant("aac128", 140_000, "mp4a.40.2", maps + _aac_args(128, plan_rate), label="AAC 128"))
+    starts, seg = _audio_grid(info.duration, plan_rate)
+    source_label = _audio_source_label(a, ac, src_rate, rate)
+    return Plan(key, path, "audio", starts, info.duration, variants, frag_seconds=seg, source_label=source_label)
 
 
 # --------------------------------------------------------------- fMP4 boxes
@@ -460,7 +514,8 @@ class _Job:
             "-use_editlist", "0",
         ]
         if plan.kind == "audio":
-            args += ["-frag_duration", "1000000"]
+            # One fragment per segment. Minus 1 us so rounding can't push a cut past the grid point.
+            args += ["-frag_duration", str(max(1, int(round(plan.frag_seconds * 1e6)) - 1))]
         args += ["pipe:1"]
         os.makedirs(state.dir, exist_ok=True)
         self._log = open(os.path.join(state.dir, "ffmpeg.log"), "ab")
@@ -552,6 +607,15 @@ class _Job:
             self.finished = True
             try:
                 self.proc.kill()
+            except Exception:
+                pass
+            try:
+                self.proc.wait()
+            except Exception:
+                pass
+            try:
+                if self.proc.stdout is not None:
+                    self.proc.stdout.close()
             except Exception:
                 pass
             try:

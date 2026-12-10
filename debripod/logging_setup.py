@@ -57,4 +57,9 @@ def configure_logging(directory: str | Path) -> Path:
         access_logger.addHandler(terminal)
     access_logger.setLevel(logging.INFO)
     access_logger.propagate = False
+
+    from .event_log import install_logging_bridge  # local import: event_log imports redact_text from here
+
+    install_logging_bridge(root)
+    install_logging_bridge(access_logger)
     return target

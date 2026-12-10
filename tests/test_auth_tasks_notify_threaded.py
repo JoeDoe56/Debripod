@@ -41,7 +41,7 @@ def _auth_app(monkeypatch):
     monkeypatch.setattr(auth, "_webauthn_available", lambda: True)
     monkeypatch.setattr(auth, "_webauthn_rp_id", lambda request: "localhost")
     monkeypatch.setattr(auth, "_webauthn_expected_origins", lambda request: ["http://localhost"])
-    monkeypatch.setattr(auth, "_has_recent_password_auth", lambda request: True)
+    monkeypatch.setattr(auth, "_has_recent_passkey_auth", lambda request: True)
     monkeypatch.setattr(auth, "current_user", lambda request: SimpleNamespace(user_id="u1", username="alice", role="owner"))
     app = web.Application()
     auth.register_auth_routes(app)
@@ -120,10 +120,10 @@ def test_delete_current_user_wrong_password_returns_mismatch(monkeypatch):
     get_user, seen = _recorder(ret={"user_id": "u1", "password_hash": "h"})
     monkeypatch.setattr(auth.user_repository, "get_user_by_id", get_user)
     monkeypatch.setattr(auth, "current_user", lambda r: SimpleNamespace(user_id="u1", username="alice", role="user"))
-    monkeypatch.setattr(auth, "_verify_user_password", lambda user, pw: False)
+    monkeypatch.setattr(auth, "_has_recent_passkey_auth", lambda request: False)
     monkeypatch.setattr(auth, "_setup_needed", lambda: False)
     result = asyncio.run(auth._delete_current_user(_req(), "wrong"))
-    assert result == (False, "Password did not match.", False)
+    assert result == (False, "Sign in with your passkey again before deleting this user.", False)
     assert seen and seen[0] != loop_thread
 
 
@@ -147,7 +147,7 @@ def test_delete_current_user_success_keeps_order_and_offloads_db(monkeypatch):
     monkeypatch.setattr(auth, "delete_user_owned_data", rec("owned", ["r1"]))
     monkeypatch.setattr(auth, "stop_index_watcher", lambda root_id: order.append(f"stop:{root_id}"))
     monkeypatch.setattr(auth, "clear_all_tasks", lambda user_id=None: order.append("clear_tasks"))
-    monkeypatch.setattr(auth, "_verify_user_password", lambda user, pw: True)
+    monkeypatch.setattr(auth, "_has_recent_passkey_auth", lambda request: True)
     monkeypatch.setattr(auth, "_setup_needed", lambda: False)
     monkeypatch.setattr(auth, "current_user", lambda r: SimpleNamespace(user_id="u1", username="alice", role="owner"))
     cleared = []

@@ -213,6 +213,8 @@ try:
     apply_config_to_module(globals())
 except Exception as _config_error:
     print(f"DebriPod config warning: {_config_error}")
+    from .event_log import emit as _emit_event
+    _emit_event("backend", "warn", f"Config warning: {_config_error}", source="runtime_state", kind="internal")
 configure_library_roots(
     lambda: LIBRARY_FOLDERS,
     lambda: {

@@ -10,6 +10,7 @@ from aiohttp import web
 
 from ..auth import current_user
 from ..factory import json_response
+from ..event_log import emit as _emit_event
 
 from ..Tasks.manager import (
     cancel_task,
@@ -186,6 +187,7 @@ def register_task_routes(app) -> None:
 
     async def api_tasks_clear_all(request: web.Request):
         clear_all_tasks(current_user_id(request))
+        _emit_event("tasks", "info", "All tasks cleared", source="tasks", kind="cleared")
         return json_response({"ok": True})
 
     app.router.add_get("/api/tasks", api_tasks_list)

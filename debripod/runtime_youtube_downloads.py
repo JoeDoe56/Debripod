@@ -4,6 +4,7 @@ import re
 
 from .runtime_state import *
 from .Services.youtube import validate_ytdlp_output, ytdlp_format_selectors
+from .event_log import emit as _emit_event, progress_milestone
 
 YTDLP_PROCESS_SEMAPHORE = threading.BoundedSemaphore(2)
 YTDLP_DOWNLOAD_TIMEOUT_SECONDS = 6 * 3600
@@ -15,7 +16,11 @@ def _youtube_recompute_overall(task_id: str) -> None:
         files = list(getattr(task, "youtube_files", []) or []) if task else []
     done = sum(max(0, int(item.get("done") or 0)) for item in files)
     totals = [max(0, int(item.get("total") or 0)) for item in files]
-    set_task(task_id, overall_done=done, overall_total=(sum(totals) if any(totals) else None))
+    overall_total = sum(totals) if any(totals) else None
+    set_task(task_id, overall_done=done, overall_total=overall_total)
+    mark = progress_milestone(task_id, done, overall_total)
+    if mark:
+        _emit_event("tasks", "info", f"YouTube download {mark}% complete", source="tasks", kind="progress")
 
 def _youtube_ytdlp_parse_int(raw: Any) -> int:
     try:
@@ -353,6 +358,18 @@ def _youtube_download_from_queue(task_id: str) -> List[str]:
     return completed_paths
 
 
+def _youtube_emit_outcome(task_id: str) -> None:
+    """Report a YouTube task's terminal state to the event hub."""
+    task = get_task(task_id)
+    state = str(getattr(task, 'state', '') or '').lower() if task else ''
+    if state == 'done':
+        _emit_event("tasks", "ok", "YouTube download finished", source="tasks", kind="finished")
+    elif state == 'error':
+        _emit_event("tasks", "error", "YouTube download failed", source="tasks", kind="failed")
+    elif state == 'canceled':
+        _emit_event("tasks", "info", "YouTube download cancelled", source="tasks", kind="cancelled")
+
+
 def youtube_download_remaining_worker(task_id: str) -> None:
     task = get_task(task_id)
     if not task:
@@ -362,10 +379,13 @@ def youtube_download_remaining_worker(task_id: str) -> None:
     try:
         set_task(task_id, state='downloading', message='Retrying queued YouTube files')
         _youtube_download_from_queue(task_id)
+        _youtube_emit_outcome(task_id)
     except Cancelled:
         set_task(task_id, state='canceled', message='Canceled', current_file='', current_done=0, current_total=None)
+        _youtube_emit_outcome(task_id)
     except Exception:
         set_task(task_id, state='error', message='YouTube download failed', current_file='', current_done=0, current_total=None)
+        _youtube_emit_outcome(task_id)
 
 
 def youtube_worker(task_id: str) -> None:
@@ -377,11 +397,15 @@ def youtube_worker(task_id: str) -> None:
         if not entries:
             raise RuntimeError('No YouTube formats selected')
         set_task(task_id, state='downloading', message=f'Downloading {len(entries)} YouTube file(s)', overall_done=0, overall_total=None)
+        _emit_event("tasks", "info", f"YouTube download started: {len(entries)} file(s)", source="tasks", kind="started")
         _youtube_download_from_queue(task_id)
+        _youtube_emit_outcome(task_id)
     except Cancelled:
         set_task(task_id, state='canceled', message='Canceled', current_file='', current_done=0, current_total=None)
+        _youtube_emit_outcome(task_id)
     except Exception:
         set_task(task_id, state='error', message='YouTube download failed', current_file='', current_done=0, current_total=None)
+        _youtube_emit_outcome(task_id)
 
 
 
