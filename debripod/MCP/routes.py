@@ -13,6 +13,7 @@ from ..Services.debrid import get_active_provider
 from ..Services.search.pipeline import SearchPipeline
 from ..Services.search.providers import SearchContext
 from ..Library.search_ranker import infer_query_intent, normalize_search_text
+from ..Library.roots import path_allowed_for_user
 from ..auth import UserContext, current_user
 from ..storage import users as user_repository
 from ..user_runtime import UserRuntime
@@ -368,12 +369,23 @@ async def _mcp_search_soulseek(query: str, limit: int, runtime: UserRuntime) -> 
     return {'engine': 'soulseek', 'query': query, 'limit': limit, 'results': out, 'result_count': len(out), 'error': ''}
 
 
+def _mcp_refuse_disallowed_download(runtime: UserRuntime, path: str) -> None:
+    """Non-owners may download only into folders inside USER_ALLOWED_FOLDERS (an empty path is refused)."""
+    if str(getattr(runtime, 'role', '') or '') == 'owner':
+        return
+    from ..settings import load_server_settings
+    allowed = load_server_settings().get('USER_ALLOWED_FOLDERS') or []
+    if not path_allowed_for_user(path, False, allowed):
+        raise RuntimeError('That download folder is outside the folders the owner allows for users.')
+
+
 async def _mcp_start_debrid_download(title: str, magnet: str, http, runtime: UserRuntime) -> dict:
     if not magnet.startswith('magnet:?'):
         raise RuntimeError('Invalid magnet')
     download_dir = str(runtime.settings.get("DOWNLOAD_DIR") or "").strip()
     if not download_dir:
         raise RuntimeError('Pick the Debrid folder in Downloads settings before downloading.')
+    _mcp_refuse_disallowed_download(runtime, download_dir)
     provider = get_active_provider(runtime.settings, int(runtime.settings.get("REQUEST_TIMEOUT_SECONDS") or 25), http)
     preview = await provider.preview_magnet(magnet)
     file_ids = [item.file_id for item in preview.files]
@@ -407,6 +419,7 @@ async def _mcp_start_slsk_download(user: str, directory: str, files_in: List[Dic
     if not svc or not svc.is_ready():
         raise RuntimeError('Soulseek is not configured or failed to start')
     soulseek_download_dir = str(runtime.settings.get("SOULSEEK_DOWNLOAD_DIR") or "").strip()
+    _mcp_refuse_disallowed_download(runtime, soulseek_download_dir)
     task_download_dir = svc.task_download_dir(directory)
     try:
         os.makedirs(task_download_dir, exist_ok=True)

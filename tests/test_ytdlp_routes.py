@@ -259,6 +259,7 @@ def test_playlist_streams_keep_each_item_url_and_title():
 
 
 def test_playlist_downloads_get_distinct_control_ids(tmp_path, monkeypatch):
+    monkeypatch.setattr(routes, 'current_user', lambda _: type('Owner', (), {'user_id': 'test-user', 'role': 'owner'})())
     monkeypatch.setattr(routes, '_runtime_settings', lambda _: {'YOUTUBE_DOWNLOAD_DIR':str(tmp_path)})
     monkeypatch.setattr(routes, '_current_user_id', lambda _: 'test-user')
     monkeypatch.setattr(routes, 'youtube_worker', lambda _: None)

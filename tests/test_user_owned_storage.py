@@ -216,7 +216,7 @@ def test_library_roots_are_user_scoped_and_shared_physical_roots_are_not_duplica
         directory.mkdir()
 
     sync_user_roots(alice["user_id"], {"LIBRARY_FOLDERS": [{"path": str(alice_only)}, {"path": str(shared)}]})
-    sync_user_roots(bob["user_id"], {"LIBRARY_FOLDERS": [{"path": str(bob_only)}, {"path": str(shared)}]})
+    sync_user_roots(bob["user_id"], {"LIBRARY_FOLDERS": [{"path": str(bob_only)}, {"path": str(shared)}]}, allowed_folders=[str(tmp_path)])
 
     alice_rows = user_library_roots(alice["user_id"])
     bob_rows = user_library_roots(bob["user_id"])
@@ -267,7 +267,7 @@ def test_stream_route_rejects_a_root_not_associated_with_the_user(tmp_path, monk
     bob_root = tmp_path / "bob-library"
     bob_root.mkdir()
     (bob_root / "private.mp3").write_bytes(b"not a real mp3")
-    sync_user_roots(bob["user_id"], {"LIBRARY_FOLDERS": [{"path": str(bob_root)}]})
+    sync_user_roots(bob["user_id"], {"LIBRARY_FOLDERS": [{"path": str(bob_root)}]}, allowed_folders=[str(tmp_path)])
     bob_root_id = user_library_roots(bob["user_id"])[0]["root_id"]
 
     request = make_mocked_request("GET", f"/stream/{bob_root_id}/private.mp3", match_info={"root_id": bob_root_id, "relpath": "private.mp3"})
@@ -283,13 +283,13 @@ def test_hls_segment_token_requires_the_manifest_users_root_membership(tmp_path,
     bob = users.create_user("bob", "hash", role="user")
     bob_root = tmp_path / "bob-library"
     bob_root.mkdir()
-    sync_user_roots(bob["user_id"], {"LIBRARY_FOLDERS": [{"path": str(bob_root)}]})
+    sync_user_roots(bob["user_id"], {"LIBRARY_FOLDERS": [{"path": str(bob_root)}]}, allowed_folders=[str(tmp_path)])
     bob_root_id = user_library_roots(bob["user_id"])[0]["root_id"]
     token = _new_hls_access_token(bob["user_id"], bob_root_id, "cache-key")
 
     assert _hls_access_allowed(token, bob["user_id"], "cache-key")
     assert not _hls_access_allowed(token, alice["user_id"], "cache-key")
-    sync_user_roots(bob["user_id"], {"LIBRARY_FOLDERS": []})
+    sync_user_roots(bob["user_id"], {"LIBRARY_FOLDERS": []}, allowed_folders=[str(tmp_path)])
     assert not _hls_access_allowed(token, bob["user_id"], "cache-key")
 
 

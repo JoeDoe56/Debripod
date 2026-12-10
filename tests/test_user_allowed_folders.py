@@ -133,3 +133,23 @@ def test_owner_root_is_not_restricted_on_sync(db_env, tmp_path, allowed):
     rid = root_id_for_path(str(outside))
     sync_user_roots(owner["user_id"], {"LIBRARY_FOLDERS": [{"path": str(outside)}]}, user_is_owner=True, allowed_folders=[])
     assert root_by_id(rid, owner["user_id"]) is not None
+
+
+def test_download_folder_refused_for_non_owner_outside_allowed(monkeypatch, allowed):
+    monkeypatch.setattr(rr, "current_user", lambda request: SimpleNamespace(user_id="u1", role="user"))
+    monkeypatch.setattr(rr, "load_server_settings", lambda *a, **k: {"USER_ALLOWED_FOLDERS": [str(allowed)]})
+    assert rr._download_folder_refused(None, "/")
+    assert not rr._download_folder_refused(None, str(allowed / "downloads"))
+
+
+def test_mcp_download_refused_for_non_owner_outside_allowed(monkeypatch, allowed):
+    from debripod import settings as settings_module
+    from debripod.MCP import routes as mcp
+    monkeypatch.setattr(settings_module, "load_server_settings", lambda *a, **k: {"USER_ALLOWED_FOLDERS": [str(allowed)]})
+    user = SimpleNamespace(user_id="u1", role="user")
+    with pytest.raises(RuntimeError, match="outside the folders"):
+        mcp._mcp_refuse_disallowed_download(user, "/")
+    with pytest.raises(RuntimeError, match="outside the folders"):
+        mcp._mcp_refuse_disallowed_download(user, "")
+    mcp._mcp_refuse_disallowed_download(user, str(allowed / "dl"))
+    mcp._mcp_refuse_disallowed_download(SimpleNamespace(user_id="o", role="owner"), "/")

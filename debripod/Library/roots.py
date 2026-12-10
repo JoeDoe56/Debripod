@@ -93,11 +93,19 @@ def _settings_root_specs(settings: dict[str, Any], *, user_is_owner: bool = Fals
     return out
 
 
-def sync_user_roots(user_id: str, settings: dict[str, Any], *, user_is_owner: bool, allowed_folders: Any = ()) -> list[str]:
+def sync_user_roots(user_id: str, settings: dict[str, Any], *, user_is_owner: bool | None = None, allowed_folders: Any = None) -> list[str]:
     """Persist one user's root memberships and preserve shared physical IDs.
 
     Non-owners keep only roots inside the owner-allowed folders; disallowed roots are dropped.
+    When ``user_is_owner`` is not given, the role comes from the user record; an unknown
+    user is treated as a non-owner. ``allowed_folders`` defaults to no folders.
     """
+    if user_is_owner is None:
+        from ..storage.users import get_user_by_id
+        record = get_user_by_id(str(user_id or ""))
+        user_is_owner = bool(record and record.get("role") == "owner")
+    if allowed_folders is None:
+        allowed_folders = ()
     return replace_user_library_roots(
         str(user_id or ""),
         _settings_root_specs(settings, user_is_owner=user_is_owner, allowed_folders=allowed_folders),

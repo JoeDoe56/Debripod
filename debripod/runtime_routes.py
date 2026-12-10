@@ -178,6 +178,15 @@ def _current_user_id(request: web.Request) -> str:
     return user_runtime_for(request).user_id
 
 
+def _download_folder_refused(request: web.Request | None, path: str) -> bool:
+    """True when a non-owner may not download into this folder (outside USER_ALLOWED_FOLDERS)."""
+    user = current_user(request) if request is not None else None
+    if is_owner(user):
+        return False
+    allowed = load_server_settings(_default_app_overrides()).get("USER_ALLOWED_FOLDERS") or []
+    return not path_allowed_for_user(path, False, allowed)
+
+
 def _request_roots(request: web.Request) -> list[tuple[str, str, str, str]]:
     return roots(_current_user_id(request))
 
@@ -1105,6 +1114,8 @@ async def api_youtube_enqueue(request: web.Request):
     youtube_root = str(_runtime_settings(request).get("YOUTUBE_DOWNLOAD_DIR") or "").strip()
     if not youtube_root:
         return json_response(ok=False, error='Pick the YouTube folder in Downloads settings before downloading.', status=400)
+    if _download_folder_refused(request, youtube_root):
+        return json_response({"ok": False, "error": "That download folder is outside the folders the owner allows for users."}, status=403)
     entries: List[Dict[str, Any]] = []
     safe_source_urls = {url: url}
     for i, it in enumerate(selected):
@@ -1311,6 +1322,8 @@ async def api_debrid_enqueue_selected(request: web.Request):
     download_root = str(_runtime_settings(request).get("DOWNLOAD_DIR") or "").strip()
     if not download_root:
         return json_response({"ok": False, "error": "Pick the Debrid folder in Downloads settings before downloading."}, status=400)
+    if _download_folder_refused(request, download_root):
+        return json_response({"ok": False, "error": "That download folder is outside the folders the owner allows for users."}, status=403)
     clean_ids: List[str] = []
     if isinstance(file_ids, list):
         for x in file_ids:
@@ -1361,6 +1374,8 @@ async def api_soulseek_enqueue(request: web.Request):
     soulseek_download_dir = str(runtime.settings.get("SOULSEEK_DOWNLOAD_DIR") or "").strip()
     if not soulseek_download_dir:
         return json_response({"ok": False, "error": "Pick the Soulseek folder in Downloads settings before downloading."}, status=400)
+    if _download_folder_refused(request, soulseek_download_dir):
+        return json_response({"ok": False, "error": "That download folder is outside the folders the owner allows for users."}, status=403)
     svc = runtime.soulseek_service
     if not svc or not svc.is_ready():
         return json_response({"ok": False, "error": "Soulseek is configured but not connected. Check username, password, and listening port in Services."}, status=400)
