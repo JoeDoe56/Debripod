@@ -1850,6 +1850,7 @@ function vibeTick(){
     }
   }
   try{ window.setSelectedRowContentOffset = setSelectedRowContentOffset; }catch(e){}
+  try{ window.replaceListItems = replaceListItems; }catch(e){}
 
   function selectedRowViewportY(){
     try{

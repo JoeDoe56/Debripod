@@ -237,7 +237,7 @@ function gaplessNextItem(){
     const item=next.item;
     return Object.assign({},item,{root:item.root || {id:item.root_id},rel:item.rel});
   }
-  const index=nextIndexPeek();return index==null?null:state.playlist[index];
+  const index=(state.playIndex+1 < state.playlist.length)?state.playIndex+1:null;return index==null?null:state.playlist[index];
 }
 
 function gaplessPlaybackSnapshot(){
@@ -621,7 +621,7 @@ async function preloadNextAudio(){
     return;
   }
   if(!state.playlist.length) return;
-  var ni = nextIndexPeek();
+  var ni = (state.playIndex + 1 < state.playlist.length) ? state.playIndex + 1 : null;
   if(ni === null) return;
   var next = state.playlist[ni];
   if(!next || !next.root || !next.rel) return;

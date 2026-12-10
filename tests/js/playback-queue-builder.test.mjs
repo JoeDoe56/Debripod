@@ -112,7 +112,6 @@ test("actual shuffle toggle refreshes Queue rows by canonical index and preserve
       sandbox.state.items = rows;
       sandbox.state.sel = options.selectionIndex;
     },
-    ensurePlayOrder: () => {},
     preloadNextAudio: () => {},
     updateWheelLabels: () => {},
     buildPlaybackSessionUpdate: () => {},

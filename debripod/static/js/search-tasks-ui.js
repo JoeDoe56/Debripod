@@ -799,12 +799,14 @@ async function viewHistory(push, options){
       entries.forEach((entry)=>{
         const item = entry.item;
         const pills = [item.media];
-        if(entry.canonicalIndex === queue.state.index) pills.unshift("Now");
+        const isNow = entry.canonicalIndex === queue.state.index;
+        if(isNow) pills.unshift("Now");
         if(item.quality) pills.push(String(item.quality));
         items.push({
           kind:"queue_item",
           label:queueItemLabel(item, entry.orderIndex),
           pills:pills,
+          symbol:isNow ? "waveform" : "",
           queueKind:"canonical",
           queueIndex:entry.canonicalIndex,
           queueOrderPos:entry.orderIndex,
@@ -834,6 +836,12 @@ async function viewHistory(push, options){
           rows.push({kind:"info", label:"Queue is empty"});
         }
         resetList(rows);
+        // Start the cursor on the playing row (waveform marker), not on the top of the list.
+        const queue = window.DebriPod && DebriPod.playbackQueue;
+        const nowRow = queue ? rows.findIndex((row)=>row.kind === "queue_item" && Number(row.queueIndex) === Number(queue.state.index)) : -1;
+        if(nowRow > 0 && typeof window.replaceListItems === "function"){
+          window.replaceListItems(rows, {preserveSelection:false, preserveScroll:false, selectionIndex:nowRow, reason:"queue open"});
+        }
       }
     }, !!push);
   }

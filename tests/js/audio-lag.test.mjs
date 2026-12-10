@@ -74,7 +74,7 @@ test("native-first start does not decode the current or next track", async()=>{
     snapshot:()=>null, scheduleNext(){}, stop(){}, cancelNext(){},
   };
   c.apiGet = async()=>({title:"one"});
-  c.nextIndexPeek = ()=>1;
+ 
   c.currentPlaybackNavContext = ()=>({kind:"metalist"});
   let slowCalls = 0;
   const started = await c.startGaplessAudioFromItem(item, [item,next], 0, false, 0, {

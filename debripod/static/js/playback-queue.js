@@ -29,6 +29,12 @@
     return [source, rootId, rel || sourceId].map(encodeURIComponent).join(":");
   }
 
+  function sameQueueIds(a, b){
+    if(a.length !== b.length) return false;
+    for(let i = 0; i < a.length; i++) if(a[i].queue_id !== b[i].queue_id) return false;
+    return true;
+  }
+
   function normalizeQueueItem(item){
     if(!item || typeof item !== "object") return null;
     const media = text(item.media).toLowerCase();
@@ -122,9 +128,20 @@
       if(normalizedCurrent && !seen.has(normalizedCurrent.queue_id)){
         next.push(normalizedCurrent);
       }
+      const nextIndex = normalizedCurrent ? next.findIndex((item) => item.queue_id === normalizedCurrent.queue_id) : -1;
+      const resolvedIndex = nextIndex < 0 && next.length ? 0 : nextIndex;
+      // Same ids in the same order: keep the shuffle order. Notify only when the
+      // current index moved, so persist/projectCompatibility see the new index.
+      // The nested replace from persist hits this branch with an unchanged index and returns.
+      if(sameQueueIds(state.items, next)){
+        const moved = state.index !== resolvedIndex;
+        state.items = next;
+        state.index = resolvedIndex;
+        if(moved) notify("replace");
+        return state;
+      }
       state.items = next;
-      state.index = normalizedCurrent ? next.findIndex((item) => item.queue_id === normalizedCurrent.queue_id) : -1;
-      if(state.index < 0 && next.length) state.index = 0;
+      state.index = resolvedIndex;
       state.shuffleOrder = state.shuffle ? makeShuffleOrder(next.length, state.index) : [];
       notify("replace");
       return state;
@@ -260,11 +277,14 @@
       if(!Number.isInteger(state.index) || state.index < 0 || state.index >= state.items.length){
         state.index = state.items.length ? 0 : -1;
       }
-      state.shuffle = !!source.shuffle;
+      // The shuffle toggle is owned by the browser (saved in localStorage and
+      // mirrored in appState.shuffleEnabled). A restored session must not switch it off.
       state.shuffleOrder = Array.isArray(source.shuffleOrder)
         ? source.shuffleOrder.filter((index) => Number.isInteger(index) && index >= 0 && index < state.items.length)
         : [];
-      if(state.shuffle && !isPermutation(state.shuffleOrder, state.items.length)){
+      if(!state.shuffle){
+        state.shuffleOrder = [];
+      }else if(!isPermutation(state.shuffleOrder, state.items.length)){
         state.shuffleOrder = makeShuffleOrder(state.items.length, state.index);
       }
       notify("restore");
@@ -423,7 +443,7 @@
     }
 
     controller = createPlaybackQueueController(appState.playbackQueue, play, persist);
-    if(!controller.state.items.length) controller.state.shuffle = !!appState.shuffleEnabled;
+    controller.state.shuffle = !!appState.shuffleEnabled;
     if(appState.playbackSession && Array.isArray(appState.playbackSession.queue) && appState.playbackSession.queue.length){
       controller.restoreFromPlaybackSession(appState.playbackSession);
     }else{

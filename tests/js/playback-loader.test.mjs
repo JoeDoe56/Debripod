@@ -133,7 +133,7 @@ for (const nativeFirstStart of [false, true]) test(`preload with gapless disable
   c.audioMain=c.activeAudio={pause(){events.push("native-pause");},removeAttribute(){},load(){},play(){events.push("native-play");}};
   c.window.DebriPod.gaplessAudio={supported:()=>true,decode:async()=>({duration:5}),resumeContext:async()=>true,takePrestarted:()=>false,media,
     start:(it,buf,ni,nb,opts)=>{events.push(opts.gap);snap={key:c.gaplessItemKey(it),item:it,position:0,duration:5,playing:true};return true;},snapshot:()=>snap,scheduleNext:()=>events.push("schedule"),stop(){},cancelNext(){}};
-  c.apiGet=async()=>({title:"one"});c.nextIndexPeek=()=>1;c.currentPlaybackNavContext=()=>({kind:"metalist"});
+  c.apiGet=async()=>({title:"one"});c.currentPlaybackNavContext=()=>({kind:"metalist"});
   for(const name of ["wireAudio","buildPlaybackSessionUpdate","loadVisualizerAnalysisForTrack","finishVisualizerTrackTransition","updateNowPlayingDisplay","updateMediaSession","syncMediaSessionControls","lastfmOnTrack","syncMediaSessionPosition","renderInfoPillLabels"])c[name]=()=>{};
   c.playbackMaybePost=(...args)=>events.push(args.at(-1));c.setInterval=()=>1;c.clearInterval=()=>{};
   if(nativeFirstStart) await c.gaplessDecodeItem(item);
@@ -171,7 +171,7 @@ test("cold first playback starts before the following decode completes",async()=
     start:(it)=>{events.push("start:"+it.rel);snap={key:c.gaplessItemKey(it),item:it,position:0,duration:5,playing:true};return true;},
     snapshot:()=>snap,scheduleNext:(it)=>events.push("schedule:"+it.rel),stop(){},cancelNext(){}
   };
-  c.apiGet=async()=>({title:"one"});c.nextIndexPeek=()=>1;c.currentPlaybackNavContext=()=>({kind:"metalist"});
+  c.apiGet=async()=>({title:"one"});c.currentPlaybackNavContext=()=>({kind:"metalist"});
   for(const name of ["wireAudio","buildPlaybackSessionUpdate","loadVisualizerAnalysisForTrack","finishVisualizerTrackTransition","updateNowPlayingDisplay","updateMediaSession","syncMediaSessionControls","lastfmOnTrack","syncMediaSessionPosition","renderInfoPillLabels"])c[name]=()=>{};
   c.playbackMaybePost=()=>{};c.setInterval=()=>1;c.clearInterval=()=>{};
   const started=await c.startGaplessAudioFromItem(item,[item,next],0,false,0,0);
@@ -197,7 +197,7 @@ test("slow current decode hands off to native startup without waiting",async()=>
     resumeContext:async()=>true,takePrestarted:()=>false,media,
     start:()=>{throw new Error("decoded start should not be reached");},snapshot:()=>null,scheduleNext(){},stop(){},cancelNext(){}
   };
-  c.apiGet=async()=>({title:"one"});c.nextIndexPeek=()=>1;c.currentPlaybackNavContext=()=>({kind:"metalist"});
+  c.apiGet=async()=>({title:"one"});c.currentPlaybackNavContext=()=>({kind:"metalist"});
   const onSlowStart=async()=>{events.push("native-start");return true;};
   const started=await c.startGaplessAudioFromItem(item,[item,next],0,false,0,{onSlowStart});
   assert.equal(started,"native-started");
@@ -214,7 +214,7 @@ test("a superseded slow decode cannot start a stale native fallback",async()=>{
     supported:()=>true,decode:async()=>new Promise(()=>{}),resumeContext:async()=>true,takePrestarted:()=>false,
     media:{__gapless:true,setTransportLevel(){},addEventListener(){},tick(){}},stop(){},cancelNext(){},snapshot:()=>null
   };
-  c.apiGet=async()=>({title:"one"});c.nextIndexPeek=()=>1;c.currentPlaybackNavContext=()=>({kind:"metalist"});
+  c.apiGet=async()=>({title:"one"});c.currentPlaybackNavContext=()=>({kind:"metalist"});
   let callbackCount=0;
   c.setTimeout=(fn)=>{c.stopGaplessPlayback();fn();return 1;};c.clearTimeout=()=>{};
   const started=await c.startGaplessAudioFromItem(item,[item,next],0,false,0,{onSlowStart:async()=>{callbackCount++;return true;}});

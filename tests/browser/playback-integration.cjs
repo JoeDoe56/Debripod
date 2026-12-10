@@ -5,7 +5,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
  const p=await b.newPage();await p.setContent('<audio id="audioMain"></audio><div id="npBufferedFill"></div>');
  await p.evaluate(()=>{
   window.state={preloadEnabled:true,gaplessEnabled:true,playlist:['one','two','three'].map(rel=>({root:{id:'test'},rel,media:'audio'})),playIndex:0,playbackSession:{}};
-  window.apiGet=async()=>({title:'track'});window.nextIndexPeek=()=>state.playIndex+1<state.playlist.length?state.playIndex+1:null;
+  window.apiGet=async()=>({title:'track'});
   window.currentPlaybackNavContext=()=>({kind:'metalist'});window.events=[];window.npSeek=null;window.npSeekDragging=false;window.seekMode=false;
   for(const n of ['wireAudio','buildPlaybackSessionUpdate','loadVisualizerAnalysisForTrack','finishVisualizerTrackTransition','updateNowPlayingDisplay','updateMediaSession','syncMediaSessionControls','lastfmOnTrack','syncMediaSessionPosition','renderInfoPillLabels','updateVisualizerState','ensureVisualizerFrameLoop','scheduleVisualizerFrame','lastfmMaybeScrobble'])window[n]=()=>{};
   window.playbackMaybePost=(...args)=>events.push([args[2],args.at(-1)]);window.playNext=()=>events.push(['done']);

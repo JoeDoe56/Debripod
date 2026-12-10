@@ -590,7 +590,6 @@ async function goBack(){
       try{
         buildPlaybackSessionUpdate({now:Object.assign({}, state.now, {nav:playbackNav, meta:state.nowMeta || {}}), queue:state.playlist, queueIndex:state.playIndex, nav:playbackNav, sourceView:sourceView, media:"audio"}, "playback-start");
       }catch(e){}
-      ensurePlayOrder(false);
       const hasPlayableSource = !!(activeAudio && (activeAudio.currentSrc || activeAudio.src));
       if(!hasPlayableSource){
         try{ replaceNowPlaying(null, "explicit-clear"); }catch(e){}
@@ -719,7 +718,6 @@ async function goBack(){
       }catch(e){}
     }
 
-    ensurePlayOrder(false);
 
     state.now = {rootId: rootId, rel: rel, media: "audio", streamed: !!item.streamed, nav: playbackNav};
     state.nowNavContext = playbackNav;
@@ -836,73 +834,6 @@ async function goBack(){
     }
   }
 
-  function ensurePlayOrder(forceRebuild){
-    if(!state.shuffleEnabled){
-      state.playOrder = null;
-      state.orderPos = 0;
-      state.playOrderPlaylist = null;
-      return;
-    }
-    const pl = state.playlist || [];
-    const n = pl.length || 0;
-    if(n <= 0){
-      state.playOrder = [];
-      state.orderPos = 0;
-      state.playOrderPlaylist = pl;
-      return;
-    }
-    const idx = (typeof state.playIndex === "number" && state.playIndex >= 0 && state.playIndex < n) ? state.playIndex : 0;
-
-    const same = (!forceRebuild &&
-      state.playOrderPlaylist === pl &&
-      Array.isArray(state.playOrder) &&
-      state.playOrder.length === n);
-
-    if(same){
-      const p = state.playOrder.indexOf(idx);
-      if(p >= 0){
-        state.orderPos = p;
-        return;
-      }
-    }
-
-    const rest = [];
-    for(let i=0;i<n;i++){
-      if(i !== idx) rest.push(i);
-    }
-    for(let i=rest.length-1;i>0;i--){
-      const j = Math.floor(Math.random() * (i + 1));
-      const tmp = rest[i];
-      rest[i] = rest[j];
-      rest[j] = tmp;
-    }
-    state.playOrder = [idx].concat(rest);
-    state.orderPos = 0;
-    state.playOrderPlaylist = pl;
-  }
-
-  function nextIndexPeek(){
-    if(state.shuffleEnabled && Array.isArray(state.playOrder)){
-      const p = (state.orderPos || 0) + 1;
-      if(p < state.playOrder.length) return state.playOrder[p];
-      return null;
-    }
-    const ni = (state.playIndex || 0) + 1;
-    if(ni >= 0 && ni < state.playlist.length) return ni;
-    return null;
-  }
-
-  function prevIndexPeek(){
-    if(state.shuffleEnabled && Array.isArray(state.playOrder)){
-      const p = (state.orderPos || 0) - 1;
-      if(p >= 0 && p < state.playOrder.length) return state.playOrder[p];
-      return null;
-    }
-    const pi = (state.playIndex || 0) - 1;
-    if(pi >= 0 && pi < state.playlist.length) return pi;
-    return null;
-  }
-
   function setShuffleEnabled(on){
     const nextOn = !!on;
     try{
@@ -931,12 +862,6 @@ async function goBack(){
     }
     state.shuffleEnabled = nextOn;
     try{ localStorage.setItem("debripod_shuffle", state.shuffleEnabled ? "1" : "0"); }catch(e){}
-    if(state.shuffleEnabled) ensurePlayOrder(true);
-    else{
-      state.playOrder = null;
-      state.orderPos = 0;
-      state.playOrderPlaylist = null;
-    }
     preloadNextAudio();
     try{
       if(state.playbackSession && Array.isArray(state.playlist) && state.playlist.length){
@@ -991,12 +916,9 @@ async function goBack(){
       return;
     }
     if(!state.playlist.length) return;
-    const ni = nextIndexPeek();
-    if(ni === null) return;
-    if(state.shuffleEnabled && Array.isArray(state.playOrder)){
-      const np = (state.orderPos || 0) + 1;
-      if(np >= 0 && np < state.playOrder.length) state.orderPos = np;
-    }
+    // Fallback only: the canonical queue above handles shuffle order.
+    const ni = (state.playIndex || 0) + 1;
+    if(ni < 0 || ni >= state.playlist.length) return;
     // Ended-event advances stay in the current view even when the legacy
     // queue projection is being used.
     playIndex(ni, false);
@@ -1016,12 +938,9 @@ async function goBack(){
       return;
     }
     if(!state.playlist.length) return;
-    const pi = prevIndexPeek();
-    if(pi === null) return;
-    if(state.shuffleEnabled && Array.isArray(state.playOrder)){
-      const pp = (state.orderPos || 0) - 1;
-      if(pp >= 0 && pp < state.playOrder.length) state.orderPos = pp;
-    }
+    // Fallback only: the canonical queue above handles shuffle order.
+    const pi = (state.playIndex || 0) - 1;
+    if(pi < 0 || pi >= state.playlist.length) return;
     playIndex(pi);
   }
 
@@ -1674,7 +1593,10 @@ if(it.kind === "libtasks_entry"){
         return;
       }
       if(it.action === "logout"){
-        window.location.href = "/logout";
+        try{
+          await fetch("/logout", {method: "POST", credentials: "same-origin", headers: {"X-CSRF-Token": String(window.DEBRIPOD_CSRF_TOKEN || "")}});
+        }catch(_err){}
+        window.location.href = "/login";
         return;
       }
     }
@@ -2195,10 +2117,6 @@ if(it.kind === "queue_item"){
         return;
       }
       if(it.queueKind === "shuffle"){
-        const orderPos = Math.max(0, Number(it.queueOrderPos || 0));
-        if(Array.isArray(state.playOrder) && orderPos >= 0 && orderPos < state.playOrder.length){
-          state.orderPos = orderPos;
-        }
         if(Array.isArray(state.playlist) && item){
           await startAudioFromItem(item, state.playlist, index, true, 0);
         }
