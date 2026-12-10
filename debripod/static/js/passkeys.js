@@ -128,7 +128,7 @@
     if(!isSupported()) return false;
     let status = null;
     try{ status = await root.apiClient.apiGet("/api/auth/status"); }catch(e){ return false; }
-    if(!status || !status.logged_in) return false;
+    if(!status || !(status.logged_in || status.pending_registration)) return false;
     const username = String(status.username || "");
     const skipKey = "debripod.passkeyOfferSkipped." + username;
     try{

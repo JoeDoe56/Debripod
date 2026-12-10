@@ -188,7 +188,9 @@ async def session_middleware(request: web.Request, handler):
             path="/",
         )
     elif stale_cookie:
-        response.del_cookie(SESSION_COOKIE, path="/")
+        # Do not delete here. A concurrent request can see a token that a login just rotated away,
+        # and a late delete would clobber the new cookie. An unknown token already means signed out.
+        pass
     if http_exception is not None:
         raise http_exception
     return response

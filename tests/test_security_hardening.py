@@ -46,6 +46,9 @@ def test_rotating_logs_redact_credentials_and_tokens(tmp_path):
     assert "secret-value" not in redact_text("https://alice:secret-value@example.test/path")
     assert "secret-value" not in redact_text("token=secret-value cookie=secret-value")
     assert "secret-value" not in redact_text("Authorization: Bearer secret-value")
+    # Compound names: HLS segment URLs carry ?access_token=...
+    assert "abcXYZ" not in redact_text("GET /hls/k/aac256/1.m4s?access_token=abcXYZ 200")
+    assert "abcXYZ" not in redact_text("csrf_token=abcXYZ")
     path = configure_logging(tmp_path)
     handlers = [handler for handler in logging.getLogger().handlers if isinstance(handler, RotatingFileHandler)]
     assert path.name == "debripod.log"

@@ -71,7 +71,9 @@ FAILED_LOGINS_LOCKOUT_AFTER = 5
 FAILED_LOGINS_LOCKOUT_SECONDS = 120
 PASSKEY_RECENT_PASSWORD_SECONDS = 300
 PENDING_REGISTRATION_SECONDS = 900
+# Pending-registration sessions may register a passkey and read only what the shell needs to show the passkey gate.
 PENDING_REGISTRATION_PATHS = {"/api/auth/passkey/register/options", "/api/auth/passkey/register/verify"}
+PENDING_REGISTRATION_READ_PATHS = {"/api/auth/status", "/api/auth/passkeys", "/api/bootstrap"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,7 +253,7 @@ def _has_recent_passkey_auth(request: web.Request) -> bool:
 def _save_users(users: list[dict[str, Any]]) -> None:
     user_repository.replace_users(users)
     cfg = _security_config()
-    cfg["USERS"] = [_public_user(user) | {"password_hash": str(user.get("password_hash") or ""), "id": str(user.get("user_id") or "")} for user in user_repository.list_users()]
+    cfg["USERS"] = [_public_user(user) | {"id": str(user.get("user_id") or "")} for user in user_repository.list_users()]
     cfg["SETUP_COMPLETE"] = bool(user_repository.list_users())
     save_config(cfg)
 
@@ -472,7 +474,7 @@ async def auth_middleware(request: web.Request, handler):
     elif _setup_needed():
         if not _is_static_or_public_path(request):
             raise web.HTTPFound(location="/setup")
-    elif not (_is_static_or_public_path(request) or _is_logged_in(request) or (request.path in PENDING_REGISTRATION_PATHS and _pending_registration_user(request))):
+    elif not (_is_static_or_public_path(request) or _is_logged_in(request) or (request.path in (PENDING_REGISTRATION_PATHS | PENDING_REGISTRATION_READ_PATHS | {"/"}) and _pending_registration_user(request))):
         return _auth_required_response(request)
 
     if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
@@ -583,9 +585,9 @@ def register_auth_routes(app: web.Application) -> None:
         return _auth_page()
 
     async def api_auth_passkeys(request: web.Request) -> web.Response:
-        if not _is_logged_in(request):
+        user = _registration_user(request)
+        if not user:
             return json_response(ok=False, error="Authentication required", status=401)
-        user = current_user(request)
         return json_response(ok=True, passkeys=[_public_passkey(p) for p in passkeys_for_user(user.user_id)])
 
     async def api_auth_passkey_revoke(request: web.Request) -> web.Response:
@@ -621,7 +623,7 @@ def register_auth_routes(app: web.Application) -> None:
         data = await request.json()
         if not _has_recent_passkey_auth(request) and not session_for(request).get("pending_registration_user_id"):
             return json_response(ok=False, error="Sign in again before adding a passkey.", status=403)
-        user = current_user(request)
+        user = _registration_user(request)
         username = user.username
         existing = []
         for item in passkeys_for_user(user.user_id):
@@ -758,7 +760,8 @@ def register_auth_routes(app: web.Application) -> None:
             ok=True,
             setup_required=_setup_needed(),
             logged_in=_is_logged_in(request),
-            username=(current_user(request).username if current_user(request) else ""),
+            pending_registration=bool(not _is_logged_in(request) and _pending_registration_user(request)),
+            username=(current_user(request).username if current_user(request) else (_pending_registration_user(request).username if _pending_registration_user(request) else "")),
             user_id=(current_user(request).user_id if current_user(request) else ""),
             role=(current_user(request).role if current_user(request) else ""),
             users=[_public_user(user) for user in _valid_users()],

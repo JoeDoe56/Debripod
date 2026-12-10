@@ -38,13 +38,13 @@ def consume(raw_token: str, *, now: float | None = None) -> str | None:
     timestamp = time.time() if now is None else float(now)
     digest = _digest(raw_token)
     with database() as conn:
+        # One statement: two concurrent requests cannot both spend the same token.
         row = conn.execute(
-            "SELECT user_id,expires_at FROM login_tokens WHERE token_hash=?",
+            "DELETE FROM login_tokens WHERE token_hash=? RETURNING user_id,expires_at",
             (digest,),
         ).fetchone()
-        if row is None:
-            return None
-        conn.execute("DELETE FROM login_tokens WHERE token_hash=?", (digest,))
+    if row is None:
+        return None
     if float(row["expires_at"]) <= timestamp:
         return None
     return str(row["user_id"])

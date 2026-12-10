@@ -118,7 +118,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
     stored = settings_repository.load("")
     data = {key: stored[key] for key in STARTUP_CONFIG_KEYS if key in stored}
     users = list_users()
-    data["USERS"] = [{"username": u["username"], "password_hash": u["password_hash"], "id": u["user_id"], "role": u.get("role", "user")} for u in users]
+    data["USERS"] = [{"username": u["username"], "id": u["user_id"], "role": u.get("role", "user")} for u in users]
     data["SETUP_COMPLETE"] = bool(users)
     data["MCP_TOKEN"] = get_secret("global", "MCP_TOKEN")
     return data
@@ -159,7 +159,7 @@ def ensure_startup_security_config(path: str | os.PathLike[str] | None = None) -
     legacy_users = data.get("USERS") if isinstance(data.get("USERS"), list) else []
     bootstrap_legacy_users(legacy_users)
     canonical_users = list_users()
-    data["USERS"] = [{"username": user["username"], "password_hash": user["password_hash"], "id": user["user_id"], "role": user.get("role", "user")} for user in canonical_users]
+    data["USERS"] = [{"username": user["username"], "id": user["user_id"], "role": user.get("role", "user")} for user in canonical_users]
     ensure_app_settings(data, defaults_overrides=load_default_app_config_overrides())
     changed = False
     for key in list(data.keys()):

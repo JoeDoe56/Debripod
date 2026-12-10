@@ -104,6 +104,9 @@
     const setup = !!bootstrap.setup;
     document.getElementById("tokenInput").autocomplete = "one-time-code";
     errorNode.textContent = bootstrap.error || "";
+    if(!window.isSecureContext){
+      errorNode.textContent = "Passkeys need a secure connection (HTTPS or localhost). Open DebriPod over its HTTPS address to sign in with a passkey.";
+    }
     const supported = !!(window.PublicKeyCredential && navigator.credentials && bootstrap.passkey);
     passkeyButton.hidden = !supported;
     passkeyButton.addEventListener("click", ()=>signInWithPasskey(false));

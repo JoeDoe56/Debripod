@@ -10,7 +10,8 @@ from pathlib import Path
 
 _CREDENTIAL_URL = re.compile(r"(https?://[^\s/:@]+:)[^@\s]+@", re.IGNORECASE)
 _AUTHORIZATION = re.compile(r"(?i)\bauthorization\s*:\s*bearer\s+[^\s,;]+")
-_SECRET_VALUE = re.compile(r"(?i)\b(authorization|bearer|token|csrf|cookie|password|secret)\s*[:=]?\s*[^\s,;]+")
+# The [a-z_]* prefix also covers compound names such as access_token or csrf_token.
+_SECRET_VALUE = re.compile(r"(?i)\b([a-z_]*(?:authorization|bearer|token|csrf|cookie|password|secret))\s*[:=]?\s*[^\s,;&]+")
 
 
 def redact_text(value: object) -> str:

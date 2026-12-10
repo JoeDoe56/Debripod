@@ -56,9 +56,13 @@ def _print_startup_banner(_aiohttp_message: str) -> None:
     print("Phone access: use the HTTPS address configured by Tailscale Serve.")
     _emit_event("backend", "info", "Phone access: use the HTTPS address configured by Tailscale Serve.", source="runtime", kind="startup")
     if usable_users:
-        from .auth import _issue_and_announce_login_token
+        from .auth import _issue_and_announce_login_token, passkeys_for_user
         owner = next((u for u in usable_users if str(u.get("role") or "") == "owner"), usable_users[0])
-        _issue_and_announce_login_token(owner)
+        owner_id = str(owner.get("user_id") or owner.get("id") or "")
+        if passkeys_for_user(owner_id):
+            print(f"Lost your passkey? Run: debripod --issue-login-token {owner.get('username')}")
+        else:
+            _issue_and_announce_login_token(owner)
     if not usable_users:
         print(f"Account setup/recovery: {local_url}/setup")
         _emit_event("backend", "warn", f"Account setup/recovery: {local_url}/setup", source="runtime", kind="startup")

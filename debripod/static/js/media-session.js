@@ -113,7 +113,8 @@
   function syncMediaSessionControls(){
     if(!canMediaSession()) return;
     const ms = navigator.mediaSession;
-    const target = isVideoActive() ? npVideo : activeAudio;
+    // Runs at load, before library-browser.js defines isVideoActive.
+    const target = (typeof isVideoActive === "function" && isVideoActive()) ? npVideo : activeAudio;
     try{
       const state = (target && !target.paused) ? "playing" : "paused";
       // Compare with the live value: other code (library-browser.js) also sets it.
