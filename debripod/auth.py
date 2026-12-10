@@ -325,7 +325,7 @@ def _mcp_bearer_token_valid(request: web.Request) -> bool:
     auth = (request.headers.get("Authorization") or "").strip()
     if not token or not auth.lower().startswith("bearer "):
         return False
-    return secrets.compare_digest(auth[7:].strip(), token)
+    return secrets.compare_digest(auth[7:].strip().encode("utf-8", "surrogatepass"), token.encode("utf-8", "surrogatepass"))
 
 
 def _mcp_enabled() -> bool:
@@ -484,7 +484,7 @@ async def auth_middleware(request: web.Request, handler):
             return await handler(request)
         expected = session_for(request).get("csrf_token")
         supplied = await _request_csrf_token(request)
-        if not expected or not secrets.compare_digest(str(expected), supplied):
+        if not expected or not secrets.compare_digest(str(expected).encode("utf-8", "surrogatepass"), supplied.encode("utf-8", "surrogatepass")):
             return _forbidden(request, "Invalid CSRF token")
     return await handler(request)
 

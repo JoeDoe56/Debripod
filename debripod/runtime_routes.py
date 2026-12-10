@@ -244,7 +244,7 @@ def _hls_access_allowed(token: str, user_id: str, key: str) -> bool:
         if deadline <= time.monotonic():
             _HLS_ACCESS.pop(str(token or ""), None)
             return False
-    if not secrets.compare_digest(owner, str(user_id or "")) or not secrets.compare_digest(expected_key, str(key or "")):
+    if not secrets.compare_digest(owner.encode("utf-8", "surrogatepass"), str(user_id or "").encode("utf-8", "surrogatepass")) or not secrets.compare_digest(expected_key.encode("utf-8", "surrogatepass"), str(key or "").encode("utf-8", "surrogatepass")):
         return False
     allowed = root_id == SEARCH_STREAM_ROOT_ID or root_by_id(root_id, str(user_id or "")) is not None
     if allowed:
