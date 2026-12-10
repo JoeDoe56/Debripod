@@ -748,6 +748,8 @@ def register_auth_routes(app: web.Application) -> None:
             if not user:
                 return json_response(ok=False, error="Passkey is not registered for this DebriPod server.", status=400)
             _set_session_user(request, user)
+            # A passkey sign-in counts as recent re-authentication (adding a passkey, deleting the account).
+            _mark_recent_passkey_auth(request)
             _csrf_token(request)
             return json_response(ok=True, username=str(user.get("username") or ""))
         except Exception as exc:

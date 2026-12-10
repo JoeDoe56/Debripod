@@ -165,3 +165,30 @@ def test_unknown_session_cookie_is_logged_out_without_deleting_the_cookie(monkey
             await client.close()
 
     asyncio.run(scenario())
+
+
+def test_passkey_login_counts_as_recent_reauthentication(monkeypatch, tmp_path):
+    # Adding another passkey (and deleting the account) needs a recent passkey sign-in.
+    monkeypatch.setenv("DEBRIPOD_DATABASE", str(tmp_path / "passkey-login-recent.sqlite3"))
+    _patch_user(monkeypatch, "u-hal", "hal")
+    monkeypatch.setattr(auth, "_webauthn_available", lambda: True)
+    monkeypatch.setattr(auth, "passkeys_for_user", lambda uid, **kw: [])
+    monkeypatch.setattr(auth, "pop_passkey_challenge", lambda cid, action="": {"challenge": {"challenge": "Yw"}})
+    monkeypatch.setattr(auth, "passkey_by_credential_id", lambda cid: {"user_id": "u-hal", "public_key": "AA", "sign_count": 0})
+    monkeypatch.setattr(auth, "verify_authentication_response", lambda **kw: SimpleNamespace(new_sign_count=1))
+    monkeypatch.setattr(auth, "update_passkey_sign_count", lambda cid, n: None)
+
+    async def scenario():
+        client = TestClient(TestServer(_app()))
+        await client.start_server()
+        try:
+            signed_in = await client.post("/api/auth/passkey/login/verify", json={"challenge_id": "cid", "credential": {"id": "c1"}})
+            assert signed_in.status == 200, await signed_in.text()
+            cookies = {"Cookie": f"debripod_session={signed_in.cookies['debripod_session'].value}"}
+            csrf = (await (await client.get("/api/auth/bootstrap?mode=login", headers=cookies)).json())["csrf_token"]
+            options = await client.post("/api/auth/passkey/register/options", json={}, headers={**cookies, "X-CSRF-Token": csrf})
+            assert options.status == 200, await options.text()
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
