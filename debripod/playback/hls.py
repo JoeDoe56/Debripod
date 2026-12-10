@@ -47,6 +47,7 @@ VIDEO_MAX_AHEAD = 20          # segments a video job may run ahead of the player
 AUDIO_MAX_AHEAD = 10 ** 6     # audio is cheap: finish the whole track so a weak signal can't starve it
 RESTART_REACH = 3             # wait for the running job if it is at most this many segments behind
 CACHE_MAX_AGE_SECONDS = 7 * 24 * 3600
+CACHE_MAX_BYTES = 20 * 1024 ** 3
 CUT_TOLERANCE = 0.2
 
 LOSSLESS_AUDIO = {"flac", "alac", "wavpack", "ape", "tta", "truehd", "mlp"}
@@ -56,12 +57,20 @@ AUDIO_BLOCK_SAMPLES = 4096    # a multiple of the AAC frame (1024) and of the AL
 
 _ffmpeg_path_provider: Callable[[], str] = lambda: "ffmpeg"
 _cache_dir_provider: Callable[[], str] = lambda: os.path.join(os.path.expanduser("~"), ".cache", "debripod-hls")
+_cache_max_bytes_provider: Callable[[], int] = lambda: CACHE_MAX_BYTES
 
 
-def configure_hls(*, ffmpeg_path_provider: Callable[[], str], cache_dir_provider: Callable[[], str]) -> None:
-    global _ffmpeg_path_provider, _cache_dir_provider
+def configure_hls(
+    *,
+    ffmpeg_path_provider: Callable[[], str],
+    cache_dir_provider: Callable[[], str],
+    cache_max_bytes_provider: Optional[Callable[[], int]] = None,
+) -> None:
+    global _ffmpeg_path_provider, _cache_dir_provider, _cache_max_bytes_provider
     _ffmpeg_path_provider = ffmpeg_path_provider
     _cache_dir_provider = cache_dir_provider
+    if cache_max_bytes_provider is not None:
+        _cache_max_bytes_provider = cache_max_bytes_provider
 
 
 def _ffmpeg() -> str:
@@ -743,8 +752,32 @@ def session_by_key(key: str) -> Optional[Session]:
         return _SESSIONS.get(key)
 
 
+def _last_used(path: str) -> float:
+    """Newest mtime of a cache folder and its direct subfolders (segments are written into variant subfolders)."""
+    newest = os.path.getmtime(path)
+    try:
+        for entry in os.scandir(path):
+            if entry.is_dir(follow_symlinks=False):
+                newest = max(newest, entry.stat().st_mtime)
+    except OSError:
+        pass
+    return newest
+
+
+def _folder_bytes(path: str) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
 def _sweep() -> None:
-    """Forget idle sessions and delete cache folders not used for a week."""
+    """Forget idle sessions; delete folders unused for a week; then delete the least recently used
+    non-live folders until the cache is under its size cap. Live sessions' folders are never deleted."""
     global _LAST_SWEEP
     now = time.monotonic()
     if now - _LAST_SWEEP < 300:
@@ -761,13 +794,28 @@ def _sweep() -> None:
     except OSError:
         return
     cutoff = time.time() - CACHE_MAX_AGE_SECONDS
+    kept = []   # (last_used, name, size, path) of folders still on disk
     for name in names:
         p = os.path.join(base, name)
         try:
-            if name not in live and os.path.isdir(p) and os.path.getmtime(p) < cutoff:
+            if not os.path.isdir(p):
+                continue
+            last = _last_used(p)
+            if name not in live and last < cutoff:
                 shutil.rmtree(p, ignore_errors=True)
+                continue
+            kept.append((last, name, _folder_bytes(p), p))
         except OSError:
-            pass
+            continue
+    cap = max(0, int(_cache_max_bytes_provider()))
+    total = sum(size for _, _, size, _ in kept)
+    for last, name, size, p in sorted(kept):   # least recently used first
+        if total <= cap:
+            break
+        if name in live:
+            continue
+        shutil.rmtree(p, ignore_errors=True)
+        total -= size
 
 
 # --------------------------------------------------------------- playlists
