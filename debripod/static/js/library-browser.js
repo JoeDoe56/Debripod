@@ -1577,7 +1577,7 @@ if(it.kind === "libtasks_entry"){
         try{
           await fetch("/logout", {method: "POST", credentials: "same-origin", headers: {"X-CSRF-Token": String(window.DEBRIPOD_CSRF_TOKEN || "")}});
         }catch(_err){}
-        window.location.href = "/login";
+        window.location.href = "/login?logged_out=1";
         return;
       }
     }

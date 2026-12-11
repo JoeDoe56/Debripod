@@ -265,6 +265,11 @@ def _track_key(*, artist: str = "", album: str = "", genre: str = "") -> str:
     return json.dumps({"artist": artist, "album": album, "genre": genre}, ensure_ascii=False, sort_keys=True)
 
 
+# Bump when the stored facet shape changes so older snapshots are rebuilt
+# (2: Songs and Videos are no longer cut at 3,000 rows).
+METADATA_FACETS_FORMAT = 2
+
+
 def _build_metadata_facets(data: dict) -> dict[str, Any]:
     tracks = [t for t in (data.get("tracks") or []) if isinstance(t, dict)]
     videos = [v for v in (data.get("videos") or []) if isinstance(v, dict)]
@@ -331,16 +336,17 @@ def _build_metadata_facets(data: dict) -> dict[str, Any]:
         items.sort(key=lambda x: track_sort_key(str(x.get("badge") or "")) + (str(x.get("label") or ""),))
 
     return {
+        "format": METADATA_FACETS_FORMAT,
         "artists": [{"kind": "artist", "label": a, "value": a} for a in artists],
         "albums": albums_all,
         "albums_by_artist": albums_by_artist,
-        "songs": [{"kind": "track", "label": str(t.get("title") or t.get("name") or "Track"), "rel": t.get("rel")} for t in songs[:3000]],
+        "songs": [{"kind": "track", "label": str(t.get("title") or t.get("name") or "Track"), "rel": t.get("rel")} for t in songs],
         "genres": [{"kind": "genre", "label": g, "value": g} for g in genres],
         "genre_albums": genre_albums,
         "tracks_by_key": tracks_by_key,
         "videos": [
             {"kind": "file", "label": v.get("name") or v.get("title") or "Video", "rel": v.get("rel"), "media": "video", "badge": "video"}
-            for v in sorted(videos, key=lambda x: str(x.get("title") or x.get("name") or "").lower())[:3000]
+            for v in sorted(videos, key=lambda x: str(x.get("title") or x.get("name") or "").lower())
         ],
         "movies": list(data.get("movies") or []),
         "shows": list(data.get("shows") or []),
@@ -629,7 +635,11 @@ def load_library_facets(root_id: str, facet: str = "metadata") -> Optional[dict[
         data = json.loads(str(row["data_json"] or "{}"))
     except Exception:
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    if facet == "metadata" and data.get("format") != METADATA_FACETS_FORMAT:
+        return None
+    return data
 
 
 def load_folder_entries(root_id: str, rel: str, dir_abs: str) -> Optional[dict]:

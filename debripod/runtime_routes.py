@@ -2978,7 +2978,7 @@ async def api_library_metadata(request: web.Request):
         if items:
             return metadata_response({"items": items, **response_meta})
         s = sorted(tracks, key=lambda x: (x.get("title") or x.get("name") or "").lower())
-        items = [{"kind": "track", "label": (t.get("title") or t.get("name") or "Track"), "rel": t.get("rel"), "root_id": t.get("root_id") or root_id, "root": {"id": t.get("root_id") or root_id}} for t in s[:3000]]
+        items = [{"kind": "track", "label": (t.get("title") or t.get("name") or "Track"), "rel": t.get("rel"), "root_id": t.get("root_id") or root_id, "root": {"id": t.get("root_id") or root_id}} for t in s]
         if not items:
             items = [{"kind": "info", "label": "No songs found"}]
         return metadata_response({"items": items, **response_meta})
@@ -3107,7 +3107,7 @@ async def api_library_metadata(request: web.Request):
         return metadata_response({"items": items or [{"kind": "info", "label": "No episodes found"}], **response_meta})
 
     if level == "videos":
-        items = [playable_video_row(item, "video") for item in sorted(vids, key=lambda x: (x.get("title") or x.get("name") or "").lower())[:3000] if isinstance(item, dict)]
+        items = [playable_video_row(item, "video") for item in sorted(vids, key=lambda x: (x.get("title") or x.get("name") or "").lower()) if isinstance(item, dict)]
         if not items:
             items = [{"kind": "info", "label": "No videos found"}]
         return metadata_response({"items": items, **response_meta})

@@ -573,7 +573,7 @@ def register_auth_routes(app: web.Application) -> None:
     async def logout(request: web.Request) -> web.Response:
         session_for(request).clear()
         _emit_event("auth", "info", "Logged out", source="auth", kind="logout")
-        raise web.HTTPFound(location="/login")
+        raise web.HTTPFound(location="/login?logged_out=1")
 
     async def account_create(request: web.Request) -> web.Response:
         if _setup_needed():

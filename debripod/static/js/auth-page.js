@@ -117,6 +117,9 @@
     const supported = !!(window.PublicKeyCredential && navigator.credentials && bootstrap.passkey);
     passkeyButton.hidden = !supported;
     passkeyButton.addEventListener("click", ()=>signInWithPasskey(false));
-    if(supported) signInWithPasskey(true);
+    // Right after logout, wait for the user to tap the button instead of
+    // signing straight back in with the device's passkey.
+    const justLoggedOut = new URLSearchParams(location.search).has("logged_out");
+    if(supported && !justLoggedOut) signInWithPasskey(true);
   })().catch((error)=>{ errorNode.textContent = error && error.message ? error.message : "Could not load authentication settings."; });
 })();
