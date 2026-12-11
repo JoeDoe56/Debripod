@@ -258,7 +258,8 @@
       ],
       playback: [
         {key:"PRELOAD_NEXT_FOR_GAPLESS", label:"Preload next", type:"bool", value:s.PRELOAD_NEXT_FOR_GAPLESS},
-        {key:"ENABLE_GAPLESS_PLAYBACK", label:"Enable gapless playback", type:"bool", value:s.ENABLE_GAPLESS_PLAYBACK, disabled:!s.PRELOAD_NEXT_FOR_GAPLESS, sub_label:s.PRELOAD_NEXT_FOR_GAPLESS ? "Starts the next decoded track on the same audio clock." : "Requires Preload next."},
+        {key:"ENABLE_GAPLESS_PLAYBACK", label:"Enable gapless playback", type:"bool", value:s.ENABLE_GAPLESS_PLAYBACK, disabled:!s.PRELOAD_NEXT_FOR_GAPLESS, sub_label:s.PRELOAD_NEXT_FOR_GAPLESS ? "Plays the next track with no gap between them." : "Requires Preload next."},
+        {key:"GAPLESS_METHOD", label:"Gapless method", type:"choice", choices:["regular","hls"], choiceLabels:{regular:"Regular", hls:"HLS"}, value:(s.GAPLESS_METHOD === "hls" ? "hls" : "regular"), disabled:!(s.PRELOAD_NEXT_FOR_GAPLESS && s.ENABLE_GAPLESS_PLAYBACK), sub_label:!(s.PRELOAD_NEXT_FOR_GAPLESS && s.ENABLE_GAPLESS_PLAYBACK) ? "Requires Enable gapless playback." : (s.GAPLESS_METHOD === "hls" ? "HLS: streams each track into one continuous HLS feed." : "Regular: decodes each track and joins them on the audio clock.")},
         {key:"FFMPEG_PATH", label:"ffmpeg", type:"tool_path", value:s.FFMPEG_PATH, tool:"ffmpeg", toolStatus:ffmpeg, sub_label: ffmpeg.ok ? ("Detected: " + (ffmpeg.found || "ffmpeg")) : "ffmpeg was not found. Set the ffmpeg path in Playback settings.", advanced:true},
         {key:"FFPROBE_PATH", label:"ffprobe", type:"tool_path", value:s.FFPROBE_PATH, tool:"ffprobe", toolStatus:ffprobe, sub_label: ffprobe.ok ? ("Detected: " + (ffprobe.found || "ffprobe")) : (ffprobe.install_hint || "Install ffprobe or set a path."), advanced:true}
       ],
@@ -2099,7 +2100,7 @@ async function libDoSearch(engine, q){
       if(cat === "search") return key === "RESULTS_PER_PAGE" || key === "MAX_FILES_PER_TORRENT" || key === "MAX_TORRENT_WAIT_SECONDS" || key === "SEARCH_HISTORY_MAX_ITEMS" || key === "SEARCH_DISK_CACHE_TTL_SECONDS" || key === "SEARCH_STREAM_SESSION_TTL_SECONDS";
       if(cat === "downloads") return key === "REPLACE_ORIGINAL";
       if(cat === "services") return key.indexOf("SOULSEEK_") === 0 || key === "AIOSLSK_LOGGING_ENABLED" || key.indexOf("TORRENT_SEARCH_") === 0 || key.indexOf("LASTFM_") === 0 || key === "YTDLP_CMD" || key.indexOf("YOUTUBE_") === 0 || key === "RD_BASE";
-      if(cat === "playback") return key === "WHEEL_ROTATION_MAX_DEGREES" || key === "FFMPEG_PATH" || key === "FFPROBE_PATH" || key === "ENABLE_GAPLESS_PLAYBACK";
+      if(cat === "playback") return key === "WHEEL_ROTATION_MAX_DEGREES" || key === "FFMPEG_PATH" || key === "FFPROBE_PATH";
       return false;
     }).map(settingRowToListItem);
   }
@@ -2122,7 +2123,7 @@ async function libDoSearch(engine, q){
       max:rangeMeta ? rangeMeta.max : undefined,
       tool:r.tool || "",
       toolStatus:r.toolStatus || null,
-      pills:(settingConnectionPills(r) || [{text:settingValueLabel(r.value)}]).concat([settingSavePill(r)]),
+      pills:(settingConnectionPills(r) || [{text:(r.choiceLabels && r.choiceLabels[r.value]) || settingValueLabel(r.value)}]).concat([settingSavePill(r)]),
       forceTwoLine:true,
       settingRow:true
     };

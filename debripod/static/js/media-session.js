@@ -30,7 +30,7 @@
     const target = Math.max(0, Math.min(current.duration, Number(position) || 0));
     try{
       const snap = mediaSessionGaplessSnapshot();
-      const api = window.DebriPod && DebriPod.gaplessAudio;
+      const api = (typeof gaplessAudioApi === "function") ? gaplessAudioApi() : (window.DebriPod && DebriPod.gaplessAudio);
       if(snap && api && typeof api.seek === "function") api.seek(target);
       else if(current.media) current.media.currentTime = target;
     }catch(e){}

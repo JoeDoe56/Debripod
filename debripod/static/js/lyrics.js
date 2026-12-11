@@ -246,7 +246,7 @@
       const target = Math.max(0, Number(time) || 0);
       let handled = false;
       try{
-        const gapless = env.DebriPod && env.DebriPod.gaplessAudio;
+        const gapless = (typeof env.gaplessAudioApi === "function" ? env.gaplessAudioApi() : null) || (env.DebriPod && env.DebriPod.gaplessAudio);
         if(gapless && typeof gapless.seek === "function") handled = gapless.seek(target) !== false;
       }catch(e){}
       if(!handled){

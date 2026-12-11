@@ -799,7 +799,7 @@ async function goBack(){
     const m = wheelMedia();
     if(!m) return;
     if(!isVideoActive() && typeof gaplessPlaybackActive === "function" && gaplessPlaybackActive()){
-      const g = window.DebriPod && DebriPod.gaplessAudio, snap = gaplessPlaybackSnapshot();
+      const g = gaplessAudioApi(), snap = gaplessPlaybackSnapshot();
       try{ if(g && g.seek && snap) g.seek(Math.max(0, Math.min(Number(snap.duration || 0), Number(snap.position || 0) + Number(delta || 0)))); updateGaplessUi(); }catch(e){}
       return;
     }
@@ -1134,7 +1134,7 @@ async function goBack(){
   npSeek.addEventListener("input", ()=>{
     const m = wheelMedia();
     if(!isVideoActive() && typeof gaplessPlaybackActive === "function" && gaplessPlaybackActive()){
-      const snap = gaplessPlaybackSnapshot(), g = window.DebriPod && DebriPod.gaplessAudio;
+      const snap = gaplessPlaybackSnapshot(), g = gaplessAudioApi();
       if(snap && g && g.seek){ try{ g.seek((parseInt(npSeek.value, 10) / 1000) * Number(snap.duration || 0)); updateGaplessUi(); }catch(e){} }
       return;
     }

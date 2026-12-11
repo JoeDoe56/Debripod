@@ -12,6 +12,7 @@
     "/static/js/app-state.js",
     "/static/js/media-audio-graph.js",
     "/static/js/gapless-audio.js",
+    "/static/js/gapless-feed.js",
     "/static/js/playback-transport.js",
     "/static/js/liquid-glue.js",
     "/static/js/format-utils.js",

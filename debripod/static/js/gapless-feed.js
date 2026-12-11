@@ -156,11 +156,56 @@
   }
 
   // ---------------------------------------------------------------- playback
-  const state={session:null,listeners:new Map(),tick:null,el:null};
+  // Songs stream in: playlists and init are fetched up front, media segments only while they are within
+  // AHEAD_SECONDS of the play position (a 24/192 FLAC track is ~250 MB, too much to load whole).
+  // Song N+1 is placed at the exact end of song N: from the source's sample count when the server knows it
+  // (lossless sources), else the edit list, else the fragments' own sample counts.
+  const AHEAD_SECONDS=30;
+  const state={session:null,listeners:new Map(),tick:null,el:null,chain:null,volume:1,level:1,unlocked:false};
   function emit(name){for(const fn of state.listeners.get(name)||[]){try{fn({type:name,target:media});}catch(e){}}}
   function ensureEl(){
-    if(!state.el){state.el=new root.Audio();state.el.preload="auto";}
+    if(!state.el){
+      const el=new root.Audio();el.preload="auto";
+      try{el.playsInline=true;if(el.setAttribute)el.setAttribute("playsinline","");}catch(e){}
+      // ManagedMediaSource (iOS) only attaches when remote playback is off.
+      try{el.disableRemotePlayback=true;}catch(e){}
+      state.el=el;
+    }
     return state.el;
+  }
+  // element -> analyser -> gain -> destination. Volume uses the gain: iOS ignores element.volume.
+  function ensureChain(){
+    if(state.chain!==null)return state.chain;
+    const C=root.AudioContext||root.webkitAudioContext;
+    const el=ensureEl();
+    if(!C){state.chain=false;return false;}
+    try{
+      const ctx=new C();
+      const src=ctx.createMediaElementSource(el);
+      const analyser=ctx.createAnalyser();analyser.fftSize=256;analyser.smoothingTimeConstant=0.62;
+      const gain=ctx.createGain();
+      src.connect(analyser);analyser.connect(gain);gain.connect(ctx.destination);
+      state.chain={ctx,src,analyser,gain};
+    }catch(e){state.chain=false;}
+    applyGain();
+    return state.chain;
+  }
+  function applyGain(){
+    const v=Math.max(0,Math.min(1,state.volume*state.level));
+    const c=state.chain;
+    if(c){try{c.gain.gain.value=v;}catch(e){}try{if(state.el)state.el.volume=1;}catch(e){}}
+    else if(state.el){try{state.el.volume=v;}catch(e){}}
+  }
+  function resumeContext(){
+    const el=ensureEl();
+    // Called inside a user gesture: lets iOS start this element later from script.
+    if(!state.unlocked&&!state.session){state.unlocked=true;try{const p=el.play();if(p&&p.catch)p.catch(()=>{});el.pause();}catch(e){}}
+    const c=ensureChain();
+    if(!c)return Promise.resolve(true);
+    try{
+      if(c.ctx.state!=="running"&&typeof c.ctx.resume==="function")return Promise.resolve(c.ctx.resume()).then(()=>true,()=>false);
+    }catch(e){return Promise.resolve(false);}
+    return Promise.resolve(true);
   }
   function isCurrent(s){return state.session===s;}
   function feedAbs(s){return s.base+s.el.currentTime;}
@@ -177,8 +222,8 @@
     return r.text();
   }
 
-  // Everything for one song: master -> variant -> media playlist -> init + segments (sequential).
-  async function loadSong(item,signal){
+  // One song's plan: master -> variant -> media playlist -> init. Segments are fetched later, as needed.
+  async function loadPlan(item,signal){
     const q="root_id="+encodeURIComponent(item.root.id)+"&rel="+encodeURIComponent(item.rel);
     const info=await root.fetch("/api/playback/hls_source?"+q,signal?{signal}:undefined);
     if(!info.ok)throw new Error("hls_source failed");
@@ -187,20 +232,21 @@
     const master=parseMaster(await fetchText(plan.url,signal),plan.url);
     const variant=chooseVariant(master,isTypeSupported);
     if(!variant)throw new Error("no variant playable by this browser");
-    const media_=parseMedia(await fetchText(variant.url,signal),variant.url);
-    if(!media_.init||!media_.segments.length)throw new Error("empty media playlist");
-    const initBuf=await fetchBytes(media_.init,signal);
-    const segBufs=[];
-    for(const s of media_.segments)segBufs.push(await fetchBytes(s.url,signal));
+    const list=parseMedia(await fetchText(variant.url,signal),variant.url);
+    if(!list.init||!list.segments.length)throw new Error("empty media playlist");
+    const initBuf=await fetchBytes(list.init,signal);
     const timing=parseTiming(initBuf)||{};
     const rate=timing.mediaTimescale||48000;
     const primingSamples=primingFor(timing,variant.codecs);
-    // Exact length from the fragments' decoded sample count minus priming (not the rounded EXTINF or item duration).
-    const ticks=segBufs.reduce((a,b)=>a+fragmentTicks(b),0);
-    const sampleCount=ticks-primingSamples;
-    const dur=ticks>0&&sampleCount>0?{seconds:sampleCount/rate,source:"fragments"}:exactDuration(timing,item.duration,media_.duration);
-    return {item,mime:mimeFor(variant.codecs),codecs:variant.codecs,variant:variant.name,rate,primingSamples,
-      durationSec:dur.seconds,durationSource:dur.source,initBuf,segBufs};
+    const exact=Number(plan.samples)>0&&Number(plan.sample_rate)>0;
+    const dur=exact?{seconds:Number(plan.samples)/Number(plan.sample_rate),source:"samples"}:exactDuration(timing,item.duration,list.duration);
+    let t=0;
+    const segments=list.segments.map(seg=>{const out={url:seg.url,start:t,duration:seg.duration};t+=seg.duration;return out;});
+    return {__feedPlan:true,item,mime:mimeFor(variant.codecs),codecs:variant.codecs,variant:variant.name,rate,primingSamples,
+      durationSec:dur.seconds,durationSource:dur.source,exact,initBuf,segments};
+  }
+  function record(song,startAbs){
+    return Object.assign({},song,{startAbs,nextSeg:0,complete:false,rebuild:false,placed:false,sameCodec:true,tickNext:0,ticks:0});
   }
 
   function attach(el,ms){
@@ -215,11 +261,13 @@
     if(ms.readyState==="open")return Promise.resolve();
     return new Promise(res=>ms.addEventListener("sourceopen",()=>res(),{once:true}));
   }
+  const delay=ms=>new Promise(res=>setTimeout(res,ms));
 
   // Serialize SourceBuffer work. run(sb) returns true when it started an update (append/remove).
   function sbOp(s,run){
     const p=s.chain.then(()=>new Promise((resolve,reject)=>{
       const sb=s.sb;
+      if(!sb){reject(new Error("no SourceBuffer"));return;}
       const cleanup=()=>{sb.removeEventListener("updateend",ok);sb.removeEventListener("error",bad);};
       const ok=()=>{cleanup();resolve();};
       const bad=()=>{cleanup();reject(new Error("SourceBuffer error"));};
@@ -234,10 +282,26 @@
 
   function setWindow(sb,win){
     if(!win)return;
-    sb.appendWindowEnd=win.appendWindowEnd;   // end first: the old start is always below it
+    // Widen first so the new start is never above the old end (or the new end below the old start).
+    sb.appendWindowEnd=Infinity;
     sb.appendWindowStart=win.appendWindowStart;
+    sb.appendWindowEnd=win.appendWindowEnd;
     sb.timestampOffset=win.timestampOffset;
   }
+  function songWindow(s,rec){return songTiming(rec.startAbs-s.base,rec.durationSec,rec.primingSamples,rec.rate,rec.sameCodec);}
+  // Whether [a,b) (SourceBuffer time) is buffered, with a small tolerance at both ends.
+  function rangeBuffered(s,a,b){
+    try{
+      const r=s.sb&&s.sb.buffered;if(!r)return false;
+      for(let i=0;i<r.length;i++)if(r.start(i)<=a+0.05&&r.end(i)>=Math.max(a,b-0.05))return true;
+    }catch(e){}
+    return false;
+  }
+  function bufferedEnd(s,at){
+    try{const r=s.sb&&s.sb.buffered;if(r)for(let i=0;i<r.length;i++)if(r.start(i)<=at+0.05&&r.end(i)>=at)return r.end(i);}catch(e){}
+    return at;
+  }
+  function segmentAt(rec,t){let k=0;for(let i=0;i<rec.segments.length;i++)if(rec.segments[i].start<=t+1e-6)k=i;return k;}
   function trimBehind(s,force){
     if(!s||!s.sb||!s.cur)return Promise.resolve();
     const now=feedAbs(s)-s.base;
@@ -257,12 +321,57 @@
       }else throw e;
     }
   }
-  async function appendSong(s,song,startAbs,sameCodec){
-    const win=songTiming(startAbs-s.base,song.durationSec,song.primingSamples,song.rate,sameCodec);
-    await appendOne(s,song.initBuf,win);
-    for(const buf of song.segBufs){
-      if(!isCurrent(s))throw new Error("feed stopped");
-      await appendOne(s,buf,win);
+
+  // The song whose bytes go in next: the current one until all its segments are in, then the queued one.
+  function pending(s){
+    if(s.cur&&!s.cur.complete)return s.cur;
+    if(s.next&&!s.next.rebuild&&!s.next.complete)return s.next;
+    return null;
+  }
+  function kick(s){
+    if(!isCurrent(s))return;
+    if(s.pumping){s.again=true;return;}
+    s.pumping=pump(s).then(()=>{s.failures=0;},()=>{s.failures=(s.failures||0)+1;s.retryAt=Date.now()+Math.min(8000,500*s.failures);})
+      .then(()=>{s.pumping=null;if(s.again&&isCurrent(s)){s.again=false;kick(s);}});
+  }
+  async function pump(s){
+    for(;;){
+      s.again=false;
+      if(!isCurrent(s)||!s.sb||s.rebuilding)return;
+      const rec=pending(s);
+      if(!rec)return;
+      if(rec.nextSeg>=rec.segments.length){rec.complete=true;continue;}
+      const seg=rec.segments[rec.nextSeg];
+      if(rec.placed&&rec.startAbs+seg.start-feedAbs(s)>AHEAD_SECONDS)return;   // far enough ahead; the ticker calls again
+      if(rec.placed){
+        const a=rec.startAbs-s.base+seg.start,b=a+Math.min(seg.duration,Math.max(0,rec.durationSec-seg.start));
+        if(rangeBuffered(s,a,b)){rec.nextSeg++;continue;}
+      }
+      const idx=rec.nextSeg;
+      const buf=await fetchBytes(seg.url,s.abort.signal);
+      if(!isCurrent(s)||pending(s)!==rec||rec.nextSeg!==idx)continue;
+      if(s.lastInit!==rec){
+        if(rec.mime!==s.mime){
+          try{
+            if(!s.sb.changeType)throw new Error("changeType unsupported");
+            await sbOp(s,sb=>{sb.changeType(rec.mime);return false;});s.mime=rec.mime;
+          }catch(e){if(rec===s.next){rec.rebuild=true;continue;}throw e;}
+        }
+        if(!rec.placed&&rec===s.next){rec.startAbs=s.cur.startAbs+s.cur.durationSec;rec.sameCodec=rec.mime===s.cur.mime;}
+        await appendOne(s,rec.initBuf,songWindow(s,rec));
+        if(!isCurrent(s))return;
+        s.lastInit=rec;rec.placed=true;
+      }
+      if(idx===rec.tickNext){
+        rec.ticks+=fragmentTicks(buf);rec.tickNext++;
+        // No exact length from the server: the fragments' sample count minus priming, known with the last one.
+        if(!rec.exact&&rec.tickNext===rec.segments.length){
+          const samples=rec.ticks-rec.primingSamples;
+          if(samples>0)rec.durationSec=samples/rec.rate;
+        }
+      }
+      await appendOne(s,buf,songWindow(s,rec));
+      if(rec.nextSeg===idx)rec.nextSeg=idx+1;
     }
   }
 
@@ -272,18 +381,21 @@
     const ms=new (MSClass())();
     s.ms=ms;s.url=attach(s.el,ms);
     if(oldUrl){try{root.URL.revokeObjectURL(oldUrl);}catch(e){}}
-    s.base=rec.startAbs;s.chain=Promise.resolve();s.sb=null;
+    s.base=rec.startAbs;s.chain=Promise.resolve();s.sb=null;s.lastInit=null;s.eos=false;
     await waitOpen(ms);
     if(!isCurrent(s))return;
     s.sb=ms.addSourceBuffer(rec.mime);s.mime=rec.mime;
-    await appendSong(s,rec,rec.startAbs);
+    rec.rebuild=false;rec.placed=false;rec.nextSeg=0;rec.complete=false;rec.sameCodec=false;
+    s.rebuilding=null;
+    kick(s);
+    const at=0;
+    for(let i=0;i<400&&isCurrent(s)&&!rangeBuffered(s,at,at+0.2);i++)await delay(25);
     try{await s.el.play();}catch(e){}
   }
-
   function promote(s){
     const finished={item:s.cur.item,duration:s.cur.durationSec};
-    const next=s.next;s.next=null;s.cur=next;s.endedFired=false;
-    if(next.rebuild){s.gaps=(s.gaps||0)+1;s.rebuilding=rebuildInto(s,next);}
+    const next=s.next;s.next=null;s.cur=next;s.endedFired=false;s.eos=false;
+    if(next.rebuild){s.gaps=(s.gaps||0)+1;s.rebuilding=rebuildInto(s,next).catch(()=>{s.rebuilding=null;});}
     try{if(s.onBoundary)s.onBoundary(next.item,finished);}catch(e){}
     emit("timeupdate");
   }
@@ -292,17 +404,25 @@
     if(!isCurrent(s)||!s.cur)return;
     const now=feedAbs(s);
     const end=s.cur.startAbs+s.cur.durationSec;
-    // Last song queued and nearly played out: end the MediaSource so the element can reach 'ended'
-    // (without endOfStream the element stalls ~50 ms before the window end and onEnded never fires).
-    if(!s.next&&!s.rebuilding&&!s.eos&&s.ms&&s.ms.readyState==="open"&&now>=end-0.2){
+    // Last song fully queued and nearly played out: end the MediaSource so the element reaches 'ended'.
+    if(!s.next&&s.cur.complete&&!s.rebuilding&&!s.eos&&s.ms&&s.ms.readyState==="open"&&now>=end-0.2&&!s.pumping){
       s.eos=true;try{s.ms.endOfStream();}catch(e){}
     }
-    if(s.next&&now>=end-BOUNDARY_EPSILON&&(s.next.appended||s.next.rebuild)&&!s.rebuilding)promote(s);
+    if(s.next&&now>=end-BOUNDARY_EPSILON&&!s.rebuilding)promote(s);
     else if(!s.next&&now>=end-BOUNDARY_EPSILON&&!s.endedFired){
       s.endedFired=true;
       try{if(s.onEnded)s.onEnded(s.cur.item);}catch(e){}
     }
+    // Data at the play position was evicted (ManagedMediaSource may do that): fetch it again.
+    if(s.cur&&s.cur.placed&&!s.rebuilding){
+      const at=now-s.base,pos=now-s.cur.startAbs;
+      if(pos>=0&&pos<s.cur.durationSec-0.3&&!rangeBuffered(s,at,at+0.3)){
+        const k=segmentAt(s.cur,pos);
+        if(k<s.cur.nextSeg){s.cur.nextSeg=k;s.cur.complete=false;}
+      }
+    }
     trimBehind(s,false);
+    if(Date.now()>=(s.retryAt||0))kick(s);
     emit("timeupdate");
   }
   function startTicker(s){
@@ -311,73 +431,81 @@
   }
   function stopTicker(){if(state.tick){clearInterval(state.tick);state.tick=null;}}
 
-  async function start(item,nextItem,opts){
+  // Same call shape as gapless-audio.js: decode() returns this engine's "buffer" (the song's plan).
+  function decode(item,signal){return loadPlan(item,signal);}
+
+  async function start(item,plan,nextItem,nextPlan,opts){
     if(!supported()||!item)return false;
     const o=opts||{};
     stop();
-    const el=ensureEl();
+    const el=ensureEl();ensureChain();
     const ms=new (MSClass())();
-    const s={ms,el,sb:null,url:null,chain:Promise.resolve(),base:0,cur:null,next:null,mime:null,
-      onBoundary:o.onBoundary,onEnded:o.onEnded,gaps:0,endedFired:false,rebuilding:null,ready:null,nextJob:null};
+    const s={ms,el,sb:null,url:null,chain:Promise.resolve(),base:0,cur:null,next:null,mime:null,lastInit:null,
+      onBoundary:o.onBoundary,onEnded:o.onEnded,gaps:0,endedFired:false,rebuilding:null,pumping:null,again:false,
+      eos:false,retryAt:0,failures:0,nextJob:Promise.resolve(),abort:typeof AbortController!=="undefined"?new AbortController():{signal:undefined,abort(){}}};
     state.session=s;
     s.url=attach(el,ms);
-    s.ready=(async()=>{
-      await waitOpen(ms);
-      const song=await loadSong(item);
+    let ok=false;
+    try{
+      const results=await Promise.all([plan&&plan.__feedPlan?plan:loadPlan(item,s.abort.signal),waitOpen(ms)]);
+      const song=results[0];
       if(!isCurrent(s))return false;
       s.sb=ms.addSourceBuffer(song.mime);s.mime=song.mime;
-      s.cur={...song,startAbs:0};
-      await appendSong(s,song,0);
-      return isCurrent(s);
-    })();
-    s.nextJob=s.ready;
-    let ok=false;
-    try{ok=await s.ready;}catch(e){ok=false;}
+      s.cur=record(song,0);
+      const offset=Math.max(0,Math.min(s.cur.durationSec,Number(o.offset)||0));
+      s.cur.nextSeg=segmentAt(s.cur,offset);
+      if(s.cur.nextSeg>0)s.cur.tickNext=-1;   // started mid-song: no complete fragment count
+      kick(s);
+      const deadline=Date.now()+30000;
+      while(isCurrent(s)&&!rangeBuffered(s,offset,Math.min(offset+0.2,s.cur.durationSec))){
+        if(Date.now()>deadline||(s.failures||0)>=3)break;
+        await delay(20);
+      }
+      ok=isCurrent(s)&&rangeBuffered(s,offset,Math.min(offset+0.2,s.cur.durationSec));
+      if(ok){
+        el.currentTime=offset;
+        startTicker(s);
+        try{await el.play();}catch(e){}
+        if(nextItem)scheduleNext(nextItem,nextPlan);
+      }
+    }catch(e){ok=false;}
     if(!ok){if(isCurrent(s))stop();return false;}
-    if(o.offset>0)el.currentTime=Math.min(o.offset,s.cur.durationSec);
-    try{await el.play();}catch(e){}
-    if(nextItem)scheduleNext(nextItem);
-    startTicker(s);
     emit("play");
     return true;
   }
 
-  // Queue the song right after the current one. Resolves true once its bytes are in the buffer.
-  function scheduleNext(item){
+  // Queue the song right after the current one; its bytes go in once the current song's are all in.
+  function scheduleNext(item,plan){
     const s=state.session;
     if(!s||!item)return Promise.resolve(false);
     const job=async()=>{
       if(!isCurrent(s)||!s.cur)return false;
-      if(s.rebuilding)await s.rebuilding;
-      const song=await loadSong(item);
-      if(!isCurrent(s))return false;
-      if(s.next&&s.next.appended){
-        const from=s.next.startAbs-s.base;
-        await sbOp(s,sb=>{sb.remove(from,Infinity);return true;});
-      }
-      s.next=null;s.endedFired=false;
-      const startAbs=s.cur.startAbs+s.cur.durationSec;
-      const rec={...song,startAbs,appended:false,rebuild:false};
-      const sameCodec=song.mime===s.mime;
-      if(song.mime!==s.mime){
-        try{await sbOp(s,sb=>{sb.changeType(song.mime);return false;});s.mime=song.mime;}
-        catch(e){rec.rebuild=true;}
-      }
-      if(!rec.rebuild){await appendSong(s,song,startAbs,sameCodec);rec.appended=true;}
-      if(isCurrent(s))s.next=rec;
-      return isCurrent(s);
+      const song=plan&&plan.__feedPlan?plan:await loadPlan(item,s.abort.signal);
+      if(!isCurrent(s)||!s.cur)return false;
+      if(s.next&&keyFor(s.next.item)===keyFor(item))return true;
+      await dropNext(s);
+      const rec=record(song,s.cur.startAbs+s.cur.durationSec);
+      rec.sameCodec=song.mime===s.cur.mime;
+      s.next=rec;s.endedFired=false;s.eos=false;
+      kick(s);
+      return true;
     };
     s.nextJob=s.nextJob.then(job).catch(()=>false);
     return s.nextJob;
   }
-
-  function cancelNext(){
-    const s=state.session;
-    if(!s||!s.next)return Promise.resolve(false);
+  function dropNext(s){
     const rec=s.next;s.next=null;
-    if(rec.appended){return sbOp(s,sb=>{sb.remove(rec.startAbs-s.base,Infinity);return true;}).then(()=>true,()=>false);}
+    if(!rec)return Promise.resolve(false);
+    if(s.lastInit===rec)s.lastInit=null;
+    if(rec.placed&&!rec.rebuild&&s.sb){return sbOp(s,sb=>{sb.remove(Math.max(0,rec.startAbs-s.base),Infinity);return true;}).then(()=>true,()=>false);}
     return Promise.resolve(true);
   }
+  function cancelNext(){
+    const s=state.session;
+    if(!s)return Promise.resolve(false);
+    return dropNext(s);
+  }
+  function setGap(){return false;}   // always gapless: a gap would need silence appended
 
   function pause(){
     const s=state.session;if(!s)return false;
@@ -385,42 +513,70 @@
   }
   function resume(){
     const s=state.session;if(!s)return false;
+    resumeContext();
     s.el.play().catch(()=>{});emit("play");return true;
   }
   function seek(value){
     const s=state.session;if(!s||!s.cur)return false;
-    const t=Math.max(0,Math.min(s.cur.durationSec,Number(value)||0));
-    s.el.currentTime=s.cur.startAbs+t-s.base;
+    const rec=s.cur;
+    const t=Math.max(0,Math.min(rec.durationSec,Number(value)||0));
+    const at=rec.startAbs+t-s.base;
+    if(!rangeBuffered(s,at,Math.min(at+0.3,rec.startAbs-s.base+rec.durationSec))){
+      rec.nextSeg=segmentAt(rec,t);rec.complete=false;s.retryAt=0;
+    }
+    s.el.currentTime=at;
+    kick(s);
     emit("seeked");return true;
   }
   function stop(){
     const s=state.session;state.session=null;stopTicker();
-    if(s)detach(s.el,s.url);
+    if(s){try{s.abort.abort();}catch(e){}detach(s.el,s.url);}
     return true;
   }
   function snapshot(){
     const s=state.session;
     if(!s||!s.cur)return null;
-    return {key:keyFor(s.cur.item),item:s.cur.item,position:Math.max(0,feedAbs(s)-s.cur.startAbs),duration:s.cur.durationSec,playing:!s.el.paused};
+    return {key:keyFor(s.cur.item),item:s.cur.item,position:Math.max(0,Math.min(s.cur.durationSec,feedAbs(s)-s.cur.startAbs)),duration:s.cur.durationSec,playing:!s.el.paused};
   }
+  function takePrestarted(item){const s=state.session;return !!(s&&s.cur&&keyFor(s.cur.item)===keyFor(item));}
+  function setVolume(value){state.volume=Math.max(0,Math.min(1,Number(value)||0));applyGain();return state.volume;}
+  function setTransportLevel(value){state.level=Math.max(0,Math.min(1,Number(value)));if(!Number.isFinite(state.level))state.level=1;applyGain();return true;}
+  function getFrequencyData(){const c=state.chain;if(!c)return null;const d=new Uint8Array(c.analyser.frequencyBinCount);c.analyser.getByteFrequencyData(d);return d;}
+  function getRms(){const c=state.chain;if(!c)return 0;const d=new Float32Array(c.analyser.fftSize);c.analyser.getFloatTimeDomainData(d);return Math.sqrt(d.reduce((a,v)=>a+v*v,0)/d.length);}
+  function sourceUrl(item){return item&&item.root&&item.rel?"/stream/"+encodeURIComponent(item.root.id)+"/"+String(item.rel).split("\\").join("/").split("/").map(encodeURIComponent).join("/"):"";}
 
   const media={
-    __gaplessFeed:true,
+    __gapless:true,__gaplessFeed:true,muted:false,
+    get preservesPitch(){return !!(state.el&&state.el.preservesPitch);},set preservesPitch(v){try{ensureEl().preservesPitch=!!v;}catch(e){}},
     get currentTime(){const sn=snapshot();return sn?sn.position:0;},
     set currentTime(v){seek(v);},
     get duration(){const s=state.session;return s&&s.cur?s.cur.durationSec:0;},
     get paused(){const s=state.session;return !s||s.el.paused;},
     get ended(){const s=state.session;return !!(s&&s.cur&&!s.next&&feedAbs(s)>=s.cur.startAbs+s.cur.durationSec-BOUNDARY_EPSILON);},
-    play(){return resume()?Promise.resolve(true):Promise.resolve(false);},
+    get playbackRate(){return state.el?state.el.playbackRate:1;},set playbackRate(v){try{ensureEl().playbackRate=Math.max(0.0625,Number(v)||1);}catch(e){}},
+    get volume(){return state.volume;},set volume(v){setVolume(v);},
+    get src(){const s=state.session;return s&&s.cur?sourceUrl(s.cur.item):"";},get currentSrc(){return this.src;},
+    get readyState(){const s=state.session;return s?s.el.readyState:0;},
+    get buffered(){
+      const s=state.session;
+      if(!s||!s.cur)return {length:0,start:()=>0,end:()=>0};
+      const start=s.cur.startAbs-s.base,end=Math.max(0,Math.min(s.cur.durationSec,bufferedEnd(s,feedAbs(s)-s.base)-start));
+      return {length:1,start:()=>0,end:()=>end};
+    },
+    play(){if(!state.session)return Promise.resolve(false);return resumeContext().then(()=>{resume();return true;});},
     pause(){return pause();},
     addEventListener(name,fn){let a=state.listeners.get(name);if(!a){a=[];state.listeners.set(name,a);}a.push(fn);},
     removeEventListener(name,fn){const a=state.listeners.get(name);if(a){const i=a.indexOf(fn);if(i>=0)a.splice(i,1);}},
+    setTransportLevel,getFrequencyData,getRms,
+    removeAttribute(){},load(){},tick(){emit("timeupdate");}
   };
 
   const testing={resolveUrl,mimeFor,parseMaster,chooseVariant,parseMedia,readBoxes,parseTiming,
-    primingFor,exactDuration,songTiming,fragmentTicks,AAC_PRIMING_SAMPLES,KEEP_BEHIND_SECONDS};
+    primingFor,exactDuration,songTiming,fragmentTicks,segmentAt,keyFor,AAC_PRIMING_SAMPLES,KEEP_BEHIND_SECONDS,AHEAD_SECONDS,
+    session:()=>state.session,chain:()=>state.chain};
 
-  const api={supported,start,scheduleNext,cancelNext,pause,resume,seek,stop,snapshot,media,testing};
+  const api={streams:true,supported,decode,start,scheduleNext,cancelNext,setGap,pause,resume,resumeContext,seek,stop,snapshot,
+    takePrestarted,setVolume,sourceUrl,media,testing};
   root.DebriPod=root.DebriPod||{};
   root.DebriPod.gaplessFeed=api;
   if(typeof module!=="undefined"&&module.exports)module.exports=api;

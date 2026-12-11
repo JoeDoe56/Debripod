@@ -267,7 +267,7 @@ function commitSeekMode(){
   var d = gapless ? Number(gapless.duration || 0) : ((m && m.duration) ? m.duration : 0);
   if(d > 0){
     try{
-      if(gapless && window.DebriPod && DebriPod.gaplessAudio && DebriPod.gaplessAudio.seek) DebriPod.gaplessAudio.seek(Math.max(0, Math.min(d, seekPreview)));
+      if(gapless && typeof gaplessAudioApi === "function" && gaplessAudioApi() && gaplessAudioApi().seek) gaplessAudioApi().seek(Math.max(0, Math.min(d, seekPreview)));
       else if(m) m.currentTime = Math.max(0, Math.min(d, seekPreview));
     }catch(e){}
   }

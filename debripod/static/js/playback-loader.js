@@ -199,8 +199,29 @@ function enforceSingleAudio(){
   }catch(e){}
 }
 
+// Two gapless engines with the same interface: gapless-audio.js (Regular: decoded Web Audio) and
+// gapless-feed.js (HLS: segments into one MediaSource). An engine that is playing stays in charge
+// until it stops; otherwise the Gapless method setting picks.
+function gaplessEngineChoice(){
+  var D = (window.DebriPod || {}), feed = D.gaplessFeed, audio = D.gaplessAudio;
+  try{ if(feed && feed.snapshot && feed.snapshot()) return feed; }catch(e){}
+  try{ if(audio && audio.snapshot && audio.snapshot()) return audio; }catch(e){}
+  try{
+    var s = (typeof state !== "undefined") ? state : null;
+    if(feed && s && s.gaplessEnabled && s.gaplessMethod === "hls" && feed.supported && feed.supported()) return feed;
+  }catch(e){}
+  return audio || null;
+}
 function gaplessAudioApi(){
-  try{ return window.DebriPod && window.DebriPod.gaplessAudio; }catch(e){ return null; }
+  try{ return gaplessEngineChoice(); }catch(e){ return null; }
+}
+// The engine a new start should use: the setting alone (a playing engine of the other kind is stopped).
+function gaplessPreferredEngine(){
+  var D = (window.DebriPod || {}), feed = D.gaplessFeed, audio = D.gaplessAudio;
+  try{
+    if(feed && state && state.gaplessEnabled && state.gaplessMethod === "hls" && feed.supported && feed.supported()) return feed;
+  }catch(e){}
+  return audio || null;
 }
 
 function gaplessItemKey(item){
@@ -212,9 +233,12 @@ async function gaplessDecodeItem(item){
   const api = gaplessAudioApi();
   if(!api || !api.supported()) throw new Error("gapless audio unavailable");
   const key = gaplessItemKey(item);
-  if(gaplessBufferCache.has(key)) return gaplessBufferCache.get(key).promise;
+  const cached = gaplessBufferCache.get(key);
+  // A decoded buffer and an HLS plan are not interchangeable: drop entries made by the other engine.
+  if(cached && cached.api === api) return cached.promise;
+  if(cached){ try{ cached.controller.abort(); }catch(e){} gaplessBufferCache.delete(key); }
   const controller = new AbortController();
-  const entry = {controller, promise:null};
+  const entry = {controller, promise:null, api};
   entry.promise = Promise.resolve(api.decode(item,controller.signal)).then(buffer=>{entry.buffer=buffer;return buffer;}).catch(error=>{if(gaplessBufferCache.get(key)===entry)gaplessBufferCache.delete(key);throw error;});
   gaplessBufferCache.set(key,entry);
   return entry.promise;
@@ -227,8 +251,8 @@ function retainGaplessBuffers(items){
 
 function stopGaplessPlayback(options){
   gaplessLoadNonce++;
-  const api=gaplessAudioApi();
-  if(api)api.stop();
+  const D=window.DebriPod || {};
+  for(const engine of [D.gaplessAudio, D.gaplessFeed]){ try{ if(engine && engine.stop) engine.stop(); }catch(e){} }
   if(activeAudio && activeAudio.__gapless)activeAudio=audioMain;
   stopGaplessUiTimer();
   if(!(options && options.preserveBuffers))retainGaplessBuffers([]);
@@ -308,8 +332,10 @@ function startGaplessUiTimer(){
 function gaplessPlaybackActive(){ return !!gaplessPlaybackSnapshot(); }
 
 async function startGaplessAudioFromItem(item, playlist, index, forceShow, resumeTime, origin){
-  const api=gaplessAudioApi();
+  const playing=gaplessAudioApi();
+  const api=(playing && playing.takePrestarted && playing.snapshot && playing.snapshot() && playing.takePrestarted(item)) ? playing : gaplessPreferredEngine();
   if(!api || !state.preloadEnabled)return false;
+  if(playing && playing!==api){ try{ playing.stop(); }catch(e){} }
   const nonce=++gaplessLoadNonce;
   const pl=Array.isArray(playlist)?playlist:state.playlist || [];
   const idx=typeof index === "number"?index:0;
@@ -327,7 +353,9 @@ async function startGaplessAudioFromItem(item, playlist, index, forceShow, resum
       // No full-file decode of the current track and no decode of the next
       // one until native playback is audible (see armNextTrackPreload), so
       // neither competes with the first note on a slow link.
-      if(slowStart && origin && origin.nativeFirstStart && !gaplessBufferCache.get(gaplessItemKey(item))?.buffer){
+      // The HLS engine streams; only the decoding engine needs the native element to cover its start.
+      const streams=!!api.streams;
+      if(!streams && slowStart && origin && origin.nativeFirstStart && !gaplessBufferCache.get(gaplessItemKey(item))?.buffer){
         if(nonce!==gaplessLoadNonce)return true;
         if(await slowStart())return "native-started";
       }
@@ -339,7 +367,7 @@ async function startGaplessAudioFromItem(item, playlist, index, forceShow, resum
       // another list look like a stalled player.
       if(next && next.media!=="video") gaplessDecodeItem(next).catch(()=>null);
       let buffer;
-      if(slowStart){
+      if(slowStart && !streams){
         let timeoutId=0;
         const timeout=new Promise(resolve=>{timeoutId=setTimeout(()=>resolve({timedOut:true}),350);});
         const first=await Promise.race([bufferPromise.then(value=>({value})),timeout]);

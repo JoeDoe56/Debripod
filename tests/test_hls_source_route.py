@@ -84,7 +84,8 @@ def test_real_flac_plan_reports_hls_without_downloading(library):
     )
     status, body = _get({"root_id": "good", "rel": "tone.flac"})
     assert status == 200
-    assert body == {"ok": True, "hls": True, "url": "/stream/good/tone.flac?hls=1"}
+    # Lossless sources also report their exact length, so the HLS gapless player can join tracks sample-exactly.
+    assert body == {"ok": True, "hls": True, "url": "/stream/good/tone.flac?hls=1", "samples": 352800, "sample_rate": 44100}
 
 
 def test_path_traversal_is_rejected(library, monkeypatch):

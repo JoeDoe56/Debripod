@@ -1449,14 +1449,21 @@ def _library_config_roots(user_id: str) -> tuple[list[dict[str, Any]], dict[str,
 
 @routes.get("/api/library/config")
 async def api_library_config(request: web.Request):
-    lastfm = user_runtime_for(request).lastfm
+    runtime = user_runtime_for(request)
+    lastfm = runtime.lastfm
+    # The user's saved settings, not the startup globals: a change on the Playback page applies at once.
+    settings = getattr(runtime, "settings", None) or {}
+    preload = bool(settings.get("PRELOAD_NEXT_FOR_GAPLESS", PRELOAD_NEXT_FOR_GAPLESS))
+    gapless = preload and bool(settings.get("ENABLE_GAPLESS_PLAYBACK", ENABLE_GAPLESS_PLAYBACK))
+    method = str(settings.get("GAPLESS_METHOD") or "regular").lower()
     rts, versions = await asyncio.to_thread(_library_config_roots, _current_user_id(request))
     return json_response(
         {
             "roots": rts,
             "aggregate_root": {"id": LIBRARY_ALL_ROOT_ID, "name": "Library", "mode": "metadata"},
-            "preload_enabled": bool(PRELOAD_NEXT_FOR_GAPLESS),
-            "gapless_enabled": bool(ENABLE_GAPLESS_PLAYBACK and PRELOAD_NEXT_FOR_GAPLESS),
+            "preload_enabled": preload,
+            "gapless_enabled": gapless,
+            "gapless_method": method if method in {"regular", "hls"} else "regular",
             "lastfm_enabled": bool(lastfm and lastfm.enabled()),
             "wheel_rotation_max_degrees": float(WHEEL_ROTATION_MAX_DEGREES),
             "library_versions": versions,
@@ -2469,6 +2476,30 @@ async def api_playback_recent(request: web.Request):
             out.append(d)
     return json_response({"recent": out})
 
+# Codecs whose stream length (duration_ts) is the exact sample count: no encoder priming or padding.
+_EXACT_LENGTH_CODECS = {"flac", "alac", "wavpack", "tta", "ape"}
+
+
+def _exact_audio_samples(abs_path: str) -> tuple[int, int]:
+    """(sample count, sample rate) of a lossless audio file, (0, 0) when not known exactly."""
+    try:
+        info = hls_play.probe_media(abs_path)
+    except Exception:
+        return 0, 0
+    a = info.audio or {}
+    codec = str(a.get("codec_name") or "").lower()
+    if info.video or not (codec in _EXACT_LENGTH_CODECS or codec.startswith("pcm_")):
+        return 0, 0
+    try:
+        rate = int(a.get("sample_rate") or 0)
+        samples = int(a.get("duration_ts") or 0)
+    except (TypeError, ValueError):
+        return 0, 0
+    if rate > 0 and samples > 0 and str(a.get("time_base") or "") == f"1/{rate}":
+        return samples, rate
+    return 0, 0
+
+
 @routes.get("/api/playback/hls_source")
 async def playback_hls_source(request: web.Request):
     """Whether a file should play as HLS (no download). Same root checks as the stream route."""
@@ -2489,7 +2520,13 @@ async def playback_hls_source(request: web.Request):
     except Exception:
         session = None
     url = "/stream/" + quote(root_id, safe="") + "/" + quote(rel, safe="/") + "?hls=1"
-    return web.json_response({"ok": True, "hls": session is not None, "url": url if session is not None else ""}, headers={"Cache-Control": "no-store"})
+    payload: dict[str, Any] = {"ok": True, "hls": session is not None, "url": url if session is not None else ""}
+    if session is not None:
+        # The HLS gapless player places the next track at the exact end of this one.
+        samples, rate = await asyncio.to_thread(_exact_audio_samples, abs_path)
+        if samples:
+            payload.update(samples=samples, sample_rate=rate)
+    return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
 
 @routes.post("/api/playback/update")
