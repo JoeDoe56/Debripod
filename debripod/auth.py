@@ -11,7 +11,7 @@ from urllib.parse import quote, urlparse
 
 from aiohttp import web
 
-from .config import ensure_startup_security_config, save_config
+from .config import ensure_startup_security_config
 from .factory import SERVICES_KEY, json_response, session_for
 from .settings import ensure_app_settings
 from .event_log import emit as _emit_event
@@ -264,14 +264,6 @@ def _has_recent_passkey_auth(request: web.Request) -> bool:
     except Exception:
         ts = 0.0
     return ts > 0 and (_now() - ts) <= PASSKEY_RECENT_PASSWORD_SECONDS
-
-
-def _save_users(users: list[dict[str, Any]]) -> None:
-    user_repository.replace_users(users)
-    cfg = _security_config()
-    cfg["USERS"] = [_public_user(user) | {"id": str(user.get("user_id") or "")} for user in user_repository.list_users()]
-    cfg["SETUP_COMPLETE"] = bool(user_repository.list_users())
-    save_config(cfg)
 
 
 def _create_user(username: str) -> tuple[bool, str, dict[str, Any] | None]:

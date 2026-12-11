@@ -2495,7 +2495,8 @@ async def playback_hls_source(request: web.Request):
 @routes.post("/api/playback/update")
 async def api_playback_update(request: web.Request):
     js = await request.json() or {}
-    out = playback_update_from_client(js, user_runtime_for(request).playback)
+    # The update saves to SQLite; keep it off the event loop.
+    out = await asyncio.to_thread(playback_update_from_client, js, user_runtime_for(request).playback)
     if not out.get("ok"):
         return json_response(out, status=400)
     return json_response(out)
