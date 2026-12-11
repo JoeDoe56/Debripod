@@ -20,8 +20,8 @@ const T = load();
 
 test("songTiming places the song at its offset and removes priming by offset", () => {
   const w = T.songTiming(9.37, 10.63, 1024, 48000);
-  assert.ok(Math.abs(w.appendWindowStart - (9.37 - 1024 / 48000)) < 1e-12);
-  assert.equal(w.appendWindowEnd, 9.37 + 10.63);
+  assert.ok(Math.abs(w.appendWindowStart - (9.37 - 1024 / 48000 - 0.5 / 48000)) < 1e-12);
+  assert.ok(Math.abs(w.appendWindowEnd - (9.37 + 10.63 + 0.5 / 48000)) < 1e-12);
   assert.ok(Math.abs(w.timestampOffset - (9.37 - 1024 / 48000)) < 1e-12);
 });
 
@@ -29,7 +29,7 @@ test("songTiming with no priming keeps timestampOffset equal to the start", () =
   const w = T.songTiming(0, 9.37, 0, 48000);
   assert.equal(w.timestampOffset, 0);
   assert.equal(w.appendWindowStart, 0);
-  assert.equal(w.appendWindowEnd, 9.37);
+  assert.ok(Math.abs(w.appendWindowEnd - (9.37 + 0.5 / 48000)) < 1e-12);
 });
 
 test("songTiming rejects empty songs", () => {
@@ -38,15 +38,17 @@ test("songTiming rejects empty songs", () => {
 
 test("songTiming join: song2 window starts one priming frame before song1 window end", () => {
   const d1 = 449760 / 48000;
+  // The feed places song 2 at song 1's start + exact duration (not at the slack-widened window end).
   const a = T.songTiming(0, d1, 1024, 48000);
-  const b = T.songTiming(a.appendWindowEnd, 10.63, 1024, 48000);
-  assert.ok(Math.abs(b.appendWindowStart - (a.appendWindowEnd - 1024 / 48000)) < 1e-12);
-  assert.ok(Math.abs(b.timestampOffset - (a.appendWindowEnd - 1024 / 48000)) < 1e-12);
+  const b = T.songTiming(d1, 10.63, 1024, 48000);
+  assert.ok(Math.abs(a.appendWindowEnd - (d1 + 0.5 / 48000)) < 1e-12);
+  assert.ok(Math.abs(b.appendWindowStart - (d1 - 1024 / 48000 - 0.5 / 48000)) < 1e-12);
+  assert.ok(Math.abs(b.timestampOffset - (d1 - 1024 / 48000)) < 1e-12);
 });
 
 test("songTiming keeps the old window start when the codec changes at the join", () => {
   const w = T.songTiming(9.37, 10.63, 1024, 48000, false);
-  assert.equal(w.appendWindowStart, 9.37);
+  assert.ok(Math.abs(w.appendWindowStart - (9.37 - 0.5 / 48000)) < 1e-12);
   assert.ok(Math.abs(w.timestampOffset - (9.37 - 1024 / 48000)) < 1e-12);
 });
 

@@ -125,10 +125,13 @@
     if(!(durationSec>0))throw new Error("empty song");
     const r=rate>0?rate:48000;
     const keepPriming=offset>0&&sameCodec!==false;
+    // Half a sample of slack on both edges: WebKit drops a whole coded frame whose start lands even a rounding
+    // error before appendWindowStart (measured: one 4096-sample FLAC frame lost at the join), Chromium does not.
+    const slack=0.5/r;
     return {
       timestampOffset:offset-Math.max(0,primingSamples||0)/r,
-      appendWindowStart:keepPriming?offset-Math.max(0,primingSamples||0)/r:offset,
-      appendWindowEnd:offset+durationSec,
+      appendWindowStart:Math.max(0,(keepPriming?offset-Math.max(0,primingSamples||0)/r:offset)-slack),
+      appendWindowEnd:offset+durationSec+slack,
     };
   }
 
