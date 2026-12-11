@@ -81,11 +81,11 @@ test("pill text: arrow only when playing differs from source, appended after the
   assert.equal(api.text(), "");
   api.setLevel(null, {name: "lossless"});
   assert.equal(api.text(), "FLAC → ALAC");
-  assert.equal(api.compose("FLAC 24/96"), "FLAC 24/96 → ALAC");
+  assert.equal(api.compose("FLAC 24/96"), "FLAC ²⁴⁄₉₆ → ALAC");
   assert.equal(api.compose(""), "FLAC → ALAC");
   api.setLevel(null, {name: "src"});
   assert.equal(api.text(), "");
-  assert.equal(api.compose("FLAC 24/96"), "FLAC 24/96");
+  assert.equal(api.compose("FLAC 24/96"), "FLAC ²⁴⁄₉₆");
 });
 
 test("compose adds the source codec only when the base label lacks it", async () => {
@@ -96,8 +96,8 @@ test("compose adds the source codec only when the base label lacks it", async ()
   api.sync();
   await api.refresh();
   api.setLevel(null, {name: "lossless"});
-  assert.equal(api.compose("FLAC 24/96"), "FLAC 24/96 → ALAC");
-  assert.equal(api.compose("24/96"), "24/96 FLAC → ALAC");
+  assert.equal(api.compose("FLAC 24/96"), "FLAC ²⁴⁄₉₆ → ALAC");
+  assert.equal(api.compose("24/96"), "²⁴⁄₉₆ FLAC → ALAC");
   assert.equal(api.compose(""), "FLAC → ALAC");
 });
 
@@ -114,4 +114,16 @@ test("DOM render only when the text changes", async () => {
   api.setLevel(null, {name: "aac128"});
   assert.equal(afterFirst, before + 1);
   assert.equal(context.renders, afterFirst, "same level again does not re-render");
+});
+
+test("conversion label does not repeat the source and shows bits/rate as a fraction without kHz", async () => {
+  const {api, context} = load({
+    fetch: async () => ({ok: true, json: async () => ({ok: true, source: "FLAC 24/96", playing: "AAC 256"})}),
+  });
+  context.state = {now: {rootId: "r", rel: "d.flac"}};
+  api.sync();
+  await api.refresh();
+  assert.equal(api.compose("FLAC 24/96khz 3103.5kbps"), "FLAC ²⁴⁄₉₆ 3103.5kbps → AAC 256");
+  assert.equal(api.compose(""), "FLAC ²⁴⁄₉₆ → AAC 256");
+  assert.equal(api._labels.prettyQuality("FLAC 16/44.1khz 900kbps"), "FLAC ¹⁶⁄₄₄.₁ 900kbps");
 });

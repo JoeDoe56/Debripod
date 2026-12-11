@@ -18,19 +18,34 @@
     if(k === "src") return String(source || "");
     return VARIANT_NAMES[k] || k.toUpperCase();
   }
+  // "24/96khz" or "24/96" -> "²⁴⁄₉₆": superscript bits, fraction slash (U+2044), subscript kHz.
+  const SUP = {"0":"⁰","1":"¹","2":"²","3":"³","4":"⁴","5":"⁵","6":"⁶","7":"⁷","8":"⁸","9":"⁹"};
+  const SUB = {"0":"₀","1":"₁","2":"₂","3":"₃","4":"₄","5":"₅","6":"₆","7":"₇","8":"₈","9":"₉"};
+  function fraction(bits, khz){
+    const map = (s, m)=>String(s).split("").map(c=>m[c] || c).join("");
+    return map(bits, SUP) + "\u2044" + map(khz, SUB);
+  }
+  function prettyQuality(label){
+    return String(label || "").replace(/(^|[^0-9A-Za-z.])(\d{1,2})\/(\d{2,3}(?:\.\d+)?)(?:\s*khz)?(?![0-9A-Za-z])/gi,
+      (all, pre, bits, khz)=>pre + fraction(bits, khz));
+  }
+  function codecWord(label){ return String(label || "").trim().split(/\s+/)[0] || ""; }
   function text(){
     if(!infoState.source || !infoState.playing || infoState.playing === infoState.source) return "";
     return infoState.source + " → " + infoState.playing;
   }
   // Appends " → PLAYING" right after the existing quality/format label; unchanged when not converted.
+  // The base label is the file's quality ("FLAC 24/96khz 3103.5kbps"); it already names the source,
+  // so only the codec is checked and the source's own "FLAC 24/96" is not repeated.
   function compose(base){
+    const b = prettyQuality(String(base || "").trim());
     const t = text();
-    if(!t) return base;
-    const b = String(base || "").trim();
-    if(!b) return t;
-    // Do not repeat the source codec when the existing label already names it.
-    const hasSource = new RegExp("(^|[^A-Za-z0-9])" + infoState.source.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "($|[^A-Za-z0-9])", "i").test(b);
-    return hasSource ? b + " → " + infoState.playing : b + " " + infoState.source + " → " + infoState.playing;
+    if(!t) return b;
+    const source = prettyQuality(infoState.source);
+    if(!b) return source + " → " + infoState.playing;
+    const codec = codecWord(infoState.source);
+    const hasSource = !!codec && new RegExp("(^|[^A-Za-z0-9])" + codec.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "($|[^A-Za-z0-9])", "i").test(b);
+    return hasSource ? b + " → " + infoState.playing : b + " " + source + " → " + infoState.playing;
   }
   function shouldPoll(ctx){
     const c = ctx || {};
@@ -117,7 +132,7 @@
       text: text,
       compose: compose,
       sync: sync,
-      _labels: {sourceLabel: sourceLabel, variantLabel: variantLabel, shouldPoll: shouldPoll, pollDue: pollDue, trackKey: trackKey}
+      _labels: {sourceLabel: sourceLabel, variantLabel: variantLabel, shouldPoll: shouldPoll, pollDue: pollDue, trackKey: trackKey, prettyQuality: prettyQuality}
     };
     if(typeof setInterval === "function") setInterval(tick, TICK_MS);
     if(typeof document !== "undefined" && document.addEventListener) document.addEventListener("visibilitychange", tick);
