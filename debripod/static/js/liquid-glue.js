@@ -113,10 +113,6 @@
     }catch(e){}
   }
 
-  function asLiquidArray(value){
-    if(!value) return [];
-    return Array.isArray(value) ? value : [value];
-  }
 
   function frameScheduler(){
     try{ return window.DebriPod && window.DebriPod.frameScheduler ? window.DebriPod.frameScheduler : null; }catch(e){ return null; }
@@ -406,8 +402,6 @@
     return options;
   }
 
-  // Kept for callers that still ask for element options by key.
-  function liquidGlassElementOptions(key){ return glassLensOptions(key); }
 
   function liquidGlassLensElementKey(lens){
     const el = lens && lens.el;
@@ -681,12 +675,7 @@
     markFrameWork({metrics:true, render:true, textContrast:true});
   }
 
-  function recaptureLiquidGlassElement(el){
-    glassRequestRender();
-  }
 
-  // Older callers mounted canvases by hand; sfgl places its surface itself.
-  function mountLiquidCanvas(){}
 
   // ------------------------------------------------------------------
   // Transient list glass: selected row and row pills
@@ -771,13 +760,6 @@
   // Diagnostics
   // ------------------------------------------------------------------
 
-  function debugLiquidGlassRenderers(reason){
-    try{
-      const enabled = window.DEBRIPOD_UI_DEBUG === true || (localStorage.getItem("debripod_ui_debug") || "") === "1";
-      if(!enabled || !debripodGlass || !console || !console.log) return;
-      console.log("[DebriPod glass]", reason || "state", debripodGlass.statsSnapshot(), glassLenses().map((lens)=>({id:lens.el.id || "", className:lens.el.className, group:lens.group || "", rect:lens.rect})));
-    }catch(e){}
-  }
 
   function liquidGlassDiagnostics(){
     try{

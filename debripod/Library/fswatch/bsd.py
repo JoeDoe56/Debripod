@@ -26,11 +26,27 @@ class KqueueWatcher(NativeWatcher):
             except OSError:
                 pass
 
-    def _sync_directories(self) -> None:
+    @staticmethod
+    def _within(path: str, top: str) -> bool:
+        return path == top or path.startswith(top.rstrip(os.sep) + os.sep)
+
+    def _sync_directories(self, changed: set[str] | None = None) -> None:
+        """Watch new directories and drop removed ones.
+
+        With ``changed`` only those directories' subtrees are re-walked (a deleted or
+        renamed directory also fires a write on its parent, so the parent covers it);
+        without it the whole root is walked once at startup.
+        """
         queue = self._kqueue
         if queue is None:
             return
-        current = {os.path.abspath(path) for path, _dirs, _files in os.walk(self.root)}
+        tops = [os.path.abspath(self.root)] if changed is None else sorted({os.path.abspath(p) for p in changed})
+        # Drop nested tops: walking a parent already covers its children.
+        tops = [t for i, t in enumerate(tops) if not any(self._within(t, o) for o in tops[:i])]
+        current: set[str] = set()
+        for top in tops:
+            if os.path.isdir(top):
+                current.update(os.path.abspath(path) for path, _dirs, _files in os.walk(top))
         for path in sorted(current - self._paths.keys()):
             fd = -1
             try:
@@ -51,7 +67,7 @@ class KqueueWatcher(NativeWatcher):
                     except OSError:
                         pass
         for path in list(self._paths):
-            if path in current:
+            if path in current or not any(self._within(path, top) for top in tops):
                 continue
             fd = self._paths.pop(path)
             self._fds.pop(fd, None)
@@ -78,6 +94,7 @@ class KqueueWatcher(NativeWatcher):
                     if self._stop_event.is_set():
                         break
                     raise
+                changed_dirs: set[str] = set()
                 for event in events:
                     path = self._fds.get(int(event.ident), self.root)
                     flags = int(event.fflags)
@@ -88,8 +105,10 @@ class KqueueWatcher(NativeWatcher):
                     else:
                         kind = "modified"
                     self.emit(FilesystemChange(path=path, kind=kind, is_directory=True))
-                if events:
-                    self._sync_directories()
+                    # A deleted/renamed directory is re-checked from its parent.
+                    changed_dirs.add(os.path.dirname(path) if kind != "modified" and path != self.root else path)
+                if changed_dirs:
+                    self._sync_directories(changed_dirs)
         finally:
             self._wake()
             for fd in list(self._fds):

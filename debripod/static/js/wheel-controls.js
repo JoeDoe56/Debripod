@@ -168,7 +168,8 @@
     el.addEventListener("pointermove", (ev)=>{
       if(!active || active.id !== ev.pointerId) return;
       const dist = Math.hypot((ev.clientX || 0) - active.x, (ev.clientY || 0) - active.y);
-      if(dist > 10){
+      // Same 8 px slop as wheel rotation (dragPx) and the centre-hold check in wheel-interaction.js.
+      if(dist >= 8){
         active.moved = true;
         if(active.timer){
           clearTimeout(active.timer);

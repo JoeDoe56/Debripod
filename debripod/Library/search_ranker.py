@@ -100,19 +100,23 @@ def _quality_score(result: dict[str, Any]) -> float:
     return score
 
 
-def score_combined_result(result: dict, q: str, intent: dict[str, float]) -> dict[str, float]:
+def _query_side(q: str) -> tuple[str, tuple[int | None, int | None]]:
+    """Per-query parts of scoring; rank_combined_results computes them once per search."""
+    return normalize_search_text(q, remove_format_noise=True), extract_season_episode(q)
+
+
+def score_combined_result(result: dict, q: str, intent: dict[str, float], *, query_side: tuple[str, tuple[int | None, int | None]] | None = None) -> dict[str, float]:
     # The pipeline has already applied the conservative relevance gate and
     # stored its confidence. Reusing it avoids repeating the comparatively
     # expensive fuzzy comparison for every retained row (important at 30k).
     existing_confidence = result.get("match_confidence")
     confidence = float(existing_confidence) if existing_confidence is not None else assess_match(q, result).confidence
-    query = normalize_search_text(q, remove_format_noise=True)
+    query, query_structured = query_side if query_side is not None else _query_side(q)
     title = normalize_search_text(result.get("title") or "", remove_format_noise=True)
     artist = normalize_search_text(result.get("artist") or "", remove_format_noise=True)
     album = normalize_search_text(result.get("album") or "", remove_format_noise=True)
     exact_artist_title = bool(artist and title and query in {f"{artist} {title}", f"{title} {artist}"})
     exact_album_artist = bool(album and artist and query in {f"{album} {artist}", f"{artist} {album}"})
-    query_structured = extract_season_episode(q)
     result_structured = extract_season_episode(" ".join(str(result.get(key) or "") for key in ("title", "subtitle", "search_blob")))
     exact_structured = query_structured != (None, None) and query_structured == result_structured
     textual = confidence * 10_000.0
@@ -137,9 +141,10 @@ def score_combined_result(result: dict, q: str, intent: dict[str, float]) -> dic
 def rank_combined_results(results: list[dict], q: str, *, intent: dict[str, float] | None = None) -> list[dict]:
     inferred = intent or infer_query_intent(q, library_hits=[item for item in results if item.get("source") == "library"])
     ranked: list[tuple[dict, dict[str, float]]] = []
+    query_side = _query_side(q)
     for raw in results:
         item = dict(raw)
-        scores = score_combined_result(item, q, inferred)
+        scores = score_combined_result(item, q, inferred, query_side=query_side)
         item["match_confidence"] = float(scores["match_confidence"])
         item["rank_score"] = float(scores["total_score"])
         ranked.append((item, scores))

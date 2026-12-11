@@ -60,20 +60,18 @@ def register_icon_routes(app) -> None:
             return _immutable_file(STATIC_ICON_DIR, filename, request=request)
         raise web.HTTPNotFound()
 
-    async def favicon_ico(_request: web.Request):
-        return _immutable_file(STATIC_ICON_DIR, "favicon.ico", mimetype="image/x-icon", request=_request)
+    single_file_routes = {
+        "/favicon.ico": ("favicon.ico", "image/x-icon"),
+        "/apple-touch-icon.png": ("icon-180.png", "image/png"),
+        "/apple-touch-icon-precomposed.png": ("icon-180.png", "image/png"),
+        "/icon-192.png": ("icon-192.png", "image/png"),
+        "/icon-512.png": ("icon-512.png", "image/png"),
+    }
 
-    async def apple_touch_icon(_request: web.Request):
-        return _immutable_file(STATIC_ICON_DIR, "icon-180.png", mimetype="image/png", request=_request)
-
-    async def apple_touch_icon_precomposed(_request: web.Request):
-        return _immutable_file(STATIC_ICON_DIR, "icon-180.png", mimetype="image/png", request=_request)
-
-    async def icon_192(_request: web.Request):
-        return _immutable_file(STATIC_ICON_DIR, "icon-192.png", mimetype="image/png", request=_request)
-
-    async def icon_512(_request: web.Request):
-        return _immutable_file(STATIC_ICON_DIR, "icon-512.png", mimetype="image/png", request=_request)
+    def _single_file_handler(filename: str, mimetype: str):
+        async def handler(request: web.Request):
+            return _immutable_file(STATIC_ICON_DIR, filename, mimetype=mimetype, request=request)
+        return handler
 
     async def site_webmanifest(_request: web.Request):
         manifest = {
@@ -105,9 +103,6 @@ def register_icon_routes(app) -> None:
         )
 
     app.router.add_get("/icons/{filename:.*}", icon_asset)
-    app.router.add_get("/favicon.ico", favicon_ico)
-    app.router.add_get("/apple-touch-icon.png", apple_touch_icon)
-    app.router.add_get("/apple-touch-icon-precomposed.png", apple_touch_icon_precomposed)
-    app.router.add_get("/icon-192.png", icon_192)
-    app.router.add_get("/icon-512.png", icon_512)
+    for path, (filename, mimetype) in single_file_routes.items():
+        app.router.add_get(path, _single_file_handler(filename, mimetype))
     app.router.add_get("/site.webmanifest", site_webmanifest)

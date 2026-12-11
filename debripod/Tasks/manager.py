@@ -423,6 +423,15 @@ def _update_task_file_entry(task_id: str, which: str, file_id: str, **kwargs: An
                 continue
 
 
+# (control flags, entry updates) for each file action; shared by soulseek and debrid/youtube.
+_FILE_ACTIONS = {
+    "pause": (dict(paused=True, canceled=False), dict(paused=True, state="paused")),
+    "resume": (dict(paused=False), dict(paused=False)),
+    "cancel": (dict(canceled=True), dict(canceled=True, state="canceled")),
+    "retry": (dict(paused=False, canceled=False), dict(paused=False, canceled=False, done=0, speed=0.0, error="", state="queued")),
+}
+
+
 def task_file_action(task_id: str, file_id: str, action: str) -> bool:
     action = (action or "").strip().lower()
     task_id = normalize_identifier(task_id) or ""
@@ -436,51 +445,21 @@ def task_file_action(task_id: str, file_id: str, action: str) -> bool:
             return False
         src = (t.source or "debrid").lower()
 
-    if src == "soulseek":
-        if action == "pause":
-            _set_file_control(task_id, file_id, paused=True, canceled=False)
-            _update_task_file_entry(task_id, "slsk_files", file_id, paused=True, state="paused")
-        elif action == "resume":
-            _set_file_control(task_id, file_id, paused=False)
-            _update_task_file_entry(task_id, "slsk_files", file_id, paused=False)
-        elif action == "cancel":
-            _set_file_control(task_id, file_id, canceled=True)
-            _update_task_file_entry(task_id, "slsk_files", file_id, canceled=True, state="canceled")
-        elif action == "retry":
-            _set_file_control(task_id, file_id, paused=False, canceled=False)
-            _update_task_file_entry(task_id, "slsk_files", file_id, paused=False, canceled=False, done=0, speed=0.0, error="", state="queued")
+    control, update = _FILE_ACTIONS[action]
+    list_name = "slsk_files" if src == "soulseek" else ("debrid_files" if src == "debrid" else "youtube_files")
+    _set_file_control(task_id, file_id, **control)
+    _update_task_file_entry(task_id, list_name, file_id, **update)
 
+    if src == "soulseek":
         svc = _soulseek_service_for_task(t)
         if svc:
             try:
-                if action == "pause":
-                    svc.pause_file(task_id, file_id)
-                elif action == "resume":
-                    svc.resume_file(task_id, file_id)
-                elif action == "cancel":
-                    svc.cancel_file(task_id, file_id)
-                elif action == "retry":
-                    svc.retry_file(task_id, file_id)
+                getattr(svc, f"{action}_file")(task_id, file_id)
             except Exception:
                 pass
         return True
 
-    file_list_name = "debrid_files" if src == "debrid" else "youtube_files"
-    if action == "pause":
-        _set_file_control(task_id, file_id, paused=True, canceled=False)
-        _update_task_file_entry(task_id, file_list_name, file_id, paused=True, state="paused")
-        return True
-    if action == "resume":
-        _set_file_control(task_id, file_id, paused=False)
-        _update_task_file_entry(task_id, file_list_name, file_id, paused=False)
-        return True
-    if action == "cancel":
-        _set_file_control(task_id, file_id, canceled=True)
-        _update_task_file_entry(task_id, file_list_name, file_id, canceled=True, state="canceled")
-        return True
     if action == "retry":
-        _set_file_control(task_id, file_id, paused=False, canceled=False)
-        _update_task_file_entry(task_id, file_list_name, file_id, paused=False, canceled=False, done=0, speed=0.0, error="", state="queued")
         with TASKS_LOCK:
             t = TASKS.get(task_id)
             st = (t.state or "").lower() if t else ""
@@ -490,9 +469,7 @@ def task_file_action(task_id: str, file_id: str, action: str) -> bool:
             if target:
                 th = threading.Thread(target=target, args=(task_id,), daemon=True)
                 th.start()
-        return True
-
-    return False
+    return True
 
 
 def _json_safe(v: Any, depth: int = 0) -> Any:

@@ -164,6 +164,41 @@ def _ytdlp_source_url(value: dict) -> str:
     return ""
 
 
+def _youtube_stream_row(it: dict, rel: str, src: str) -> dict:
+    return {'root_id': SEARCH_STREAM_ROOT_ID, 'rel': rel, 'media': it.get('media') or '', 'label': it.get('name') or '', 'title': it.get('title') or '', 'artist': it.get('artist') or '', 'album': it.get('album') or '', 'art': it.get('art') or '', 'streamed': True, 'source': it.get('source') or src, 'ext': it.get('ext') or '', 'quality': it.get('quality') or '', 'quality_target': it.get('quality_target') or '', 'duration': float(it.get('duration') or 0), 'size': int(it.get('size') or 0)}
+
+
+def _torrent_stream_row(it: dict, rel: str, src: str) -> dict:
+    return {
+        "root_id": SEARCH_STREAM_ROOT_ID,
+        "rel": rel,
+        "media": it.get("media") or "",
+        "label": it.get("name") or "",
+        "title": it.get("title") or "",
+        "artist": it.get("artist") or "",
+        "album": it.get("album") or "",
+        "art": it.get("art") or "",
+        "streamed": True,
+        "source": it.get("source") or src,
+        "ext": it.get("ext") or "",
+        "quality": it.get("quality") or "",
+        "size": int(it.get("size") or 0),
+    }
+
+
+def _publish_stream_session(runtime, src: str, title: str, items: list, out_row) -> dict:
+    session_id = uuid.uuid4().hex
+    streams, lock = _stream_parts(runtime)
+    with lock:
+        _search_stream_cleanup_locked(runtime=runtime)
+        streams[session_id] = {"ts": time.time(), "title": title, "source": src, "items": items}
+    out_items = []
+    for it in items:
+        rel = _search_stream_rel(session_id, str(it.get("item_id") or ""))
+        out_items.append(out_row(it, rel, src))
+    return {"session_id": session_id, "title": title, "items": out_items}
+
+
 async def _engine_prepare_stream_session(payload: dict, http, runtime: UserRuntime | None = None) -> dict:
     src = str(payload.get("source") or "").strip().lower()
     if src == "youtube":
@@ -212,16 +247,7 @@ async def _engine_prepare_stream_session(payload: dict, http, runtime: UserRunti
             url = selected_fallback_url
         if not items:
             raise RuntimeError('No selected YouTube formats were streamable')
-        session_id = uuid.uuid4().hex
-        streams, lock = _stream_parts(runtime)
-        with lock:
-            _search_stream_cleanup_locked(runtime=runtime)
-            streams[session_id] = {'ts': time.time(), 'title': title, 'source': src, 'items': items}
-        out_items = []
-        for it in items:
-            rel = _search_stream_rel(session_id, str(it.get('item_id') or ''))
-            out_items.append({'root_id': SEARCH_STREAM_ROOT_ID, 'rel': rel, 'media': it.get('media') or '', 'label': it.get('name') or '', 'title': it.get('title') or '', 'artist': it.get('artist') or '', 'album': it.get('album') or '', 'art': it.get('art') or '', 'streamed': True, 'source': it.get('source') or src, 'ext': it.get('ext') or '', 'quality': it.get('quality') or '', 'quality_target': it.get('quality_target') or '', 'duration': float(it.get('duration') or 0), 'size': int(it.get('size') or 0)})
-        return {'session_id': session_id, 'title': title, 'items': out_items}
+        return _publish_stream_session(runtime, src, title, items, _youtube_stream_row)
     if src != "torrent":
         raise RuntimeError("Streaming is not available for this source")
     provider_task_id = str(payload.get("debrid_task_id") or "").strip()
@@ -287,30 +313,7 @@ async def _engine_prepare_stream_session(payload: dict, http, runtime: UserRunti
         })
     if not items:
         raise RuntimeError("No selected files were streamable")
-    session_id = uuid.uuid4().hex
-    streams, lock = _stream_parts(runtime)
-    with lock:
-        _search_stream_cleanup_locked(runtime=runtime)
-        streams[session_id] = {"ts": time.time(), "title": title, "source": src, "items": items}
-    out_items = []
-    for it in items:
-        rel = _search_stream_rel(session_id, str(it.get("item_id") or ""))
-        out_items.append({
-            "root_id": SEARCH_STREAM_ROOT_ID,
-            "rel": rel,
-            "media": it.get("media") or "",
-            "label": it.get("name") or "",
-            "title": it.get("title") or "",
-            "artist": it.get("artist") or "",
-            "album": it.get("album") or "",
-            "art": it.get("art") or "",
-            "streamed": True,
-            "source": it.get("source") or src,
-            "ext": it.get("ext") or "",
-            "quality": it.get("quality") or "",
-            "size": int(it.get("size") or 0),
-        })
-    return {"session_id": session_id, "title": title, "items": out_items}
+    return _publish_stream_session(runtime, src, title, items, _torrent_stream_row)
 
 
 

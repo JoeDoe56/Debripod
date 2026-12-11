@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Iterable, List, Optional
+from typing import Any, Iterable, List, Optional
 
 from .models import DebridFile, DebridPreview, DebridResolvedLink
 
@@ -11,6 +11,34 @@ class DebridProviderError(RuntimeError):
 
 class DebridAuthError(DebridProviderError):
     pass
+
+
+async def request_text(http: Any, method: str, url: str, *, token: str, label: str, timeout: float, **kwargs: Any) -> tuple[int, str]:
+    """Shared request skeleton for the debrid providers.
+
+    Sends the bearer token, turns HTTP error statuses into (status, body), reports other
+    failures by exception type only (URLs can carry tokens), and raises DebridAuthError
+    on 401/403. Each provider then parses its own payload format.
+    """
+    from ..http import HttpStatusError
+    if not token:
+        raise DebridAuthError(f"{label} token is missing.")
+    try:
+        body, _headers, status = await http.bytes(
+            method,
+            url,
+            headers={"Authorization": f"Bearer {token}", "User-Agent": "DebriPod/1.0"},
+            timeout=timeout,
+            **kwargs,
+        )
+        text = body.decode("utf-8", "replace")
+    except HttpStatusError as exc:
+        status, text = exc.status, exc.body
+    except Exception as exc:
+        raise DebridProviderError(f"Debrid request failed ({type(exc).__name__})") from exc
+    if status in {401, 403}:
+        raise DebridAuthError(f"{label} rejected the configured token.")
+    return int(status), text
 
 
 class DebridProviderBase:

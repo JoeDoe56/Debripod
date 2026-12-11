@@ -223,19 +223,6 @@ def media_progress_for(root_id: str, rel: str, runtime: PlaybackRuntime | None =
     return out
 
 
-def media_progress_snapshot(runtime: PlaybackRuntime | None = None) -> dict[str, dict]:
-    state, lock = _runtime_parts(runtime)
-    with lock:
-        raw = dict(state.get("media_progress") or {})
-    out: dict[str, dict] = {}
-    for key, value in raw.items():
-        if not isinstance(value, dict):
-            continue
-        item = dict(value)
-        item["completion_percent"] = completion_percent(item.get("position"), item.get("duration"), bool(item.get("ended")))
-        out[str(key)] = item
-    return out
-
 RECENT_MAX_ITEMS = 100
 
 

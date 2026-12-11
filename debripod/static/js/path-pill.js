@@ -136,23 +136,32 @@
       const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
       if(maxScroll <= 1) return;
       el._dpHScrollAutoTimer = setTimeout(()=>{
+        el._dpHScrollAutoTimer = 0;
         const start = performance.now();
         const pxPerSecond = 34;
         const travelMs = Math.max(900, (maxScroll / pxPerSecond) * 1000);
+        const endpointPauseMs = 1350;
+        const pauseEndA = endpointPauseMs;
+        const pauseStartB = endpointPauseMs + travelMs;
+        const pauseEndB = pauseStartB + endpointPauseMs;
+        const cycleMs = pauseEndB + travelMs;
         el._dpHScrollAutoRunning = true;
         const tick = (now)=>{
           try{
+            el._dpHScrollAutoFrame = 0;
             if(!el._dpHScrollAutoRunning || !document.body.contains(el)) return;
-            const endpointPauseMs = 1350;
-            const t = (Number(now || performance.now()) - start) % ((travelMs * 2) + (endpointPauseMs * 2));
-            if(t <= endpointPauseMs){
-              el.scrollLeft = 0;
-            }else if(t <= endpointPauseMs + travelMs){
-              el.scrollLeft = Math.min(maxScroll, ((t - endpointPauseMs) / travelMs) * maxScroll);
-            }else if(t <= endpointPauseMs + travelMs + endpointPauseMs){
-              el.scrollLeft = maxScroll;
+            const t = (Number(now || performance.now()) - start) % cycleMs;
+            // Endpoint pauses hold the position and wake again at the pause end, with no frame loop.
+            if(t <= pauseEndA || (t > pauseStartB && t <= pauseEndB)){
+              el.scrollLeft = t <= pauseEndA ? 0 : maxScroll;
+              const wakeAt = t <= pauseEndA ? pauseEndA : pauseEndB;
+              el._dpHScrollAutoTimer = setTimeout(()=>{ el._dpHScrollAutoTimer = 0; requestAnimationFrame(tick); }, Math.max(1, wakeAt - t));
+              return;
+            }
+            if(t <= pauseStartB){
+              el.scrollLeft = Math.min(maxScroll, ((t - pauseEndA) / travelMs) * maxScroll);
             }else{
-              const backT = (t - endpointPauseMs - travelMs - endpointPauseMs) / travelMs;
+              const backT = (t - pauseEndB) / travelMs;
               el.scrollLeft = Math.max(0, maxScroll * (1 - backT));
             }
             el._dpHScrollAutoFrame = requestAnimationFrame(tick);

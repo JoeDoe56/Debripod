@@ -378,3 +378,15 @@ test("liking a mixed album preserves existing likes and fills the missing ones",
   await actions.executeWheelAction("toggle_like",normalizeMediaTarget({kind:"album",root_id:"r",value:'{"album":"Album"}'}));
   assert.deepEqual(writes,[["b.flac",true]]);
 });
+
+test("an unsupported centre hold hands the drag back to the wheel", async () => {
+  const suppress = [];
+  const wheel = createInteraction({holdDelay: 8, actionsForTarget: () => ({}), callbacks: {suppress: v => suppress.push(v)}});
+  wheel.begin(point(100, 100), {rect, isCenter: true});
+  await new Promise(resolve => setTimeout(resolve, 18));
+  assert.equal(wheel.state(), STATES.NORMAL);
+  assert.equal(suppress[suppress.length - 1], false);
+  const result = wheel.end();
+  assert.equal(result.action, null);
+  assert.equal(wheel.consumePointer(), false);
+});

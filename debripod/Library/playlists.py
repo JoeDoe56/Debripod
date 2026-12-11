@@ -17,29 +17,29 @@ from ..utils import is_audio, is_video, is_playlist_file, sha1_text
 
 _file_meta_provider: Callable[[str], dict] = lambda _path: {}
 _track_sort_key_provider: Callable[[str], Tuple[int, str]] = lambda track: (10**9, str(track or ""))
-_is_loved_provider: Callable[[str, str, str], bool] = lambda _artist, _title, _album: False
 _get_index_provider: Callable[[str], Optional[dict]] = lambda _root_id: None
 _build_index_provider: Callable[[str], dict] = lambda _root_abs: {"tracks": [], "videos": []}
 _set_index_provider: Callable[[str, dict], None] = lambda _root_id, _data: None
+_ensure_index_provider: Callable[[str, str], None] = lambda _root_id, _root_abs: None
 
 
 def configure_playlists(
     *,
     file_meta_provider: Callable[[str], dict],
     track_sort_key_provider: Callable[[str], Tuple[int, str]],
-    is_loved_provider: Callable[[str, str, str], bool],
     get_index_provider: Callable[[str], Optional[dict]],
     build_index_provider: Callable[[str], dict],
     set_index_provider: Callable[[str, dict], None],
+    ensure_index_provider: Callable[[str, str], None] = lambda _root_id, _root_abs: None,
 ) -> None:
-    global _file_meta_provider, _track_sort_key_provider, _is_loved_provider
-    global _get_index_provider, _build_index_provider, _set_index_provider
+    global _file_meta_provider, _track_sort_key_provider
+    global _get_index_provider, _build_index_provider, _set_index_provider, _ensure_index_provider
     _file_meta_provider = file_meta_provider
     _track_sort_key_provider = track_sort_key_provider
-    _is_loved_provider = is_loved_provider
     _get_index_provider = get_index_provider
     _build_index_provider = build_index_provider
     _set_index_provider = set_index_provider
+    _ensure_index_provider = ensure_index_provider
 
 
 def file_meta_cached(abs_path: str) -> dict:
@@ -48,10 +48,6 @@ def file_meta_cached(abs_path: str) -> dict:
 
 def track_sort_key(track_s: str) -> Tuple[int, str]:
     return _track_sort_key_provider(track_s)
-
-
-def lastfm_is_loved(artist: str, title: str, album: str) -> bool:
-    return bool(_is_loved_provider(artist, title, album))
 
 
 def get_index(root_id: str) -> Optional[dict]:
@@ -177,13 +173,13 @@ def scan_root_playlists(root_abs: str) -> List[dict]:
     return out
 
 
-def playlist_tracks_for_root(root_abs: str, playlist_rel: str) -> List[dict]:
+def playlist_tracks_for_root(root_abs: str, playlist_rel: str, is_loved: Optional[Callable[[str, str, str], bool]] = None) -> List[dict]:
     if is_smart_playlist_rel(playlist_rel):
         try:
             root_id = sha1_text(os.path.abspath(root_abs))
         except Exception:
             root_id = ''
-        return smart_playlist_tracks_for_root(root_abs, playlist_rel, root_id)
+        return smart_playlist_tracks_for_root(root_abs, playlist_rel, root_id, is_loved=is_loved)
     try:
         playlist_abs = safe_path_join(root_abs, playlist_rel)
     except ValueError:
@@ -197,12 +193,6 @@ def playlist_tracks_for_root(root_abs: str, playlist_rel: str) -> List[dict]:
         with open(playlist_abs, 'r', encoding='utf-8-sig', errors='ignore') as f:
             lines = f.read().splitlines()
     except Exception:
-        folder_abs, playlist_abs, _, _ = _resolve_smart_playlist_parts(root_abs, playlist_rel)
-        if playlist_abs:
-            try:
-                _write_playlist_entries(playlist_abs, [], root_abs)
-            except Exception:
-                pass
         return []
 
     if ext in {'.m3u', '.m3u8'}:
@@ -366,6 +356,12 @@ def _write_playlist_entries(playlist_abs: str, rels: List[str], root_abs: Option
         body = '\n'.join(lines) + '\n'
     else:
         body = '\n'.join(['#EXTM3U'] + clean) + '\n'
+    try:
+        with open(playlist_abs, 'r', encoding='utf-8', newline='\n') as f:
+            if f.read() == body:
+                return
+    except OSError:
+        pass
     with open(playlist_abs, 'w', encoding='utf-8', newline='\n') as f:
         f.write(body)
 
@@ -701,7 +697,7 @@ def _smart_folder_match(track_rel: str, folder_rule: str) -> bool:
     return rel == base or rel.startswith(base + '/')
 
 
-def _smart_rule_match(rule: Dict[str, Any], track: Dict[str, Any]) -> bool:
+def _smart_rule_match(rule: Dict[str, Any], track: Dict[str, Any], is_loved: Callable[[str, str, str], bool]) -> bool:
     field = str(rule.get('field') or '').lower()
     values = list(rule.get('values') or [])
     op = str(rule.get('op') or 'is').lower()
@@ -709,7 +705,7 @@ def _smart_rule_match(rule: Dict[str, Any], track: Dict[str, Any]) -> bool:
         want = str(values[0] if values else 'false').strip().lower() == 'true'
         got = False
         try:
-            got = lastfm_is_loved(str(track.get('artist') or ''), str(track.get('title') or ''), str(track.get('album') or ''))
+            got = bool(is_loved(str(track.get('artist') or ''), str(track.get('title') or ''), str(track.get('album') or '')))
         except Exception:
             got = False
         return got == want
@@ -733,7 +729,7 @@ def _smart_rule_match(rule: Dict[str, Any], track: Dict[str, Any]) -> bool:
     return (not matched) if op == 'not' else matched
 
 
-def _smart_group_match(node: Dict[str, Any], track: Dict[str, Any]) -> bool:
+def _smart_group_match(node: Dict[str, Any], track: Dict[str, Any], is_loved: Callable[[str, str, str], bool]) -> bool:
     if not node:
         return False
     if not bool(node.get('active', True)):
@@ -744,9 +740,9 @@ def _smart_group_match(node: Dict[str, Any], track: Dict[str, Any]) -> bool:
         if not bool(item.get('active', True)):
             continue
         if item.get('type') == 'group':
-            results.append(_smart_group_match(item, track))
+            results.append(_smart_group_match(item, track, is_loved))
         elif item.get('type') == 'rule':
-            results.append(_smart_rule_match(item, track))
+            results.append(_smart_rule_match(item, track, is_loved))
 
     # If nothing is active in this group, it matches nothing.
     if not results:
@@ -755,7 +751,9 @@ def _smart_group_match(node: Dict[str, Any], track: Dict[str, Any]) -> bool:
     return any(results) if str(node.get('mode') or 'any').lower() == 'any' else all(results)
 
 
-def smart_playlist_tracks_for_root(root_abs: str, playlist_rel: str, root_id: str = '') -> List[dict]:
+def smart_playlist_tracks_for_root(root_abs: str, playlist_rel: str, root_id: str = '', is_loved: Optional[Callable[[str, str, str], bool]] = None) -> List[dict]:
+    # Likes come only from the caller's per-user checker; no checker means nothing is loved.
+    loved_check = is_loved or (lambda _artist, _title, _album: False)
     ok, err, info = load_smart_playlist_rules(root_abs, playlist_rel)
     if not ok:
         return []
@@ -771,12 +769,14 @@ def smart_playlist_tracks_for_root(root_abs: str, playlist_rel: str, root_id: st
                 pass
         return []
     data = get_index(root_id) if root_id else None
+    if data is None and root_id:
+        # Never build the full index inside a request: queue it and show what is ready.
+        _ensure_index_provider(root_id, root_abs)
+        return []
     if data is None:
         data = build_index_for_root(root_abs)
-        if root_id:
-            _set_index_provider(root_id, data)
     tracks = list((data or {}).get('tracks') or []) + list((data or {}).get('videos') or [])
-    matched = [t for t in tracks if _smart_group_match(parsed.get('root') or {}, t)]
+    matched = [t for t in tracks if _smart_group_match(parsed.get('root') or {}, t, loved_check)]
     matched.sort(key=lambda x: track_sort_key(x.get('track') or '') + ((x.get('artist') or '').lower(), (x.get('album') or '').lower(), (x.get('title') or x.get('name') or '').lower()))
     items: List[dict] = []
     for idx, t in enumerate(matched, 1):

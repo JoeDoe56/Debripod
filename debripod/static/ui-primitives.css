@@ -58,17 +58,6 @@ html, body, button, input, select, textarea {
 }
 :root { --fontBody: "Host Grotesk", system-ui, sans-serif; --fontDisplay: "Host Grotesk", system-ui, sans-serif; }
 
-.uiPrimaryText, .rowPrimary, .primaryRowText { font-size: 1rem; font-weight: 600; letter-spacing: -.012em; color: rgb(255 255 255 / var(--ui-text-strong-opacity)); }
-.uiSecondaryText, .rowSecondary, .secondaryRowText { font-size: .78rem; font-weight: 500; letter-spacing: .005em; color: rgb(255 255 255 / var(--ui-text-opacity)); }
-.uiPanelHeading { font-size: .9rem; font-weight: 700; letter-spacing: .015em; color: rgb(255 255 255 / var(--ui-text-strong-opacity)); }
-.uiPanelLabel, .uiTechnicalMetadata, .uiStatusText { font-size: .72rem; font-weight: 500; letter-spacing: .03em; color: rgb(255 255 255 / var(--ui-text-opacity)); }
-.uiPanelValue { font-size: .84rem; font-weight: 600; color: rgb(255 255 255 / var(--ui-text-strong-opacity)); }
-.uiBreadcrumb { font-size: .76rem; font-weight: 500; letter-spacing: .02em; color: rgb(255 255 255 / var(--ui-text-opacity)); }
-.uiTimestamp, .uiDuration, .uiProgressValue, .uiNumericSetting { font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
-.uiDisabledText { color: rgb(255 255 255 / max(.18, calc(var(--ui-text-opacity) * .55))); }
-.uiLyrics { font-size: clamp(1rem, 2.4vw, 1.32rem); font-weight: 500; color: rgb(255 255 255 / var(--ui-text-opacity)); }
-.uiLyricsActive { font-weight: 600; color: rgb(255 255 255 / var(--ui-text-strong-opacity)); }
-
 /* The legacy glass stylesheet still owns these selectors. Keep its geometry,
    while making the foreground hierarchy follow Text Opacity. */
 .ipodItem .glassText { color: var(--dp-text-rows, rgb(255 255 255 / var(--ui-text-opacity))); }
@@ -77,8 +66,6 @@ html, body, button, input, select, textarea {
 .ipodItem.sel .ipodPillText { color: var(--dp-text-selected-row-pills, rgb(255 255 255 / var(--ui-text-strong-opacity))); }
 .pathPillText, .pathPillNowText { color: var(--dp-text-path-pill, rgb(255 255 255 / var(--ui-text-opacity))); }
 .pathPillText,.pathPillNowText{font-weight:500;letter-spacing:-.01em;}
-.npTitle{font-weight:600;letter-spacing:-.015em;}
-.npSub{font-weight:500;}
 .infoPill, .infoPill * { font-family: "Host Grotesk", system-ui, sans-serif; }
 
 .uiSymbol {

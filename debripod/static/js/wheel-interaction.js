@@ -207,6 +207,10 @@
       if (!available || !Object.values(available).some(item => item && item.enabled !== false)) {
         transition(STATES.ACTION_CANCELLED, { reason: "unsupported_target" });
         emit("actionMode", false, actions, actionTarget);
+        // Nothing to act on: hand the contact back so the same drag can still rotate the wheel.
+        if (pointer) pointer.holdResolved = false;
+        emit("suppress", false);
+        transition(STATES.NORMAL, { reason: "unsupported_target" });
         return false;
       }
       selectedPosition = null;

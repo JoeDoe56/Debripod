@@ -4,6 +4,7 @@ import ctypes
 import os
 import select
 import struct
+import sys
 import threading
 from collections.abc import Iterator
 
@@ -70,7 +71,7 @@ class InotifyWatcher(NativeWatcher):
             self._path_wds.pop(path, None)
 
     def _run(self) -> None:
-        if not os.sys.platform.startswith("linux"):
+        if not sys.platform.startswith("linux"):
             raise RuntimeError("inotify is available only on Linux")
         libc = ctypes.CDLL(None, use_errno=True)
         libc.inotify_init1.argtypes = [ctypes.c_int]

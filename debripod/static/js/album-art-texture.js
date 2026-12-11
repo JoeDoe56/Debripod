@@ -170,6 +170,15 @@ function ensureNowPlayingArtTexture(){
     stateObj.gl = gl;
     stateObj.program = program;
     stateObj.buffer = buffer;
+    // Uniform locations are fixed once the program is linked; look them up here, not per frame.
+    stateObj.uniforms = {
+      texA: gl.getUniformLocation(program, "texA"),
+      texB: gl.getUniformLocation(program, "texB"),
+      canvasSize: gl.getUniformLocation(program, "canvasSize"),
+      sizeA: gl.getUniformLocation(program, "sizeA"),
+      sizeB: gl.getUniformLocation(program, "sizeB"),
+      mixAmount: gl.getUniformLocation(program, "mixAmount")
+    };
     return true;
   }catch(e){
     return false;
@@ -251,14 +260,15 @@ function renderNowPlayingArtTexture(ts){
   gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, st.textures[aSlot]);
-  gl.uniform1i(gl.getUniformLocation(st.program, "texA"), 0);
+  const u = st.uniforms;
+  gl.uniform1i(u.texA, 0);
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_2D, st.textures[bSlot]);
-  gl.uniform1i(gl.getUniformLocation(st.program, "texB"), 1);
-  gl.uniform2f(gl.getUniformLocation(st.program, "canvasSize"), st.canvas.width || 1, st.canvas.height || 1);
-  gl.uniform2f(gl.getUniformLocation(st.program, "sizeA"), imgA.naturalWidth || imgA.width || 1, imgA.naturalHeight || imgA.height || 1);
-  gl.uniform2f(gl.getUniformLocation(st.program, "sizeB"), imgB.naturalWidth || imgB.width || 1, imgB.naturalHeight || imgB.height || 1);
-  gl.uniform1f(gl.getUniformLocation(st.program, "mixAmount"), mixAmount);
+  gl.uniform1i(u.texB, 1);
+  gl.uniform2f(u.canvasSize, st.canvas.width || 1, st.canvas.height || 1);
+  gl.uniform2f(u.sizeA, imgA.naturalWidth || imgA.width || 1, imgA.naturalHeight || imgA.height || 1);
+  gl.uniform2f(u.sizeB, imgB.naturalWidth || imgB.width || 1, imgB.naturalHeight || imgB.height || 1);
+  gl.uniform1f(u.mixAmount, mixAmount);
   gl.drawArrays(gl.TRIANGLES, 0, 6);
   if(st.fadeActive){
     st.frame = requestAnimationFrame(renderNowPlayingArtTexture);

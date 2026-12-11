@@ -50,15 +50,7 @@ def update_task_state(task: Any) -> None:
         conn.execute("UPDATE tasks SET state_json=?,updated_at=? WHERE task_id=?", (payload, time.time(), str(getattr(task, "id", ""))))
 
 
-def metadata_for_path(file_path: str, source_root: str = "") -> dict[str, Any]:
-    path = os.path.normcase(os.path.abspath(file_path))
-    with database(write=False) as conn:
-        row = conn.execute("""SELECT t.* FROM task_files f JOIN tasks t ON t.task_id=f.task_id
-          WHERE lower(f.local_path)=lower(?) ORDER BY t.updated_at DESC LIMIT 1""", (path,)).fetchone()
-        if not row:
-            rows = conn.execute("SELECT * FROM tasks WHERE task_dir<>'' ORDER BY length(task_dir) DESC,updated_at DESC").fetchall()
-            row = next((r for r in rows if path == os.path.normcase(os.path.abspath(r["task_dir"])) or
-                        path.startswith(os.path.normcase(os.path.abspath(r["task_dir"])) + os.sep)), None)
+def _task_metadata(row: Any) -> dict[str, Any]:
     if not row:
         return {}
     try:
@@ -69,3 +61,40 @@ def metadata_for_path(file_path: str, source_root: str = "") -> dict[str, Any]:
             "task_id": row["task_id"], "task_title": row["title"],
             "original_result_title": row["original_result_title"], "created_at": row["created_at"],
             "updated_at": row["updated_at"], "version": row["version"]}
+
+
+def task_metadata_lookup():
+    """Load task file paths and task folders once; returns metadata_for_path(file_path) -> dict.
+
+    Index builds call this once per build instead of querying the database per file.
+    Matching is the same as metadata_for_path: exact file path (case-insensitive, newest
+    task first), else the deepest task folder that contains the path.
+    """
+    by_file: dict[str, Any] = {}
+    with database(write=False) as conn:
+        for row in conn.execute("""SELECT t.*, f.local_path AS _local_path FROM task_files f JOIN tasks t ON t.task_id=f.task_id
+          ORDER BY t.updated_at DESC"""):
+            by_file.setdefault(str(row["_local_path"] or "").lower(), row)
+        dirs = [(os.path.normcase(os.path.abspath(r["task_dir"])), r) for r in
+                conn.execute("SELECT * FROM tasks WHERE task_dir<>'' ORDER BY length(task_dir) DESC,updated_at DESC").fetchall()]
+
+    def lookup(file_path: str, source_root: str = "") -> dict[str, Any]:
+        path = os.path.normcase(os.path.abspath(file_path))
+        row = by_file.get(path.lower())
+        if row is None:
+            row = next((r for d, r in dirs if path == d or path.startswith(d + os.sep)), None)
+        return _task_metadata(row)
+
+    return lookup
+
+
+def metadata_for_path(file_path: str, source_root: str = "") -> dict[str, Any]:
+    path = os.path.normcase(os.path.abspath(file_path))
+    with database(write=False) as conn:
+        row = conn.execute("""SELECT t.* FROM task_files f JOIN tasks t ON t.task_id=f.task_id
+          WHERE lower(f.local_path)=lower(?) ORDER BY t.updated_at DESC LIMIT 1""", (path,)).fetchone()
+        if not row:
+            rows = conn.execute("SELECT * FROM tasks WHERE task_dir<>'' ORDER BY length(task_dir) DESC,updated_at DESC").fetchall()
+            row = next((r for r in rows if path == os.path.normcase(os.path.abspath(r["task_dir"])) or
+                        path.startswith(os.path.normcase(os.path.abspath(r["task_dir"])) + os.sep)), None)
+    return _task_metadata(row)

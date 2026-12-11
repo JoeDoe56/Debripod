@@ -9,19 +9,19 @@ from .database import database
 
 def list_users() -> list[dict[str, Any]]:
     with database(write=False) as conn:
-        rows = conn.execute("SELECT user_id,username,password_hash,role,created_at,updated_at FROM users ORDER BY created_at,user_id").fetchall()
+        rows = conn.execute("SELECT user_id,username,role,created_at,updated_at FROM users ORDER BY created_at,user_id").fetchall()
     return [dict(r) for r in rows]
 
 
 def get_user_by_id(user_id: str) -> dict[str, Any] | None:
     with database(write=False) as conn:
-        row = conn.execute("SELECT user_id,username,password_hash,role,created_at,updated_at FROM users WHERE user_id=?", (str(user_id or ""),)).fetchone()
+        row = conn.execute("SELECT user_id,username,role,created_at,updated_at FROM users WHERE user_id=?", (str(user_id or ""),)).fetchone()
     return dict(row) if row else None
 
 
 def get_user_by_username(username: str) -> dict[str, Any] | None:
     with database(write=False) as conn:
-        row = conn.execute("SELECT user_id,username,password_hash,role,created_at,updated_at FROM users WHERE lower(username)=lower(?)", (str(username or "").strip(),)).fetchone()
+        row = conn.execute("SELECT user_id,username,role,created_at,updated_at FROM users WHERE lower(username)=lower(?)", (str(username or "").strip(),)).fetchone()
     return dict(row) if row else None
 
 

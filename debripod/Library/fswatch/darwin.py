@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import os
+import sys
 import threading
 
 from .base import FilesystemChange, NativeWatcher
@@ -44,7 +45,7 @@ class FSEventsWatcher(NativeWatcher):
             core.CFRunLoopStop(run_loop)
 
     def _run(self) -> None:
-        if os.sys.platform != "darwin":
+        if sys.platform != "darwin":
             raise RuntimeError("FSEvents is available only on macOS")
         core = ctypes.CDLL(ctypes.util.find_library("CoreFoundation") or "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
         services = ctypes.CDLL(ctypes.util.find_library("CoreServices") or "/System/Library/Frameworks/CoreServices.framework/CoreServices")

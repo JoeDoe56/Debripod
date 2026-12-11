@@ -15,6 +15,8 @@ _DB_LOCK = threading.RLock()
 _MAINTENANCE = threading.Condition(_DB_LOCK)
 _maintenance_active = False
 _active_writers = 0
+# Database paths already migrated by this process; migrate() only needs to run once per file.
+_MIGRATED: set[str] = set()
 
 
 def database_path() -> str:
@@ -25,22 +27,31 @@ def database_path() -> str:
 
 
 def connect(*, initialize: bool = True) -> sqlite3.Connection:
-    conn = sqlite3.connect(database_path(), timeout=30)
+    path = database_path()
+    if not os.path.exists(path):
+        # A new or deleted file starts unmigrated even if this path was migrated before.
+        _MIGRATED.discard(path)
+    conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA journal_size_limit=67108864")
     conn.execute("PRAGMA synchronous=NORMAL")
-    if initialize:
-        migrate(conn)
+    if initialize and path not in _MIGRATED:
+        with _DB_LOCK:
+            if path not in _MIGRATED:
+                migrate(conn)
+                _MIGRATED.add(path)
     return conn
 
 
 def initialize_database() -> int:
     conn = connect(initialize=False)
     try:
-        return migrate(conn)
+        version = migrate(conn)
+        _MIGRATED.add(database_path())
+        return version
     finally:
         conn.close()
 
@@ -140,6 +151,8 @@ def restore_database_backup(source: str) -> dict[str, object]:
         finally:
             current.close()
         result = restore_backup(source, path)
+        # The restored file may be an older schema; migrate it again on next connect.
+        _MIGRATED.discard(path)
         # A restored database is re-opened and checked before callers resume writes.
         restored = connect(initialize=False)
         try:

@@ -83,25 +83,7 @@ from .Routes.lastfm import register_lastfm_routes
 from .Routes.shell import register_shell_routes
 from .Routes.tasks import register_task_routes
 from .version import app_version, app_version_info
-from .Services.lastfm import (
-    configure_lastfm,
-    initialize_lastfm_cache,
-    lastfm_auth_finish,
-    lastfm_auth_start,
-    lastfm_enabled,
-    lastfm_is_loved,
-    lastfm_love_track,
-    lastfm_loved_updated,
-    lastfm_remote_is_loved,
-    lastfm_scrobble,
-    lastfm_session_key,
-    lastfm_set_loved_local,
-    lastfm_sync_loved_from_remote,
-    lastfm_unlove_track,
-    lastfm_update_now_playing,
-    lastfm_username,
-    _lastfm_async,
-)
+from .Services.lastfm import LastfmClient
 from .Services.soulseek import (
     SoulseekService,
     _slsk_group_items_to_dirs,
@@ -223,10 +205,10 @@ from .Services.ytdlp_runner import configure_ytdlp_runner
 configure_playlists(
     file_meta_provider=lambda abs_path: file_meta_cached(abs_path),
     track_sort_key_provider=lambda track: track_sort_key(track),
-    is_loved_provider=lambda artist, title, album: lastfm_is_loved(artist, title, album),
     get_index_provider=lambda root_id: get_index(root_id),
     build_index_provider=lambda root_abs: build_index_for_root(root_abs),
     set_index_provider=lambda root_id, data: set_index_cache(root_id, data),
+    ensure_index_provider=lambda root_id, root_abs: ensure_index_async(root_id, root_abs),
 )
 configure_youtube(
     ytdlp_cmd_provider=lambda: YTDLP_CMD,
@@ -259,14 +241,6 @@ configure_hls(
     ffmpeg_path_provider=lambda: FFMPEG_PATH,
     cache_dir_provider=lambda: os.path.join(cache_dir(), "hls"),
 )
-configure_lastfm(
-    api_key=LASTFM_API_KEY,
-    api_secret=LASTFM_API_SECRET,
-    session_key=LASTFM_SESSION_KEY,
-    callback_url=LASTFM_CALLBACK_URL,
-    api_root=LASTFM_API_ROOT,
-    request_timeout_seconds=LASTFM_REQUEST_TIMEOUT_SECONDS,
-)
 
 def ensure_dirs() -> None:
     if DOWNLOAD_DIR:
@@ -283,30 +257,7 @@ def ensure_dirs() -> None:
     run_startup_import_once()
     migrate_runtime_json(cache_dir())
 
-    configure_lastfm(
-        api_key=LASTFM_API_KEY,
-        api_secret=LASTFM_API_SECRET,
-        session_key=LASTFM_SESSION_KEY,
-        callback_url=LASTFM_CALLBACK_URL,
-        api_root=LASTFM_API_ROOT,
-        request_timeout_seconds=LASTFM_REQUEST_TIMEOUT_SECONDS,
-    )
-    initialize_lastfm_cache()
-    # Best-effort: refresh loved cache occasionally so the UI shows existing likes
-    try:
-        last_upd = int(lastfm_loved_updated() or 0)
-        if lastfm_enabled() and (time.time() - float(last_upd or 0)) > 6 * 3600:
-            _lastfm_async(lastfm_sync_loved_from_remote, lastfm_username())
-    except Exception:
-        pass
-
-
-configure_search_cache(
-    lambda: os.path.join(cache_dir(), "search"),
-    history_max_items_provider=lambda: SEARCH_HISTORY_MAX_ITEMS,
-    disk_cache_ttl_seconds_provider=lambda: SEARCH_DISK_CACHE_TTL_SECONDS,
-)
-
+    
 
 # =========================
 # Download task tracking

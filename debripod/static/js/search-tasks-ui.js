@@ -686,21 +686,6 @@
     }, push);
   }
 
-  async function viewLibSearchSlskFiles(push, item){
-    showNowPlaying(false);
-    await setView({
-      kind:"libsearch_files",
-      label:"Files",
-      source:"soulseek",
-      load: async function(){
-        const user = item.user || "";
-        const directory = item.directory || "";
-        const files = item.files || [];
-        libSetFileStatus("", "");
-        resetList(libBuildFileItemsFromSlsk(user, directory, files));
-      }
-    }, push);
-  }
 
 async function viewHistory(push, options){
     const opts = options || {};

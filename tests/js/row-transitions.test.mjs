@@ -4,12 +4,7 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const {
-  TRANSITION_DURATION_MS,
-  CASCADE_STEP_MS,
-  spawnDelayMs,
   planRowMutation,
-  shouldAnimateListMutation,
-  isNonVirtualInfoView,
   adaptiveOverscanRows,
 } = require("../../debripod/static/js/row-transitions.js");
 
@@ -26,35 +21,9 @@ test("keyed replacement identifies retained, inserted, removed, and selection", 
   assert.equal(plan.selectionIndex, 2);
 });
 
-test("row transitions are disabled so page changes commit in one layout pass", () => {
-  assert.equal(TRANSITION_DURATION_MS, 0);
-});
-
-test("new rows never receive a cascade delay", () => {
-  assert.equal(spawnDelayMs(0), 0);
-  assert.equal(CASCADE_STEP_MS, 0);
-  assert.equal(spawnDelayMs(1), 0);
-  assert.equal(spawnDelayMs(12), spawnDelayMs(4));
-});
-
 test("reduced motion bypasses intermediate animation state", () => {
   const plan = planRowMutation([], [{key: "a"}], (item) => item.key, "", {reducedMotion: true});
   assert.equal(plan.animate, false);
-});
-
-test("page transitions never animate rendered rows", () => {
-  assert.equal(shouldAnimateListMutation(2100, 2100, 2100, {reason: "page load"}), false);
-  assert.equal(shouldAnimateListMutation(2100, 2100, 2100, {reason: "queue refresh"}), false);
-  assert.equal(shouldAnimateListMutation(32, 2, 32, {reason: "page load"}), false);
-});
-
-test("virtualization policy excludes root and info pages but accepts arbitrary library subpages", () => {
-  for(const kind of ["roots", "libinfo", "media_information", "settings_library", "account_profile", "range_editor_input"]){
-    assert.equal(isNonVirtualInfoView(kind), true, kind);
-  }
-  for(const kind of ["albums", "folders", "custom_library_subpage", "Queue", "History"]){
-    assert.equal(isNonVirtualInfoView(kind), false, kind);
-  }
 });
 
 test("adaptive overscan stays small at rest and bounded at scroll velocity", () => {

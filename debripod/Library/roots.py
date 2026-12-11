@@ -113,16 +113,7 @@ def sync_user_roots(user_id: str, settings: dict[str, Any], *, user_is_owner: bo
 
 
 def roots(user_id: str | None = None) -> List[Tuple[str, str, str, str]]:
-    rows = user_library_roots(str(user_id)) if user_id is not None else associated_library_roots()
-    return [
-        (
-            str(row.get("root_id") or ""),
-            str(row.get("display_name") or row.get("root_abs") or ""),
-            str(row.get("root_abs") or ""),
-            str(row.get("mode") or "metadata"),
-        )
-        for row in rows
-    ]
+    return [(root["id"], root["name"], root["path"], root["mode"]) for root in root_objects(user_id)]
 
 
 def root_objects(user_id: str | None = None) -> List[dict]:

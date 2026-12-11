@@ -238,6 +238,21 @@ async def _download_from_queue(task_id: str) -> list[str]:
     return _completed_paths(task_id)
 
 
+def _finish_debrid_download(task_id: str, completed: list, *, done_only_if_complete: bool) -> None:
+    with TASKS_LOCK:
+        current = TASKS.get(task_id)
+        entries = list(getattr(current, "debrid_files", []) or []) if current else []
+    failed = any(str(item.get("state") or "").lower() == "failed" for item in entries)
+    complete = bool(entries) and all(str(item.get("state") or "").lower() in {"complete", "canceled"} for item in entries)
+    set_task(task_id, downloaded_files=completed, current_file="", current_done=0, current_total=None, downloads_complete=complete and not failed)
+    if failed:
+        set_task(task_id, state="error", message="Some files failed. You can retry failed files.")
+        _emit_event("tasks", "error", "Debrid download: some files failed", source="tasks", kind="failed")
+    elif complete or not done_only_if_complete:
+        set_task(task_id, state="done", message="Finished")
+        _emit_event("tasks", "ok", "Debrid download finished", source="tasks", kind="finished")
+
+
 async def debrid_download_remaining_worker(task_id: str) -> None:
     task = get_task(task_id)
     if not task or str(task.source or "").lower() != "debrid":
@@ -245,18 +260,7 @@ async def debrid_download_remaining_worker(task_id: str) -> None:
     try:
         set_task(task_id, state="downloading", message="Retrying queued files")
         completed = await _download_from_queue(task_id)
-        with TASKS_LOCK:
-            current = TASKS.get(task_id)
-            entries = list(getattr(current, "debrid_files", []) or []) if current else []
-        failed = any(str(item.get("state") or "").lower() == "failed" for item in entries)
-        complete = bool(entries) and all(str(item.get("state") or "").lower() in {"complete", "canceled"} for item in entries)
-        set_task(task_id, downloaded_files=completed, current_file="", current_done=0, current_total=None, downloads_complete=complete and not failed)
-        if failed:
-            set_task(task_id, state="error", message="Some files failed. You can retry failed files.")
-            _emit_event("tasks", "error", "Debrid download: some files failed", source="tasks", kind="failed")
-        elif complete:
-            set_task(task_id, state="done", message="Finished")
-            _emit_event("tasks", "ok", "Debrid download finished", source="tasks", kind="finished")
+        _finish_debrid_download(task_id, completed, done_only_if_complete=True)
     except Cancelled:
         set_task(task_id, state="canceled", message="Canceled", current_file="", current_done=0, current_total=None)
         _emit_event("tasks", "info", "Debrid download cancelled", source="tasks", kind="cancelled")
@@ -339,18 +343,7 @@ async def worker(task_id: str) -> None:
         _emit_event("tasks", "info", f"Debrid download started: {len(entries)} file(s)", source="tasks", kind="started")
         save_task_metadata(task, original_result_title=task.title, remote_files=entries, selected_file_ids=selected_ids, version=str(VERSION))
         completed = await _download_from_queue(task_id)
-        with TASKS_LOCK:
-            current = TASKS.get(task_id)
-            entries = list(getattr(current, "debrid_files", []) or []) if current else []
-        failed = any(str(item.get("state") or "").lower() == "failed" for item in entries)
-        all_ok = bool(entries) and all(str(item.get("state") or "").lower() in {"complete", "canceled"} for item in entries)
-        set_task(task_id, downloaded_files=completed, current_file="", current_done=0, current_total=None, downloads_complete=all_ok and not failed)
-        if failed:
-            set_task(task_id, state="error", message="Some files failed. You can retry failed files.")
-            _emit_event("tasks", "error", "Debrid download: some files failed", source="tasks", kind="failed")
-        else:
-            set_task(task_id, state="done", message="Finished")
-            _emit_event("tasks", "ok", "Debrid download finished", source="tasks", kind="finished")
+        _finish_debrid_download(task_id, completed, done_only_if_complete=False)
     except Cancelled:
         if provider:
             await provider.delete_task_best_effort(getattr(task, "debrid_task_id", None))

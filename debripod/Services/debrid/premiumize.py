@@ -10,8 +10,8 @@ import time
 from typing import Any, Iterable, List
 
 from ...media_types import AUDIO_EXTS, VIDEO_EXTS
-from ..http import HttpClient, HttpStatusError
-from .base import DebridAuthError, DebridProviderBase, DebridProviderError
+from ..http import HttpClient
+from .base import DebridAuthError, DebridProviderBase, DebridProviderError, request_text
 from .models import DebridFile, DebridPreview, DebridResolvedLink
 from .identifiers import first_identifier, normalize_identifier, normalize_identifier_list
 
@@ -36,24 +36,7 @@ class PremiumizeProvider(DebridProviderBase):
         self.http = http
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> dict:
-        if not self.token:
-            raise DebridAuthError("Premiumize token is missing.")
-        try:
-            body, _headers, status = await self.http.bytes(
-                method,
-                self.base_url + path,
-                headers={"Authorization": f"Bearer {self.token}", "User-Agent": "DebriPod/1.0"},
-                timeout=self.timeout_seconds,
-                **kwargs,
-            )
-            text = body.decode("utf-8", "replace")
-        except HttpStatusError as exc:
-            status = exc.status
-            text = exc.body
-        except Exception as exc:
-            raise DebridProviderError(f"Debrid request failed ({type(exc).__name__})") from exc
-        if status in {401, 403}:
-            raise DebridAuthError("Premiumize rejected the configured token.")
+        status, text = await request_text(self.http, method, self.base_url + path, token=self.token, label="Premiumize", timeout=self.timeout_seconds, **kwargs)
         try:
             payload = json.loads(text)
         except json.JSONDecodeError as exc:

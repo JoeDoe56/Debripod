@@ -166,9 +166,7 @@ def _valid_users() -> list[dict[str, Any]]:
     for user in _users():
         if not isinstance(user, dict):
             continue
-        username = str(user.get("username") or "").strip()
-        password_hash = str(user.get("password_hash") or "").strip()
-        if username:
+        if str(user.get("username") or "").strip():
             out.append(user)
     return user_repository.bootstrap_legacy_users(out) if out else []
 

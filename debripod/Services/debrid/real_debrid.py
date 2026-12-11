@@ -7,8 +7,8 @@ import json
 from typing import Any, Iterable, List
 
 from ...media_types import AUDIO_EXTS, VIDEO_EXTS
-from ..http import HttpClient, HttpStatusError
-from .base import DebridAuthError, DebridProviderBase, DebridProviderError
+from ..http import HttpClient
+from .base import DebridAuthError, DebridProviderBase, DebridProviderError, request_text
 from .models import DebridFile, DebridPreview, DebridResolvedLink
 from .identifiers import first_identifier, normalize_identifier, normalize_identifier_list
 
@@ -24,23 +24,9 @@ class RealDebridProvider(DebridProviderBase):
         self.http = http
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
-        if not self.token:
-            raise DebridAuthError("Real Debrid token is missing.")
-        try:
-            body, _headers, status = await self.http.bytes(
-                method,
-                self.base_url + path,
-                headers={"Authorization": f"Bearer {self.token}", "User-Agent": "DebriPod/1.0"},
-                timeout=self.timeout_seconds,
-                **kwargs,
-            )
-        except HttpStatusError as exc:
-            if exc.status in {401, 403}:
-                raise DebridAuthError("Real Debrid rejected the configured token.") from exc
-            raise DebridProviderError(f"Debrid request failed ({exc.status}): {exc.body[:300]}") from exc
-        except Exception as exc:
-            raise DebridProviderError(f"Debrid request failed ({type(exc).__name__})") from exc
-        text = body.decode("utf-8", "replace")
+        status, text = await request_text(self.http, method, self.base_url + path, token=self.token, label="Real Debrid", timeout=self.timeout_seconds, **kwargs)
+        if status >= 400:
+            raise DebridProviderError(f"Debrid request failed ({status}): {text[:300]}")
         if status == 204 or not text.strip():
             return {}
         try:

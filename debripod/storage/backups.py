@@ -91,13 +91,24 @@ def create_backup(conn: sqlite3.Connection, *, reason: str, automatic: bool = Fa
 
 
 def list_backups(database_file: str | Path | None = None) -> list[dict[str, Any]]:
+    """List backups from their metadata files.
+
+    Backups were validated when created and are validated again on restore, so a
+    listing only opens the database file when its metadata is missing or incomplete.
+    """
     directory = backup_directory(Path(database_file) if database_file else None)
     backups: list[dict[str, Any]] = []
     for path in sorted(directory.glob("*.sqlite3"), key=lambda item: item.stat().st_mtime, reverse=True):
         try:
             metadata_path = path.with_suffix(path.suffix + ".json")
             metadata = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.exists() else {}
-            backups.append({**validate_backup(path), **metadata})
+            if not isinstance(metadata, dict):
+                metadata = {}
+            size = path.stat().st_size
+            if size > 0 and "schema_version" in metadata and "integrity" in metadata:
+                backups.append({**metadata, "path": str(path), "bytes": size})
+            else:
+                backups.append({**validate_backup(path), **metadata})
         except (OSError, ValueError, json.JSONDecodeError):
             continue
     return backups

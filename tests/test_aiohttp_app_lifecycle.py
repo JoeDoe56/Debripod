@@ -9,7 +9,6 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from debripod import auth
 from debripod import runtime_routes
-from debripod.Services import lastfm as lastfm_service
 from debripod.factory import SERVICES_KEY
 
 
@@ -47,14 +46,3 @@ def test_full_aiohttp_app_routes_and_shared_session_lifecycle(monkeypatch, tmp_p
     asyncio.run(scenario())
 
 
-def test_lastfm_background_helper_without_running_loop_does_not_leak_coroutine(monkeypatch):
-    monkeypatch.setattr(lastfm_service, "lastfm_enabled", lambda: True)
-
-    async def request():
-        return None
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        lastfm_service._lastfm_async(request)
-        gc.collect()
-    assert not [warning for warning in caught if "was never awaited" in str(warning.message)]

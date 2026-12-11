@@ -1,4 +1,3 @@
-/* Source anchor: 9a6517fca316fb8ef595cd81ed205266417a2818 */
 (function(root, factory){
   const api = factory();
   if(typeof module === "object" && module.exports) module.exports = api;

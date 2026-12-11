@@ -37,6 +37,49 @@ class MatchAssessment:
     similarity: float
 
 
+@dataclass(frozen=True, slots=True)
+class QueryProfile:
+    """Everything assess_match needs from the query, computed once per search."""
+    raw: str
+    normalized: str
+    plain: str
+    tokens: tuple[str, ...]
+    token_set: frozenset[str]
+    significant: tuple[str, ...]
+    significant_count: int
+    significant_set: frozenset[str]
+    textual: frozenset[str]
+    season: int | None
+    episode: int | None
+    years: frozenset[int]
+    weight_total: float
+
+
+def query_profile(query: Any) -> QueryProfile:
+    if isinstance(query, QueryProfile):
+        return query
+    raw = str(query or "")
+    query_tokens = tuple(dict.fromkeys(tokens(raw)))
+    all_significant = tokens(raw, significant_only=True)
+    significant = tuple(dict.fromkeys(all_significant))
+    season, episode = extract_season_episode(raw)
+    return QueryProfile(
+        raw=raw,
+        normalized=normalize_text(raw, remove_format_noise=True),
+        plain=normalize_text(raw),
+        tokens=query_tokens,
+        token_set=frozenset(query_tokens),
+        significant=significant,
+        significant_count=len(all_significant),
+        significant_set=frozenset(significant),
+        textual=frozenset(token for token in significant if not re.fullmatch(r"s?\d+e\d+|s\d+|e\d+", token)),
+        season=season,
+        episode=episode,
+        years=frozenset(extract_years(raw)),
+        weight_total=sum(_token_weight(token) for token in query_tokens),
+    )
+
+
 def normalize_text(value: Any, *, remove_format_noise: bool = False) -> str:
     text = unicodedata.normalize("NFKD", str(value or ""))
     text = "".join(ch for ch in text if not unicodedata.combining(ch)).casefold()
@@ -66,12 +109,12 @@ def _token_weight(token: str) -> float:
     return 1.0
 
 
-def weighted_token_coverage(query: Any, candidate: Any) -> float:
-    query_tokens = list(dict.fromkeys(tokens(query)))
-    candidate_tokens = set(tokens(candidate))
-    total = sum(_token_weight(token) for token in query_tokens)
-    present = sum(_token_weight(token) for token in query_tokens if token in candidate_tokens)
-    return present / total if total else 0.0
+def weighted_token_coverage(query: Any, candidate: Any, candidate_tokens: set[str] | None = None) -> float:
+    profile = query_profile(query)
+    if candidate_tokens is None:
+        candidate_tokens = set(tokens(candidate))
+    present = sum(_token_weight(token) for token in profile.tokens if token in candidate_tokens)
+    return present / profile.weight_total if profile.weight_total else 0.0
 
 
 def extract_season_episode(value: Any) -> tuple[int | None, int | None]:
@@ -108,29 +151,23 @@ def build_search_blob(result: Mapping[str, Any] | Any) -> str:
     return normalize_text(" ".join(str(value or "") for value in values), remove_format_noise=True)
 
 
-def _structured_exact(query: str, raw: dict[str, Any], candidate: str) -> bool:
-    query_season, query_episode = extract_season_episode(query)
-    candidate_season, candidate_episode = extract_season_episode(candidate)
-    query_years = extract_years(query)
-    candidate_years = extract_years(candidate)
-    query_significant = set(tokens(query, significant_only=True))
-    candidate_significant = set(tokens(candidate, significant_only=True))
-    textual = {
-        token for token in query_significant
-        if not re.fullmatch(r"s?\d+e\d+|s\d+|e\d+", token)
-    }
-    if query_season is not None and query_episode is not None:
-        return query_season == candidate_season and query_episode == candidate_episode and bool(textual & candidate_significant)
-    if query_years and query_years <= candidate_years:
-        without_years = {token for token in query_significant if not _YEAR_RE.fullmatch(token)}
-        return bool(without_years) and without_years <= candidate_significant
+def _structured_exact(profile: QueryProfile, raw: dict[str, Any], candidate: str, candidate_season_episode: tuple[int | None, int | None]) -> bool:
+    if profile.season is not None and profile.episode is not None:
+        if (profile.season, profile.episode) != candidate_season_episode:
+            return False
+        return bool(profile.textual & set(tokens(candidate, significant_only=True)))
+    if profile.years and profile.years <= extract_years(candidate):
+        without_years = {token for token in profile.significant_set if not _YEAR_RE.fullmatch(token)}
+        return bool(without_years) and without_years <= set(tokens(candidate, significant_only=True))
     stable = normalize_text(raw.get("stable_source_id") or "")
-    return bool(stable and normalize_text(query) == stable)
+    return bool(stable and profile.plain == stable)
 
 
 def assess_match(query: Any, result: Mapping[str, Any] | Any) -> MatchAssessment:
+    """Score one result against a query string or a QueryProfile (pass a profile in per-result loops)."""
+    profile = query_profile(query)
     raw = _result_mapping(result)
-    normalized_query = normalize_text(query, remove_format_noise=True)
+    normalized_query = profile.normalized
     title = normalize_text(raw.get("title") or "", remove_format_noise=True)
     artist_title = normalize_text(f"{raw.get('artist') or ''} {raw.get('title') or ''}", remove_format_noise=True)
     title_artist = normalize_text(f"{raw.get('title') or ''} {raw.get('artist') or ''}", remove_format_noise=True)
@@ -139,16 +176,17 @@ def assess_match(query: Any, result: Mapping[str, Any] | Any) -> MatchAssessment
     candidate = str(raw.get("search_blob") or "").strip() or build_search_blob(raw)
     exact_candidates = {value for value in (title, artist_title, title_artist, album_artist, artist_album) if value}
     if normalized_query and normalized_query in exact_candidates:
-        return MatchAssessment(1.0, "exact", False, len(tokens(query, significant_only=True)), 1.0, 1.0)
-    if _structured_exact(str(query or ""), raw, candidate):
-        return MatchAssessment(0.98, "structured", False, len(tokens(query, significant_only=True)), 1.0, 1.0)
+        return MatchAssessment(1.0, "exact", False, profile.significant_count, 1.0, 1.0)
+    candidate_season_episode = extract_season_episode(candidate)
+    if _structured_exact(profile, raw, candidate, candidate_season_episode):
+        return MatchAssessment(0.98, "structured", False, profile.significant_count, 1.0, 1.0)
 
-    query_tokens = list(dict.fromkeys(tokens(query)))
-    significant = list(dict.fromkeys(tokens(query, significant_only=True)))
+    query_tokens = profile.tokens
+    significant = profile.significant
     candidate_tokens = set(tokens(candidate))
     present_significant = [token for token in significant if token in candidate_tokens]
     overlap = len(present_significant)
-    coverage = weighted_token_coverage(query, candidate)
+    coverage = weighted_token_coverage(profile, candidate, candidate_tokens)
     similarity = max((SequenceMatcher(None, normalized_query, value).ratio() for value in (title, artist_title, title_artist, album_artist, artist_album, candidate) if value), default=0.0)
     # SequenceMatcher can overvalue shared character runs such as "chains" and
     # "chainsaw". For multi-token queries with no complete significant token,
@@ -158,10 +196,8 @@ def assess_match(query: Any, result: Mapping[str, Any] | Any) -> MatchAssessment
     confidence = max(coverage, similarity * 0.75)
 
     # Structured identifiers cannot rescue a different title/show.
-    q_season, q_episode = extract_season_episode(query)
-    c_season, c_episode = extract_season_episode(candidate)
-    if q_season is not None and q_episode is not None and (q_season, q_episode) == (c_season, c_episode):
-        show_tokens = {token for token in significant if not re.fullmatch(r"s?\d+e\d+|s\d+|e\d+", token)}
+    if profile.season is not None and profile.episode is not None and (profile.season, profile.episode) == candidate_season_episode:
+        show_tokens = profile.textual
         if show_tokens and not (show_tokens & candidate_tokens):
             return MatchAssessment(confidence, "unrelated", True, overlap, coverage, similarity)
 

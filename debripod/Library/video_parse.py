@@ -64,17 +64,10 @@ def duration_text(duration: Any) -> str:
 
 
 def completion_percent(progress: dict | None, duration: Any = None) -> int:
+    # One rule for library and playback progress: playback/state.completion_percent.
+    from ..playback.state import completion_percent as _rule
     progress = progress if isinstance(progress, dict) else {}
-    try:
-        dur = max(0.0, float(progress.get("duration") or duration or 0))
-        pos = max(0.0, float(progress.get("position") or 0))
-    except Exception:
-        return 0
-    if dur <= 0:
-        return 0
-    if bool(progress.get("ended")) or pos >= max(0.0, dur - 30.0):
-        return 100
-    return max(0, min(100, math.floor((pos / dur) * 100)))
+    return _rule(progress.get("position"), progress.get("duration") or duration, bool(progress.get("ended")))
 
 
 def is_canonical_video(path: str, *, size: int = 0, duration: Any = None) -> bool:

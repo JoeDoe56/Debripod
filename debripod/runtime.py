@@ -44,30 +44,30 @@ async def create_app() -> web.Application:
 
 
 def _print_startup_banner(_aiohttp_message: str) -> None:
-    version = str(state.VERSION_INFO.get("display_version") or state.VERSION or "dev")
+    version = str(state.VERSION_INFO.get("short_commit") or state.VERSION_INFO.get("display_version") or state.VERSION or "dev")
     local_url = f"http://127.0.0.1:{state.PORT}"
     users = ensure_startup_security_config().get("USERS") or []
     usable_users = [user for user in users if isinstance(user, dict) and str(user.get("username") or "").strip()]
+
+    def say(level: str, msg: str) -> None:
+        print(msg)
+        _emit_event("backend", level, msg, source="runtime", kind="startup")
+
     print()
-    print(f"DebriPod {version} is running.")
-    _emit_event("backend", "ok", f"DebriPod {version} is running", source="runtime", kind="startup")
-    print(f"Local URL: {local_url}")
-    _emit_event("backend", "info", f"Local URL: {local_url}", source="runtime", kind="startup")
-    print("Phone access: use the HTTPS address configured by Tailscale Serve.")
-    _emit_event("backend", "info", "Phone access: use the HTTPS address configured by Tailscale Serve.", source="runtime", kind="startup")
+    say("ok", f"DebriPod {version} is running.")
+    say("info", f"Local URL: {local_url}")
+    say("info", "Phone access: use the HTTPS address configured by Tailscale Serve.")
     if usable_users:
         from .auth import _issue_and_announce_login_token, passkeys_for_user
         owner = next((u for u in usable_users if str(u.get("role") or "") == "owner"), usable_users[0])
         owner_id = str(owner.get("user_id") or owner.get("id") or "")
         if passkeys_for_user(owner_id):
-            print(f"Lost your passkey? Run: debripod --issue-login-token {owner.get('username')}")
+            say("info", f"Lost your passkey? Run: debripod --issue-login-token {owner.get('username')}")
         else:
             _issue_and_announce_login_token(owner)
-    if not usable_users:
-        print(f"Account setup/recovery: {local_url}/setup")
-        _emit_event("backend", "warn", f"Account setup/recovery: {local_url}/setup", source="runtime", kind="startup")
-    print("Press Ctrl+C to stop.")
-    _emit_event("backend", "info", "Press Ctrl+C to stop.", source="runtime", kind="startup")
+    else:
+        say("warn", f"Account setup/recovery: {local_url}/setup")
+    say("info", "Press Ctrl+C to stop.")
     print()
 
 

@@ -9,9 +9,9 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Optional, Tuple
 
 from .metadata import art_identity_for_media, file_meta_cached, warm_art_palette, warm_visualizer_art, warm_audio_analysis
-from ..storage.tasks import metadata_for_path
-from .library_db import clear_library_cache, load_index_snapshot, load_library_facets, load_show_aliases, root_manifest, root_version, root_versions, save_folder_entries, save_index_snapshot, save_show_aliases, update_media_art_identity
-from .roots import source_origin_for_path
+from ..storage.tasks import metadata_for_path, task_metadata_lookup
+from .library_db import clear_library_cache, save_folder_entries_batch, track_sort_key, load_index_snapshot, load_library_facets, load_show_aliases, root_manifest, root_version, root_versions, save_folder_entries, save_index_snapshot, save_show_aliases, update_media_art_identity
+from .roots import root_objects, source_origin_for_path
 from .video_parse import classify_video_records, completion_percent, duration_text, is_canonical_video, parse_video_filename
 from .tvmaze import enrich_cached_episode_metadata, schedule_episode_metadata_enrichment
 from .roots import root_by_id
@@ -249,10 +249,11 @@ def build_index_for_root(
             })
         folder = {"rel": rel_dir, "abs_path": base, "entries": entries}
         folder_entries.append(folder)
-        try:
-            save_folder_entries(root_id_for_items, rel_dir, base, entries)
-        except Exception:
-            pass
+    # One connection and transaction for every folder, instead of one per directory.
+    try:
+        save_folder_entries_batch(root_id_for_items, [(f["rel"], f["abs_path"], f["entries"]) for f in folder_entries])
+    except Exception:
+        pass
 
     total_playable = max(1, len(media_records))
     if progress:
@@ -264,6 +265,21 @@ def build_index_for_root(
     palette_groups: dict[str, list[dict]] = {}
     music_audio_jobs: list[dict] = []
     processed_playable = 0
+    # Task paths are loaded once per build instead of one database query per file.
+    task_meta = task_metadata_lookup()
+    # Library roots are loaded once per build too (source_origin_for_path queries them per call).
+    origin_roots = [(str(r.get("path") or ""), str(r.get("source") or "library")) for r in root_objects()]
+
+    def origin_for(abs_path: str) -> str:
+        candidate = os.path.realpath(os.path.abspath(str(abs_path or "")))
+        matches = []
+        for root_path, root_source in origin_roots:
+            try:
+                if os.path.commonpath([root_path, candidate]) == root_path:
+                    matches.append((len(root_path), root_source))
+            except Exception:
+                continue
+        return max(matches, default=(0, "library"))[1]
     for record in sorted(media_records, key=lambda r: str(r.get("rel") or "").lower()):
         _raise_if_index_build_cancelled(cancel_event)
         abs_p = str(record.get("abs_path") or "")
@@ -276,8 +292,8 @@ def build_index_for_root(
         record["media_id"] = media_id
         record["duration"] = duration
         if record.get("media") == "video":
-            manifest = metadata_for_path(abs_p, root_abs_norm)
-            source = str(manifest.get("source") or source_origin_for_path(abs_p) or "unknown").strip().lower()
+            manifest = task_meta(abs_p, root_abs_norm)
+            source = str(manifest.get("source") or origin_for(abs_p) or "unknown").strip().lower()
             if source not in {"youtube", "debrid", "soulseek", "library", "unknown"}:
                 source = "unknown"
             parent = os.path.dirname(rel).replace("\\", "/")
@@ -313,8 +329,8 @@ def build_index_for_root(
                 "meta": dict(meta) if isinstance(meta, dict) else {},
             })
         else:
-            audio_manifest = metadata_for_path(abs_p, root_abs_norm)
-            audio_source = str(audio_manifest.get("source") or source_origin_for_path(abs_p) or "unknown").strip().lower()
+            audio_manifest = task_meta(abs_p, root_abs_norm)
+            audio_source = str(audio_manifest.get("source") or origin_for(abs_p) or "unknown").strip().lower()
             title = (meta.get("title") if isinstance(meta, dict) else "") or os.path.splitext(fn)[0]
             artist = ((meta.get("artist") if isinstance(meta, dict) else "") or "").strip()
             album_artist = ((meta.get("album_artist") if isinstance(meta, dict) else "") or artist or "").strip()
@@ -692,18 +708,6 @@ def get_index(root_id: str) -> Optional[dict]:
     with INDEX_LOCK:
         INDEX_CACHE[root_id] = (time.time(), cached)
     return cached
-
-
-def track_sort_key(track_s: str) -> Tuple[int, str]:
-    s = (track_s or "").strip()
-    if not s:
-        return (10**9, "")
-    m = re.match(r"(\d+)", s)
-    if not m:
-        return (10**9, s)
-    return (int(m.group(1)), s)
-
-
 
 
 def clear_index_cache() -> None:

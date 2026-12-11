@@ -353,25 +353,6 @@ async function goBack(){
     return pl;
   }
 
-  async function refreshNowPlayingMeta(item){
-    if(!item) return;
-    const rootId = item.root.id;
-    const rel = item.rel;
-
-    try{
-      const raw = await apiGet("/api/library/filemeta?root_id=" + encodeURIComponent(rootId) + "&rel=" + encodeURIComponent(rel));
-      const meta = normalizePlaybackMetadata(raw, item, item.label || "Track");
-      state.now = {rootId: rootId, rel: rel, media: "audio", streamed: !!item.streamed};
-      state.nowMeta = meta;
-      try{ loadVisualizerAnalysisForTrack(rootId, rel, "audio", {streamed: !!item.streamed}); }catch(err){}
-      saveResumeNowPlaying();
-      await updateNowPlayingDisplay(meta, item.label || "Track", {animateArt: true, animatePill: true});
-      playbackPillActivity(false, "audio metadata");
-      updateMediaSession({title: meta.title, artist: meta.artist, album: meta.album, art: meta.art});
-      try{ syncMediaSessionControls(); }catch(e){}
-      lastfmOnTrack(meta);
-    }catch(e){}
-  }
   var videoOverlayActive = false;
   var npSeekDragging = false;
 

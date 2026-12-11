@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-# Source anchor: 9a6517fca316fb8ef595cd81ed205266417a2818
-
 import re
 from urllib.parse import parse_qs, urlparse
 

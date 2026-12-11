@@ -29,13 +29,17 @@ from ..user_runtime import user_runtime_for
 from ..Library.roots import root_objects
 
 
-def _task_library_nav(task, user_id: str) -> dict:
+def _task_id_from(data: dict) -> str:
+    return str((data or {}).get("task_id") or "").strip()
+
+
+def _task_library_nav(task, roots: List[dict]) -> dict:
     raw_task_dir = str(getattr(task, "task_dir", "") or "").strip()
     if not raw_task_dir:
         return {"root_id": "", "rel": "", "label": "Open library location", "available": False}
     task_dir = os.path.realpath(os.path.abspath(raw_task_dir))
     matches = []
-    for root in root_objects(user_id):
+    for root in roots:
         root_abs = os.path.realpath(os.path.abspath(str(root.get("path") or "")))
         try:
             if root_abs and os.path.commonpath([root_abs, task_dir]) == root_abs:
@@ -70,10 +74,12 @@ def register_task_routes(app) -> None:
 
     async def api_tasks_list(request: web.Request):
         out: List[dict] = []
-        for t in list_tasks_for_user(current_user_id(request)):
+        user_id = current_user_id(request)
+        roots = root_objects(user_id)
+        for t in list_tasks_for_user(user_id):
             try:
                 payload = task_public_dict(t)
-                payload["library_nav"] = _task_library_nav(t, current_user_id(request))
+                payload["library_nav"] = _task_library_nav(t, roots)
                 out.append(payload)
             except Exception as e:
                 try:
@@ -107,7 +113,7 @@ def register_task_routes(app) -> None:
 
     async def api_tasks_pause(request: web.Request):
         data = await request.json()
-        task_id = (data.get("task_id") or "").strip()
+        task_id = _task_id_from(data)
         if not owns_task(request, task_id):
             return json_response({"ok": False}, status=404)
         ok = pause_task(task_id)
@@ -115,7 +121,7 @@ def register_task_routes(app) -> None:
 
     async def api_tasks_resume(request: web.Request):
         data = await request.json()
-        task_id = (data.get("task_id") or "").strip()
+        task_id = _task_id_from(data)
         if not owns_task(request, task_id):
             return json_response({"ok": False}, status=404)
         ok = resume_task(task_id)
@@ -123,7 +129,7 @@ def register_task_routes(app) -> None:
 
     async def api_tasks_file_action(request: web.Request):
         data = await request.json()
-        task_id = (data.get("task_id") or "").strip()
+        task_id = _task_id_from(data)
         file_id = (data.get("file_id") or "").strip()
         action = (data.get("action") or "").strip()
         if not owns_task(request, task_id):
@@ -133,7 +139,7 @@ def register_task_routes(app) -> None:
 
     async def api_tasks_cancel(request: web.Request):
         data = await request.json()
-        tid = (data.get("task_id") or "").strip()
+        tid = _task_id_from(data)
         if not tid:
             return json_response({"ok": False, "error": "missing task_id"}, status=400)
         if not owns_task(request, tid):
@@ -143,7 +149,7 @@ def register_task_routes(app) -> None:
 
     async def api_tasks_restart(request: web.Request):
         data = await request.json()
-        task_id = (data.get("task_id") or "").strip()
+        task_id = _task_id_from(data)
         if not task_id:
             return json_response({"ok": False, "error": "missing task_id"}, status=400)
         if not owns_task(request, task_id):
@@ -177,7 +183,7 @@ def register_task_routes(app) -> None:
 
     async def api_tasks_clear(request: web.Request):
         data = await request.json()
-        tid = (data.get("task_id") or "").strip()
+        tid = _task_id_from(data)
         if not tid:
             return json_response({"ok": False, "error": "missing task_id"}, status=400)
         if not owns_task(request, tid):

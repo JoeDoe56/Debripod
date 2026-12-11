@@ -191,14 +191,6 @@
       transition: background .45s ease, border-color .45s ease, box-shadow .45s ease;
       }
     }
-    .topbarInner{
-      max-width:1100px;
-      margin:0 auto;
-      display:flex;
-      gap:10px;
-      align-items:center;
-      flex-wrap:wrap;
-    }
     .title{
       font-size: 15px;
       line-height: 1;
@@ -209,21 +201,6 @@
       gap:10px;
       user-select:none;
     }
-    .brandLogo{
-      width: 1em;
-      height: 1em;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex: 0 0 auto;
-      opacity: .92;
-    }
-    .brandLogo svg,
-    .brandLogo img{
-      width: 1em;
-      height: 1em;
-      display: block;
-    }
     .dot{
       width: 9px;
       height: 9px;
@@ -231,28 +208,6 @@
       background: var(--primary);
       box-shadow: 0 0 0 6px rgba(10,132,255,.16);
     }
-    .chip{
-      display:inline-flex;
-      align-items:center;
-      gap:8px;
-      border:1px solid var(--border2);
-      border-radius:999px;
-      padding: 6px 9px;
-      background: rgba(44,44,46,.30);
-      color: var(--muted);
-      font-size: 11px;
-      line-height: 1;
-      user-select:none;
-      min-height:  26px;
-    }
-    button.chip{
-      cursor:pointer;
-      color: var(--text);
-      background: rgba(44,44,46,.40);
-      transition: background .12s ease, transform .06s ease, filter .12s ease;
-    }
-    button.chip:hover{background: rgba(44,44,46,.55)}
-    button.chip:active{transform: translateY(1px)}
     .spacer{margin-left:auto}
     .row{display:flex; gap:12px; align-items:center; flex-wrap:wrap}
 
@@ -275,26 +230,8 @@
 
     @media (max-height: 720px){
       .topbar{padding: calc(6px + env(safe-area-inset-top, 0px)) 10px 6px}
-      .topbarInner{gap:8px}
       .title{font-size:14px}
       .dot{width:8px;height:8px;box-shadow: 0 0 0 5px rgba(10,132,255,.14)}
-      .chip{font-size:10px;min-height:24px;padding:5px 8px}
-    }
-
-.searchbar{
-      margin-top:calc(2 * var(--stageGap));
-      border:1px solid var(--border2);
-      border-radius: var(--radius);
-      background: rgba(28,28,30,.60);
-      box-shadow: var(--shadow2);
-      padding:calc(2 * var(--stageGap));
-    }
-    @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))){
-      .searchbar{
-        -webkit-backdrop-filter: blur(22px) saturate(1.2);
-        backdrop-filter: blur(22px) saturate(1.2);
-        background: rgba(28,28,30,.44);
-      }
     }
 
     input[type="text"]{
@@ -348,24 +285,10 @@
       color: var(--text);
       font-weight: 600;
     }
-
-.filesHdr{font-weight:700;margin:10px 0 6px 0;}
-.fileRow{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid rgba(255,255,255,0.08);}
-.fileMeta{flex:1;min-width:0;}
-.fileName{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.fileSub{font-size:12px;opacity:0.85;margin-top:2px;}
-.fileErr{font-size:12px;color:#ff9a9a;margin-top:4px;white-space:pre-wrap;}
-.fileBtns{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;}
 .btn.sm{padding:6px 10px;font-size:12px;line-height:1.1;}
 
 
     .btn.secondary:hover{background: rgba(44,44,46,.50)}
-    .btn.danger{
-      border: 1px solid rgba(255,69,58,.55);
-      background: rgba(255,69,58,.16);
-      color: rgba(255,255,255,.92);
-    }
-    .btn.danger:hover{background: rgba(255,69,58,.22)}
 
     a{color: var(--primary2); text-decoration:none}
     a:hover{text-decoration:underline}
@@ -429,32 +352,12 @@
       border-radius: 14px;
       margin-top: 12px;
     }
-    .subrow{
-      display:flex;
-      align-items:center;
-      gap:10px;
-      flex-wrap:wrap;
-      margin-top: 10px;
-      color: var(--muted);
-      font-size: 12px;
-    }
     .right{margin-left:auto}
-
-    .barwrap{
-      border:1px solid var(--border2);
-      border-radius:999px;
-      overflow:hidden;
-      height:10px;
-      width:min(520px,100%);
-      background: rgba(118,118,128,.18);
-      margin-top:8px;
-    }
     .bar{
       height:10px;
       width:0%;
       background: rgba(10,132,255,.92);
     }
-    .taskdir{margin-top:10px; color: var(--muted2); font-size: 12px; line-height: 1.35}
 
 
     /* iPod layout */
@@ -769,41 +672,6 @@
       border-top-right-radius: var(--screenRadius);
       overflow:hidden;
     }
-
-    .ipodHeader{
-      position:relative;
-      z-index:2;
-      display:flex;
-      align-items:center;
-      gap:10px;
-      color: var(--muted);
-      font-size: 12px;
-      padding: 12px 12px 10px;
-      border-bottom: 1px solid rgba(255,255,255,.08);
-      background: rgba(28,28,30,.28);
-      transition: background .45s ease, border-color .45s ease;
-      user-select:none;
-    }
-    .libControlsRow{
-      display:flex;
-      align-items:center;
-      gap:8px;
-      flex-wrap:wrap;
-    }
-    .libInput{
-      flex:1;
-      min-width: 140px;
-      padding: 7px 10px;
-      border-radius: 999px;
-      border: 1px solid rgba(255,255,255,0.10);
-      background: rgba(10,10,12,0.35);
-      color: var(--text);
-      outline: none;
-      font-size: 12px;
-    }
-    .libInput::placeholder{
-      color: rgba(255,255,255,0.35);
-    }
     .ipodLabel{
       display:block;
       flex: 1;
@@ -918,22 +786,7 @@
     .ipodItem.editing .libInlineInput{
       align-self: center;
     }
-    .libSearchQueryText{
-      display:flex;
-      align-items:center;
-      flex:1;
-      min-width:0;
-      gap:.35em;
-      line-height:1.2;
-    }
-    .libSearchQueryText .ipodLabel{
-      flex:0 1 auto;
-      width:auto;
-      max-width:100%;
-      padding-right:0;
-    }
-    .dpInlineLoader,
-    .libSearchInlineLoader{
+    .dpInlineLoader{
       flex:0 0 auto;
       width:1em;
       height:1em;
@@ -1060,8 +913,7 @@
       min-width:0;
     }
     @media (prefers-reduced-motion: reduce){
-      .dpInlineLoader,
-      .libSearchInlineLoader{ animation-duration:1.8s; }
+      .dpInlineLoader{ animation-duration:1.8s; }
       .ipodExpandedSub{ transition:none; }
     }
     .ipodPill{
@@ -1202,12 +1054,6 @@
       padding-top:var(--screenFrame);
       scroll-padding-top:var(--screenFrame);
     }
-    .ipodListItemsLayer{
-      position:relative;
-      z-index:3;
-      min-height:100%;
-      touch-action: pan-y;
-    }
     .ipodVirtualSpacer{
       display:block;
       flex:0 0 auto;
@@ -1346,12 +1192,6 @@
     }
     .ipodItem.random{justify-content:center; letter-spacing:.02em}
     .ipodItem.random.sel{background: transparent; outline: 0;}
-    .ipodBadge{
-      margin-left:auto;
-      color: var(--dp-glass-list-muted);
-      font-size: 12px;
-      text-shadow: none;
-    }
 
         .ipodWheelWrap{width:auto; flex: 0 0 auto; margin-top: 0;}
     /* The global squircle rule must not reshape the circular wheel's CSS
@@ -1482,13 +1322,6 @@
       --dp-glass-selected-text: #ffffff;
       --dp-glass-selected-pill-text: #ffffff;
     }
-    .dpIconSprite{
-      position:absolute;
-      width:0;
-      height:0;
-      overflow:hidden;
-      pointer-events:none;
-    }
     .wheelIcon{
       display:block;
       width:calc(var(--wheelSize) * .085);
@@ -1520,71 +1353,6 @@
       font-weight: 800;
       color: var(--dp-text-wheel-labels);
       line-height: 1;
-    }
-
-    .dpSettingModalBackdrop{
-      position:fixed;
-      inset:0;
-      z-index:100000;
-      display:flex;
-      align-items:center;
-      justify-content:center;
-      padding:24px;
-      background:rgba(0,0,0,.28);
-      -webkit-backdrop-filter: blur(14px);
-      backdrop-filter: blur(14px);
-    }
-    .dpSettingModal{
-      width:min(360px, calc(100vw - 48px));
-      border-radius:8px;
-      padding:16px;
-      background:rgba(22,22,24,.92);
-      color:#f5f5f7;
-      border:1px solid rgba(255,255,255,.16);
-      box-shadow:0 18px 60px rgba(0,0,0,.42);
-      font: 14px/1.35 var(--fontBody);
-    }
-    .dpSettingModalTitle{
-      font-weight:700;
-      margin:0 0 12px;
-    }
-    .dpSettingModalControls{
-      display:grid;
-      grid-template-columns:1fr 88px;
-      gap:12px;
-      align-items:center;
-    }
-    .dpSettingModal input[type="range"]{
-      width:100%;
-      accent-color:#8e8e93;
-    }
-    .dpSettingModal input[type="number"]{
-      width:100%;
-      min-width:0;
-      border-radius:6px;
-      border:1px solid rgba(255,255,255,.18);
-      background:rgba(255,255,255,.08);
-      color:#f5f5f7;
-      padding:7px 8px;
-      font:inherit;
-    }
-    .dpSettingModalActions{
-      display:flex;
-      justify-content:flex-end;
-      gap:8px;
-      margin-top:calc(2 * var(--stageGap));
-    }
-    .dpSettingModal button{
-      border:0;
-      border-radius:6px;
-      padding:7px 12px;
-      color:#f5f5f7;
-      background:rgba(255,255,255,.12);
-      font:inherit;
-    }
-    .dpSettingModal button[data-primary="true"]{
-      background:#8e8e93;
-      color:#050506;
     }
 
     .dpPerfButton{
@@ -1805,23 +1573,6 @@
       object-fit:contain;
       border-radius: inherit;
     }
-    .npRow{display:flex; gap: 12px; align-items: center;}
-    .npText{flex: 1 1 auto; overflow:hidden;}
-    .npTitle{
-      font-weight: 800;
-      font-size: 15px;
-      white-space: nowrap;
-      overflow:hidden;
-      text-overflow: ellipsis;
-    }
-    .npSub{
-      color: var(--muted);
-      font-size: 12px;
-      margin-top: 2px;
-      white-space: nowrap;
-      overflow:hidden;
-      text-overflow: ellipsis;
-    }
     .artistStrong{font-weight: 700; color: inherit;}
     .npSeek{width:100%; margin:0;}
     input[type="range"].npSeek{
@@ -1949,12 +1700,6 @@
       overflow:hidden;
       text-overflow:ellipsis;
     }
-    .npHint{
-      color: var(--muted);
-      font-size: 12px;
-      margin-top: 10px;
-      line-height: 1.35;
-    }
 
     /* Small polish */
     ::selection{background: rgba(10,132,255,.35)}
@@ -1998,60 +1743,8 @@
     }
 
         /* Tab transitions (fade like the Now Playing info pill) */
-    /* (display is controlled with .show; opacity + slight Y shift controlled with .active / .fadingOut) */
-
-
-    /* Search loading animation */
-    .searchResultsWrap{
-      position: relative;
-      margin-top: calc(2 * var(--stageGap));
-      min-height: 96px;
-    }
-    .searchLoader{
-      display:none;
-      align-items:center;
-      justify-content:center;
-      flex-direction: column;
-      gap: 10px;
-      padding: 16px;
-      border:1px solid var(--border2);
-      border-radius: var(--radius);
-      background: rgba(28,28,30,.50);
-      box-shadow: var(--shadow2);
-      opacity:0;
-      transform: translateY(10px);
-      transition: opacity .22s ease, transform .22s ease;
-    }
-    .searchLoader.on{
-      display:flex;
-      opacity:1;
-      transform: translateY(0);
-    }
-    .searchLoader .spinner{
-      width: 28px;
-      height: 28px;
-      border-radius: 999px;
-      border: 3px solid rgba(235,235,245,18);
-      border-top-color: rgba(10,132,255,75);
-      animation: dpSpin .9s linear infinite;
-    }
+    /* (display is controlled with .show;/* Search loading animation */
     @keyframes dpSpin{ to { transform: rotate(360deg);} }
-    .searchLoader .loaderText{
-      font-size: 12px;
-      color: rgba(235,235,245,62);
-      text-align:center;
-      line-height: 1.35;
-    }
-    .searchResultsInner{
-      transition: opacity .22s ease, transform .22s ease;
-      opacity:1;
-      transform: translateY(0);
-    }
-    .searchResultsInner.off{
-      opacity:0;
-      transform: translateY(10px);
-      pointer-events:none;
-    }
 
     /* ===== Viewport fit: prevent page vertical scrolling ===== */
     html, body{

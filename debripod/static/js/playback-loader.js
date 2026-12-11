@@ -8,7 +8,13 @@ var gaplessBufferCache = new Map();
 var gaplessUiTimer = null;
 // Last painted gapless UI state ({playing, position}); null forces the next tick to paint.
 var gaplessUiLast = null;
-try{ document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) gaplessUiLast = null; }); }catch(e){}
+try{ document.addEventListener("visibilitychange", ()=>{
+  // Hidden: no UI timer. Visible again: restart it only if audio is still playing.
+  if(document.hidden){ stopGaplessUiTimer(); return; }
+  gaplessUiLast = null;
+  const snap = gaplessPlaybackSnapshot();
+  if(snap && snap.playing) startGaplessUiTimer();
+}); }catch(e){}
 var gaplessLoadNonce = 0;
 
 function playbackText(value){
@@ -279,9 +285,23 @@ function updateGaplessUi(){
   try{ syncMediaSessionControls(); }catch(e){}
 }
 
+// The engine's own play/pause events drive the UI timer: pause stops it after one
+// final paint of the paused state, play restarts it (unless the page is hidden).
+var gaplessMediaHooked = false;
+function hookGaplessPlayPause(){
+  if(gaplessMediaHooked) return;
+  const api = gaplessAudioApi();
+  const media = api && api.media;
+  if(!media || typeof media.addEventListener !== "function") return;
+  gaplessMediaHooked = true;
+  media.addEventListener("pause", ()=>{ updateGaplessUi(); stopGaplessUiTimer(); });
+  media.addEventListener("play", ()=>{ if(!document.hidden && gaplessPlaybackActive()) startGaplessUiTimer(); });
+}
+
 function startGaplessUiTimer(){
   stopGaplessUiTimer();
   gaplessUiLast = null;
+  hookGaplessPlayPause();
   gaplessUiTimer = setInterval(updateGaplessUi, 50);
 }
 

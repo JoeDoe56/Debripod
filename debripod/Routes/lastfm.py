@@ -8,6 +8,14 @@ from ..factory import json_response
 from ..user_runtime import user_runtime_for
 
 
+def _optional_int(value) -> int | None:
+    try:
+        text = str(value).strip() if value is not None else ""
+        return int(float(text)) if text else None
+    except Exception:
+        return None
+
+
 def register_lastfm_routes(app) -> None:
     def _client(request: web.Request):
         return user_runtime_for(request).lastfm
@@ -20,14 +28,10 @@ def register_lastfm_routes(app) -> None:
         artist = str(js.get("artist") or "").strip()
         title = str(js.get("title") or "").strip()
         album = str(js.get("album") or "").strip()
-        duration = js.get("duration")
-        try:
-            duration_i = int(float(str(duration))) if duration is not None and str(duration).strip() else None
-        except Exception:
-            duration_i = None
+        duration_i = _optional_int(js.get("duration"))
 
         if not artist or not title:
-            return json_response({"ok": False, "error": "missing artist or title"})
+            return json_response({"ok": False, "error": "missing artist or title"}, status=400)
 
         client.spawn(client.update_now_playing, artist, title, album, duration_i)
         return json_response({"ok": True})
@@ -40,19 +44,11 @@ def register_lastfm_routes(app) -> None:
         artist = str(js.get("artist") or "").strip()
         title = str(js.get("title") or "").strip()
         album = str(js.get("album") or "").strip()
-        duration = js.get("duration")
-        start_ts = js.get("start_ts")
-        try:
-            duration_i = int(float(str(duration))) if duration is not None and str(duration).strip() else None
-        except Exception:
-            duration_i = None
-        try:
-            start_i = int(float(str(start_ts))) if start_ts is not None and str(start_ts).strip() else None
-        except Exception:
-            start_i = None
+        duration_i = _optional_int(js.get("duration"))
+        start_i = _optional_int(js.get("start_ts"))
 
         if not artist or not title:
-            return json_response({"ok": False, "error": "missing artist or title"})
+            return json_response({"ok": False, "error": "missing artist or title"}, status=400)
 
         client.spawn(client.scrobble, artist, title, album, duration_i, start_i)
         return json_response({"ok": True})

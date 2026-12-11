@@ -36,9 +36,13 @@ def _ffmpeg_location() -> str:
     return raw if os.path.isdir(raw) else (os.path.dirname(raw) or raw)
 
 
+def common_args() -> list[str]:
+    # Shared by every yt-dlp call. UTF-8 output on every platform (Windows pipes default to the ANSI code page).
+    return ["--no-warnings", "--ignore-config", "--encoding", "utf-8"]
+
+
 def base_args(*, include_ffmpeg: bool = True) -> list[str]:
-    # UTF-8 output on every platform (Windows pipes default to the ANSI code page).
-    args = ["--no-warnings", "--ignore-config", "--encoding", "utf-8", "--plugin-dirs", plugin_root()]
+    args = common_args() + ["--plugin-dirs", plugin_root()]
     location = _ffmpeg_location() if include_ffmpeg else ""
     if location:
         args.extend(["--ffmpeg-location", location])
@@ -58,32 +62,6 @@ def classify_error(message: str, code: int = 1) -> str:
     if "private" in value or "deleted" in value or "removed" in value:
         return "private_or_deleted"
     return "unavailable"
-
-
-def run_json(url_or_prefix: str, flat: bool = True, timeout: int | None = None) -> dict[str, Any]:
-    args = base_args()
-    if flat:
-        args.append("--flat-playlist")
-    args.extend(["--dump-single-json", "--skip-download", str(url_or_prefix)])
-    code, stdout, stderr = run_cmd([str(_ytdlp_cmd_provider() or "yt-dlp")] + args, timeout=timeout or 120)
-    if code != 0:
-        message = (stderr or stdout or "yt-dlp failed").strip()
-        raise YtdlpError(message, classify_error(message, code))
-    try:
-        value = json.loads(stdout or "{}")
-    except (TypeError, json.JSONDecodeError) as exc:
-        raise YtdlpError(f"yt-dlp returned malformed JSON: {exc}", "malformed_json") from exc
-    if not isinstance(value, dict):
-        raise YtdlpError("yt-dlp returned malformed JSON: expected an object", "malformed_json")
-    return value
-
-
-def run_flat_entries(url_or_prefix: str, timeout: int | None = None) -> list[dict[str, Any]]:
-    payload = run_json(url_or_prefix, flat=True, timeout=timeout)
-    entries = payload.get("entries")
-    if isinstance(entries, list):
-        return [entry for entry in entries if isinstance(entry, dict)]
-    return [payload] if payload.get("id") else []
 
 
 async def run_json_async(url_or_prefix: str, flat: bool = True, timeout: int | None = None) -> dict[str, Any]:

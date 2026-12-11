@@ -123,6 +123,11 @@ def migrate_runtime_json(cache_path: str | Path) -> dict[str, int]:
 
     cache = Path(cache_path)
     counts = {"playback": 0, "lastfm_session": 0, "lastfm_loved": 0, "task_manifests": 0}
+    # Legacy JSON files are only written by pre-database builds, so one pass is enough.
+    marker = "__runtime-json-v1__"
+    with database(write=False) as conn:
+        if conn.execute("SELECT 1 FROM legacy_imports WHERE source_path=?", (marker,)).fetchone():
+            return counts
     playback_path = cache / "playback_state.json"
     value = read_json(playback_path)
     if isinstance(value, dict) and not load_playback():
@@ -166,4 +171,6 @@ def migrate_runtime_json(cache_path: str | Path) -> dict[str, int]:
                     (task_id, file_id, str(name), str(manifest.parent / Path(str(name)).name), int(file_id in selected), "{}", time.time()))
             retire(manifest)
             counts["task_manifests"] += 1
+        conn.execute("INSERT OR REPLACE INTO legacy_imports(source_path,source_kind,imported_at,row_counts_json,backup_path) VALUES(?,?,?,?,?)",
+            (marker, "runtime_json", time.time(), json.dumps(counts, sort_keys=True), ""))
     return counts

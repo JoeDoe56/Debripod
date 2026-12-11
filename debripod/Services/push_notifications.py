@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-# Source anchor: 9a6517fca316fb8ef595cd81ed205266417a2818
-
 import base64
 import json
 import threading
@@ -26,6 +24,7 @@ def vapid_keys() -> tuple[str, str]:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
 
+    created = False
     if private_pem:
         key = serialization.load_pem_private_key(private_pem.encode(), password=None)
     else:
@@ -36,18 +35,20 @@ def vapid_keys() -> tuple[str, str]:
             serialization.NoEncryption(),
         ).decode()
         set_secret("global", "VAPID_PRIVATE_KEY", private_pem, provider_identity="Web Push VAPID")
+        created = True
     numbers = key.public_key().public_numbers()
     public_key = b"\x04" + numbers.x.to_bytes(32, "big") + numbers.y.to_bytes(32, "big")
     public_text = _b64url(public_key)
-    from ..storage.database import database
-    import time
-    with database() as conn:
-        conn.execute(
-            """INSERT INTO app_settings(user_id,key,value_json,updated_at)
-            VALUES('','vapid_public_key',?,?)
-            ON CONFLICT(user_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at""",
-            (json.dumps(public_text), time.time()),
-        )
+    if created:
+        from ..storage.database import database
+        import time
+        with database() as conn:
+            conn.execute(
+                """INSERT INTO app_settings(user_id,key,value_json,updated_at)
+                VALUES('','vapid_public_key',?,?)
+                ON CONFLICT(user_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at""",
+                (json.dumps(public_text), time.time()),
+            )
     return private_pem, public_text
 
 

@@ -7,7 +7,9 @@ tens of gigabytes). Anything else returns None and the caller encodes instead.
 """
 from __future__ import annotations
 
+import io
 import os
+import struct
 from typing import BinaryIO, List, Optional, Tuple
 
 ID_SEGMENT = 0x18538067
@@ -76,7 +78,6 @@ def _read_size(f: BinaryIO) -> Optional[int]:
 
 def _children(data: bytes) -> List[Tuple[int, bytes]]:
     """Parse a fully read master element's body into (id, payload) pairs."""
-    import io
 
     out: List[Tuple[int, bytes]] = []
     f = io.BytesIO(data)
@@ -94,7 +95,6 @@ def _uint(b: bytes) -> int:
 
 
 def _float(b: bytes) -> float:
-    import struct
 
     if len(b) == 4:
         return struct.unpack(">f", b)[0]

@@ -578,15 +578,6 @@
     return (rel||"").split("\\").join("/").split("/").map(encodeURIComponent).join("/");
   }
 
-  function escapeHtml(s){
-    const str = String(s ?? "");
-    return str
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;")
-      .replaceAll("'", "&#39;");
-  }
 
   async function loadConfig(){
     const js = await apiGet("/api/library/config", {localFirst:false});

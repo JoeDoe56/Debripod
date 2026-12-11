@@ -75,7 +75,7 @@ async def episodes_for_show(show_title: str) -> dict[tuple[int, int], dict[str, 
     key = _cache_key(title)
     if not title or key.endswith(":"):
         return {}
-    payload = _load_cached_payload(title)
+    payload = await asyncio.to_thread(_load_cached_payload, title)
     if payload:
         return _episode_map(payload)
     try:
@@ -90,7 +90,7 @@ async def episodes_for_show(show_title: str) -> dict[tuple[int, int], dict[str, 
             return {}
         if not show_keys_close(title, str(payload.get("name") or "")):
             return {}
-        save_search_cache(key, "tvmaze", title, {"kind": "episode-metadata"}, payload, ttl_seconds=_CACHE_SECONDS)
+        await asyncio.to_thread(save_search_cache, key, "tvmaze", title, {"kind": "episode-metadata"}, payload, ttl_seconds=_CACHE_SECONDS)
         return _episode_map(payload)
     except (OSError, RuntimeError, ValueError):
         return {}
@@ -101,11 +101,11 @@ async def _cached_show_payload(show_title: str) -> dict[str, Any]:
     key = _cache_key(title)
     if not title or key.endswith(":"):
         return {}
-    payload = _load_cached_payload(title)
+    payload = await asyncio.to_thread(_load_cached_payload, title)
     if payload:
         return payload
     await episodes_for_show(title)
-    return _load_cached_payload(title)
+    return await asyncio.to_thread(_load_cached_payload, title)
 
 
 def _plain_summary(value: Any) -> str:

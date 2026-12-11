@@ -2714,7 +2714,7 @@ async def api_library_metadata(request: web.Request):
                 raise web.HTTPNotFound()
             root_abs = selected_root[2]
         if is_smart_playlist_rel(value):
-            items = smart_playlist_tracks_for_root(root_abs, value, playlist_root_id)
+            items = smart_playlist_tracks_for_root(root_abs, value, playlist_root_id, is_loved=lastfm.is_loved)
         else:
             items = playlist_tracks_for_root(root_abs, value)
         for item in items:
@@ -3591,7 +3591,6 @@ async def _application_services(app: web.Application):
     restore_persisted_tasks()
     session = create_client_session(str(VERSION))
     services.http = HttpClient(session)
-    lastfm_module.configure_lastfm_http(services.http)
     youtube_module.configure_youtube_http(services.http)
     tvmaze_module.configure_tvmaze_http(services.http)
     downloads_module.configure_debrid_downloads(services.http, asyncio.get_running_loop())

@@ -366,10 +366,6 @@ class EventHub:
         with self._lock:
             self._listeners.append(callback)
 
-    def remove_listener(self, callback: Callable[[dict[str, Any]], None]) -> None:
-        with self._lock:
-            self._listeners = [fn for fn in self._listeners if fn is not callback]
-
 
 HUB = EventHub()
 

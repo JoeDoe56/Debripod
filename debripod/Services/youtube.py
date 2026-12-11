@@ -507,7 +507,8 @@ def _yt_dlp_base_args() -> List[str]:
     # --encoding utf-8: on Windows yt-dlp writes piped output in the ANSI code
     # page, so titles with emoji or other non-Latin characters came back
     # mangled in the printed final path and the finished file was "missing".
-    args = ["--no-playlist", "--no-warnings", "--ignore-config", "--encoding", "utf-8", "-S", "res,vcodec:h264,acodec:aac"]
+    from .ytdlp_runner import common_args
+    args = ["--no-playlist"] + common_args() + ["-S", "res,vcodec:h264,acodec:aac"]
     ff_loc = _ytdlp_ffmpeg_location()
     if ff_loc:
         args += ["--ffmpeg-location", ff_loc]

@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from .search.identity import library_result_id
 from .search.models import ProviderSearchResponse
-from .search.relevance import assess_match, normalize_text
+from .search.relevance import assess_match, normalize_text, query_profile
 
 
 _LABELS = {
@@ -119,17 +119,19 @@ class LibrarySearchProvider:
         return self._entities
 
     def _search_rows(self, query: str) -> list[dict[str, Any]]:
-        qnorm = normalize_text(query)
+        profile = query_profile(query)
+        qnorm = profile.plain
         results: list[dict[str, Any]] = []
         for raw in self._entity_index():
-            row = dict(raw)
             # Exact artist searches surface the artist and albums, but not every
             # song merely because its artist metadata matches.
-            if row["kind"] == "song" and qnorm == normalize_text(row.get("artist")):
-                if assess_match(query, {"title": row["title"]}).unrelated:
+            if raw["kind"] == "song" and qnorm == normalize_text(raw.get("artist")):
+                if assess_match(profile, {"title": raw["title"]}).unrelated:
                     continue
-            assessment = assess_match(query, row)
+            assessment = assess_match(profile, raw)
             if not assessment.unrelated:
+                # Copy only the rows that are kept; the index entries stay untouched.
+                row = dict(raw)
                 row["match_confidence"] = assessment.confidence
                 results.append(row)
         return results

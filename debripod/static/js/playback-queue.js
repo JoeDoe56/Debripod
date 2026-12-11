@@ -1,5 +1,4 @@
 /*
- * Source anchor: 9a6517fca316fb8ef595cd81ed205266417a2818
  * Owns the canonical mixed-media playback queue and legacy projections.
  */
 (function(globalScope, factory){

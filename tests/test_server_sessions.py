@@ -213,7 +213,7 @@ def test_malformed_only_account_enters_safe_setup_recovery(monkeypatch, tmp_path
             assert response.headers["Location"] == "/login"
             created = auth._find_user("tester")
             assert created and created["role"] == "owner"
-            assert created["password_hash"] == ""
+            assert not created.get("password_hash")
         finally:
             await client.close()
 

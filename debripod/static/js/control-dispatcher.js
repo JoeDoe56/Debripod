@@ -1,5 +1,4 @@
 /*
- * Source anchor: 9a6517fca316fb8ef595cd81ed205266417a2818
  * Maps every wheel and keyboard gesture through the final control contract.
  */
 (function(globalScope, factory){

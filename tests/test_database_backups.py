@@ -51,3 +51,50 @@ def test_backup_validation_restore_and_storage_report(tmp_path, monkeypatch):
     corrupt.write_bytes(b"not sqlite")
     with pytest.raises(ValueError):
         backups.validate_backup(corrupt)
+
+
+def test_list_backups_uses_metadata_without_opening_the_database(tmp_path, monkeypatch):
+    db_path = tmp_path / "debripod.sqlite3"
+    monkeypatch.setenv("DEBRIPOD_DATABASE", str(db_path))
+    monkeypatch.setenv("DEBRIPOD_BACKUP_DIRECTORY", str(tmp_path / "backups"))
+    database.initialize_database()
+    created = database.create_database_backup(reason="listing")
+    calls = []
+    monkeypatch.setattr(backups, "validate_backup", lambda path: calls.append(path) or {})
+    listed = backups.list_backups(db_path)
+    assert calls == []
+    assert [item["path"] for item in listed] == [created["path"]]
+    assert listed[0]["reason"] == "listing"
+    assert listed[0]["integrity"].lower() == "ok"
+
+
+def test_runtime_json_import_runs_once(tmp_path, monkeypatch):
+    import json as _json
+    from debripod.storage import legacy_import
+    monkeypatch.setenv("DEBRIPOD_DATABASE", str(tmp_path / "rtjson.sqlite3"))
+    database.initialize_database()
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    legacy_import.migrate_runtime_json(cache)
+    (cache / "lastfm_loved.json").write_text(_json.dumps({"tracks": {"a": 1}}), encoding="utf-8")
+    assert legacy_import.migrate_runtime_json(cache)["lastfm_loved"] == 0
+    assert (cache / "lastfm_loved.json").exists()
+
+
+def test_connect_migrates_once_and_again_for_a_new_file(tmp_path, monkeypatch):
+    calls = []
+    real = database.migrate
+    monkeypatch.setattr(database, "migrate", lambda conn: calls.append(1) or real(conn))
+    db_path = tmp_path / "once.sqlite3"
+    monkeypatch.setenv("DEBRIPOD_DATABASE", str(db_path))
+    for _ in range(3):
+        database.connect().close()
+    assert len(calls) == 1
+    for suffix in ("", "-wal", "-shm"):
+        (tmp_path / f"once.sqlite3{suffix}").unlink(missing_ok=True)
+    conn = database.connect()
+    try:
+        assert int(conn.execute("PRAGMA user_version").fetchone()[0]) == migrations.MIGRATIONS[-1][0]
+    finally:
+        conn.close()
+    assert len(calls) == 2

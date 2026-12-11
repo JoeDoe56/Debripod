@@ -394,7 +394,7 @@ async def _mcp_start_debrid_download(title: str, magnet: str, http, runtime: Use
         raise RuntimeError('No files found in torrent')
     task_id = uuid.uuid4().hex
     task_dir = os.path.join(download_dir, sanitize_folder_name(f"{task_id[:8]}_{title}"))
-    os.makedirs(task_dir, exist_ok=True)
+    await asyncio.to_thread(os.makedirs, task_dir, exist_ok=True)
     t = Task(
         id=task_id,
         title=title or 'Torrent',
@@ -410,7 +410,7 @@ async def _mcp_start_debrid_download(title: str, magnet: str, http, runtime: Use
     )
     with TASKS_LOCK:
         TASKS[task_id] = t
-    save_task_metadata(t, original_result_title=title, remote_files=preview.files, selected_file_ids=file_ids, version=str(VERSION))
+    await asyncio.to_thread(save_task_metadata, t, original_result_title=title, remote_files=preview.files, selected_file_ids=file_ids, version=str(VERSION))
     asyncio.create_task(worker(task_id), name=f"debrid-download:{task_id}")
     return {'task_id': task_id, 'task_dir': task_dir, 'provider': provider.id, 'debrid_task_id': preview.provider_task_id, 'selected_file_count': len(file_ids)}
 
@@ -423,7 +423,7 @@ async def _mcp_start_slsk_download(user: str, directory: str, files_in: List[Dic
     _mcp_refuse_disallowed_download(runtime, soulseek_download_dir)
     task_download_dir = svc.task_download_dir(directory)
     try:
-        os.makedirs(task_download_dir, exist_ok=True)
+        await asyncio.to_thread(os.makedirs, task_download_dir, exist_ok=True)
     except Exception:
         task_download_dir = soulseek_download_dir
     files: List[Dict[str, Any]] = []
@@ -479,17 +479,25 @@ async def _mcp_start_slsk_download(user: str, directory: str, files_in: List[Dic
     )
     with TASKS_LOCK:
         TASKS[task_id] = t
-    save_task_metadata(t, original_result_title=title, remote_files=files, selected_file_ids=[item.get('file_id') for item in files], version=str(VERSION))
+    await asyncio.to_thread(save_task_metadata, t, original_result_title=title, remote_files=files, selected_file_ids=[item.get('file_id') for item in files], version=str(VERSION))
     await svc.enqueue_downloads_async(task_id, user, remote_paths)
     return {'task_id': task_id, 'task_dir': task_download_dir, 'file_count': len(remote_paths), 'user': user, 'directory': directory}
 
 
+MCP_LIBRARY_TREE_MAX_FOLDERS = 5000
+
+
 def _mcp_build_library_tree(runtime: UserRuntime) -> dict:
     roots_out = []
+    seen = 0
+    truncated = False
     for rid, name, root_abs, mode in roots(runtime.user_id):
         tree = {'name': name, 'root_id': rid, 'path': root_abs, 'mode': mode, 'folders': []}
         index: Dict[str, dict] = {'': tree}
         for base, dirs, _files in os.walk(root_abs):
+            if seen >= MCP_LIBRARY_TREE_MAX_FOLDERS:
+                truncated = True
+                break
             dirs[:] = [d for d in dirs if not d.startswith('.') and d != "_debripod_cache"]
             rel_base = os.path.relpath(base, root_abs).replace('\\', '/')
             if rel_base == '.':
@@ -498,34 +506,32 @@ def _mcp_build_library_tree(runtime: UserRuntime) -> dict:
             if parent is None:
                 continue
             for d in sorted(dirs, key=lambda x: x.lower()):
+                if seen >= MCP_LIBRARY_TREE_MAX_FOLDERS:
+                    truncated = True
+                    break
                 rel = f"{rel_base}/{d}".strip('/')
                 node = {'name': d, 'path': rel, 'folders': []}
                 parent['folders'].append(node)
                 index[rel] = node
+                seen += 1
         roots_out.append(tree)
-    return {'roots': roots_out}
+    out = {'roots': roots_out}
+    if truncated:
+        out['truncated'] = True
+        out['folder_count'] = seen
+    return out
 
 
 async def _mcp_handle_tool_call(name: str, args: dict, http, runtime: UserRuntime) -> dict:
     name = str(name or '').strip()
     args = args if isinstance(args, dict) else {}
-    if name == 'debripod_torrent_search':
+    searches = {'debripod_torrent_search': _mcp_search_torrents, 'debripod_soulseek_search': _mcp_search_soulseek}
+    if name in searches:
         query = str(args.get('query') or '').strip()
         if not query:
             return _mcp_tool_result({'ok': False, 'error': 'Missing query'}, 'Error: Missing query', is_error=True)
         limit = _mcp_get_limit(args, runtime)
-        data = await _mcp_search_torrents(query, limit, runtime)
-        ok = not data.get('error')
-        text = json.dumps(data, ensure_ascii=False, indent=2)
-        data['ok'] = ok
-        return _mcp_tool_result(data, text, is_error=not ok)
-
-    if name == 'debripod_soulseek_search':
-        query = str(args.get('query') or '').strip()
-        if not query:
-            return _mcp_tool_result({'ok': False, 'error': 'Missing query'}, 'Error: Missing query', is_error=True)
-        limit = _mcp_get_limit(args, runtime)
-        data = await _mcp_search_soulseek(query, limit, runtime)
+        data = await searches[name](query, limit, runtime)
         ok = not data.get('error')
         text = json.dumps(data, ensure_ascii=False, indent=2)
         data['ok'] = ok
@@ -572,7 +578,7 @@ async def _mcp_handle_tool_call(name: str, args: dict, http, runtime: UserRuntim
         return _mcp_tool_result(data, json.dumps(data, ensure_ascii=False, indent=2))
 
     if name == 'debripod_get_library':
-        data = {'ok': True, **_mcp_build_library_tree(runtime)}
+        data = {'ok': True, **(await asyncio.to_thread(_mcp_build_library_tree, runtime))}
         return _mcp_tool_result(data, json.dumps(data, ensure_ascii=False, indent=2))
 
     if name == 'debripod_get_recents':

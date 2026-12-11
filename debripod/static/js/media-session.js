@@ -251,55 +251,6 @@
     }catch(e){}
   }
 
-  async function lastfmToggleLoved(meta){
-    let prevKnown = false;
-    let prevLoved = false;
-    let havePrev = false;
-    try{
-      const artist = (meta && meta.artist) ? meta.artist : "";
-      const title = (meta && meta.title) ? meta.title : "";
-      const album = (meta && meta.album) ? meta.album : "";
-      const rootId = String((state.now && state.now.rootId) || "");
-      const rel = String((state.now && state.now.rel) || "");
-      if((!rootId || !rel) && (!artist.trim() || !title.trim())) return;
-
-      prevKnown = !!lastfmState.lovedKnown;
-      prevLoved = !!lastfmState.loved;
-      havePrev = true;
-
-      // Optimistic flip so the UI responds immediately.
-      const optimistic = prevKnown ? (!prevLoved) : true;
-      lastfmState.loved = optimistic;
-      lastfmState.lovedKnown = true;
-      updateWheelLabels();
-
-      const res = await apiPost("/api/library/like", {
-        media_type:"music", source:"library", root_id:rootId, rel:rel,
-        title:title, artist:artist, album:album, liked:optimistic
-      });
-      const js = (res && res.json) ? res.json : null;
-
-      if(res && res.ok && js && js.ok){
-        lastfmState.loved = !!(js.like && js.like.liked);
-        lastfmState.lovedKnown = true;
-        updateWheelLabels();
-
-        // Reconcile after propagation and any metadata normalization differences.
-        setTimeout(()=>{ lastfmGetLoved(meta); }, 1500);
-      }else{
-        // Revert if server rejected.
-        lastfmState.loved = prevLoved;
-        lastfmState.lovedKnown = prevKnown;
-        updateWheelLabels();
-      }
-    }catch(e){
-      if(havePrev){
-        lastfmState.loved = prevLoved;
-        lastfmState.lovedKnown = prevKnown;
-        updateWheelLabels();
-      }
-    }
-  }
 
   // Server-side playback sync (Now Playing + History)
   var playbackWriteQueue = Promise.resolve();

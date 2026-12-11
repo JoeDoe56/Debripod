@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -227,22 +228,15 @@ def save_show_aliases(root_id: str, aliases: dict[str, str]) -> None:
         )
 
 
-def _track_sort_tuple(track_s: str) -> tuple[int, str]:
+def track_sort_key(track_s: str) -> tuple[int, str]:
+    """Sort key for track numbers like "03" or "3/12": leading number first, then the text."""
     s = (track_s or "").strip()
     if not s:
         return (10**9, "")
-    digits = []
-    for ch in s:
-        if ch.isdigit():
-            digits.append(ch)
-        else:
-            break
-    if not digits:
+    m = re.match(r"(\d+)", s)
+    if not m:
         return (10**9, s)
-    try:
-        return (int("".join(digits)), s)
-    except Exception:
-        return (10**9, s)
+    return (int(m.group(1)), s)
 
 
 def _track_item(track: dict[str, Any]) -> dict[str, Any]:
@@ -334,7 +328,7 @@ def _build_metadata_facets(data: dict) -> dict[str, Any]:
             ] + items
 
     for key, items in tracks_by_key.items():
-        items.sort(key=lambda x: _track_sort_tuple(str(x.get("badge") or "")) + (str(x.get("label") or ""),))
+        items.sort(key=lambda x: track_sort_key(str(x.get("badge") or "")) + (str(x.get("label") or ""),))
 
     return {
         "artists": [{"kind": "artist", "label": a, "value": a} for a in artists],
@@ -457,11 +451,13 @@ def save_index_snapshot(root_id: str, root_abs: str, data: dict, *, mode: str = 
                     "UPDATE library_items SET deleted = 1, changed_at_version = ? WHERE root_id = ? AND rel = ?",
                     (version, root_id, rel),
                 )
+        item_rows = []
         for rel, (abs_path, media_type, size, mtime_ns) in next_items.items():
             ext = os.path.splitext(rel)[1].lower()
             changed_at = version if changed else old_version
-            conn.execute(
-                """
+            item_rows.append((root_id, rel, abs_path, media_type, ext, size, mtime_ns, changed_at))
+        conn.executemany(
+            """
                 INSERT INTO library_items(root_id, rel, abs_path, kind, ext, size, mtime_ns, deleted, changed_at_version)
                 VALUES(?, ?, ?, ?, ?, ?, ?, 0, ?)
                 ON CONFLICT(root_id, rel) DO UPDATE SET
@@ -477,18 +473,39 @@ def save_index_snapshot(root_id: str, root_abs: str, data: dict, *, mode: str = 
                     ELSE library_items.changed_at_version
                   END
                 """,
-                (root_id, rel, abs_path, media_type, ext, size, mtime_ns, changed_at),
-            )
+            item_rows,
+        )
+        media_rows = []
+        metadata_rows = []
         for media_type, items in (("audio", payload_data.get("tracks") or []), ("video", persisted_videos)):
             for item in items:
                 if not isinstance(item, dict):
                     continue
                 rel = str(item.get("rel") or "")
-                abs_path = os.path.abspath(os.path.join(root_abs_norm, rel.replace("/", os.sep)))
-                size, mtime_ns = file_identity(abs_path)
+                known = next_items.get(rel)
+                if known is not None:
+                    # Reuse the size/mtime read in the first pass instead of a second os.stat.
+                    abs_path, _kind, size, mtime_ns = known
+                else:
+                    abs_path = os.path.abspath(os.path.join(root_abs_norm, rel.replace("/", os.sep)))
+                    size, mtime_ns = file_identity(abs_path)
                 media_id = f"{root_id}:{rel}"
-                conn.execute(
-                    """
+                media_rows.append((
+                    media_id, root_id, root_abs_norm, rel, abs_path, media_type, size, mtime_ns,
+                    item.get("duration"), str(item.get("title") or ""), str(item.get("artist") or ""),
+                    str(item.get("album_artist") or ""), str(item.get("album") or ""), str(item.get("genre") or ""),
+                    str(item.get("track") or ""), str(item.get("tech") or ""), str(item.get("folder") or ""),
+                    now, json.dumps(item, ensure_ascii=False, sort_keys=True),
+                ))
+                metadata_rows.append((
+                    root_id, rel, str(item.get("title") or ""), str(item.get("artist") or ""),
+                    str(item.get("album_artist") or ""), str(item.get("album") or ""), str(item.get("genre") or ""),
+                    str(item.get("track") or ""), item.get("duration"), str(item.get("tech") or ""),
+                    str(item.get("codec") or ""), item.get("bit_depth"), item.get("sample_rate"), item.get("bitrate"),
+                    size, mtime_ns, now,
+                ))
+        conn.executemany(
+            """
                     INSERT INTO media_files(
                       media_id, root_id, root_abs, rel_path, abs_path, media_type, size, mtime_ns,
                       duration, title, artist, album_artist, album, genre, track, tech, folder, indexed_at, metadata_json
@@ -512,30 +529,10 @@ def save_index_snapshot(root_id: str, root_abs: str, data: dict, *, mode: str = 
                       indexed_at=excluded.indexed_at,
                       metadata_json=excluded.metadata_json
                     """,
-                    (
-                        media_id,
-                        root_id,
-                        root_abs_norm,
-                        rel,
-                        abs_path,
-                        media_type,
-                        size,
-                        mtime_ns,
-                        item.get("duration"),
-                        str(item.get("title") or ""),
-                        str(item.get("artist") or ""),
-                        str(item.get("album_artist") or ""),
-                        str(item.get("album") or ""),
-                        str(item.get("genre") or ""),
-                        str(item.get("track") or ""),
-                        str(item.get("tech") or ""),
-                        str(item.get("folder") or ""),
-                        now,
-                        json.dumps(item, ensure_ascii=False, sort_keys=True),
-                    ),
-                )
-                conn.execute(
-                    """
+            media_rows,
+        )
+        conn.executemany(
+            """
                     INSERT INTO media_metadata(
                       root_id, rel, title, artist, album_artist, album, genre, track, duration,
                       tech, codec, bit_depth, sample_rate, bitrate, size, mtime_ns, saved_at
@@ -557,26 +554,8 @@ def save_index_snapshot(root_id: str, root_abs: str, data: dict, *, mode: str = 
                       mtime_ns=excluded.mtime_ns,
                       saved_at=excluded.saved_at
                     """,
-                    (
-                        root_id,
-                        rel,
-                        str(item.get("title") or ""),
-                        str(item.get("artist") or ""),
-                        str(item.get("album_artist") or ""),
-                        str(item.get("album") or ""),
-                        str(item.get("genre") or ""),
-                        str(item.get("track") or ""),
-                        item.get("duration"),
-                        str(item.get("tech") or ""),
-                        str(item.get("codec") or ""),
-                        item.get("bit_depth"),
-                        item.get("sample_rate"),
-                        item.get("bitrate"),
-                        size,
-                        mtime_ns,
-                        now,
-                    ),
-                )
+            metadata_rows,
+        )
         facets = _build_metadata_facets(payload_data)
         conn.execute(
             """
@@ -696,6 +675,32 @@ def save_folder_entries(root_id: str, rel: str, dir_abs: str, entries: list[dict
             """,
             (str(root_id or ""), rel_norm, version, _path_mtime_ns(dir_abs), time.time(), payload),
         )
+    return version
+
+
+def save_folder_entries_batch(root_id: str, folders: list[tuple[str, str, list[dict[str, Any]]]]) -> int:
+    """Save many folders' entries in one connection and transaction (index builds)."""
+    version = root_version(root_id)
+    now = time.time()
+    rows = []
+    for rel, dir_abs, entries in folders:
+        rel_norm = str(rel or "").replace("\\", "/").strip("/")
+        payload = json.dumps(entries if isinstance(entries, list) else [], ensure_ascii=False, sort_keys=True)
+        rows.append((str(root_id or ""), rel_norm, version, _path_mtime_ns(dir_abs), now, payload))
+    if rows:
+        with library_db() as conn:
+            conn.executemany(
+                """
+                INSERT INTO folder_entries(root_id, rel, root_version, dir_mtime_ns, saved_at, entries_json)
+                VALUES(?, ?, ?, ?, ?, ?)
+                ON CONFLICT(root_id, rel) DO UPDATE SET
+                  root_version=excluded.root_version,
+                  dir_mtime_ns=excluded.dir_mtime_ns,
+                  saved_at=excluded.saved_at,
+                  entries_json=excluded.entries_json
+                """,
+                rows,
+            )
     return version
 
 

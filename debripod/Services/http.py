@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import email.utils
 import json
 import ssl
@@ -9,6 +10,8 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 import aiohttp
+
+_CACHE_MAX_ENTRIES = 256
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +61,14 @@ def create_client_session(version: str = "dev", *, connector: aiohttp.BaseConnec
     )
 
 
+def _should_retry_status(status: int, retry_after: float | None) -> bool:
+    return status in {502, 503, 504} or (status == 429 and retry_after is not None and retry_after <= 2.0)
+
+
+def _retry_delay(status: int, retry_after: float | None, attempt: int) -> float:
+    return retry_after if status == 429 else min(0.25 * (2**attempt), 1.0)
+
+
 def _retry_after(value: str) -> float | None:
     text = str(value or "").strip()
     if not text:
@@ -79,7 +90,7 @@ class HttpClient:
         self.session = session
         self.timeouts = timeouts or HttpTimeouts()
         self._cache: dict[str, tuple[float, bytes, Mapping[str, str], int]] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: dict[str, list] = {}  # key -> [lock, users]; removed when unused
 
     @staticmethod
     def _cache_key(method: str, url: str, params: Mapping[str, Any] | None, data: Any, json_body: Any) -> str:
@@ -107,8 +118,7 @@ class HttpClient:
         cached = self._cache.get(key)
         if cached and cached[0] > time.monotonic():
             return cached[1], cached[2], cached[3]
-        lock = self._locks.setdefault(key, asyncio.Lock())
-        async with lock:
+        async with self._key_lock(key):
             cached = self._cache.get(key)
             if cached and cached[0] > time.monotonic():
                 return cached[1], cached[2], cached[3]
@@ -127,11 +137,8 @@ class HttpClient:
                     ) as response:
                         body = await response.read()
                         retry_after = _retry_after(response.headers.get("Retry-After", ""))
-                        retryable_status = response.status in {502, 503, 504} or (
-                            response.status == 429 and retry_after is not None and retry_after <= 2.0
-                        )
-                        if retryable_status and attempt + 1 < attempts:
-                            await asyncio.sleep(retry_after if response.status == 429 else min(0.25 * (2**attempt), 1.0))
+                        if _should_retry_status(response.status, retry_after) and attempt + 1 < attempts:
+                            await asyncio.sleep(_retry_delay(response.status, retry_after, attempt))
                             continue
                         if response.status >= 400:
                             raise HttpStatusError(
@@ -142,7 +149,9 @@ class HttpClient:
                             )
                         result = (body, dict(response.headers), response.status)
                         if cache_ttl > 0:
-                            self._cache[key] = (time.monotonic() + cache_ttl, *result)
+                            now = time.monotonic()
+                            self._prune_cache(now)
+                            self._cache[key] = (now + cache_ttl, *result)
                         return result
                 except (aiohttp.ClientConnectionError, ConnectionResetError, asyncio.TimeoutError) as exc:
                     last_error = exc
@@ -151,6 +160,29 @@ class HttpClient:
                     await asyncio.sleep(min(0.25 * (2**attempt), 1.0))
             assert last_error is not None
             raise last_error
+
+    def _prune_cache(self, now: float) -> None:
+        """Drop expired entries, then the soonest-expiring ones beyond the cap."""
+        for key in [k for k, entry in self._cache.items() if entry[0] <= now]:
+            del self._cache[key]
+        overflow = len(self._cache) - _CACHE_MAX_ENTRIES
+        if overflow > 0:
+            for key in sorted(self._cache, key=lambda k: self._cache[k][0])[:overflow]:
+                del self._cache[key]
+
+    @contextlib.asynccontextmanager
+    async def _key_lock(self, key: str):
+        entry = self._locks.get(key)
+        if entry is None:
+            entry = self._locks[key] = [asyncio.Lock(), 0]
+        entry[1] += 1
+        try:
+            async with entry[0]:
+                yield
+        finally:
+            entry[1] -= 1
+            if entry[1] == 0 and self._locks.get(key) is entry:
+                del self._locks[key]
 
     async def json(self, method: str, url: str, **kwargs) -> Any:
         body, _headers, _status = await self.bytes(method, url, **kwargs)
@@ -178,12 +210,9 @@ class HttpClient:
                 request_timeout = aiohttp.ClientTimeout(total=float(timeout or self.timeouts.download))
                 async with self.session.request(method, url, headers=headers, timeout=request_timeout) as response:
                     retry_after = _retry_after(response.headers.get("Retry-After", ""))
-                    retryable_status = response.status in {502, 503, 504} or (
-                        response.status == 429 and retry_after is not None and retry_after <= 2.0
-                    )
-                    if retryable_status and attempt + 1 < attempts:
+                    if _should_retry_status(response.status, retry_after) and attempt + 1 < attempts:
                         response.release()
-                        await asyncio.sleep(retry_after if response.status == 429 else min(0.25 * (2**attempt), 1.0))
+                        await asyncio.sleep(_retry_delay(response.status, retry_after, attempt))
                         continue
                     if response.status >= 400:
                         body = await response.content.read(500)

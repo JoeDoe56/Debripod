@@ -1,4 +1,3 @@
-/* Source anchor: 9a6517fca316fb8ef595cd81ed205266417a2818 */
 (function(root, factory){
   const api = factory();
   if(typeof module === "object" && module.exports) module.exports = api;
@@ -12,14 +11,6 @@
   // transition layer around here used to make page changes look like a
   // cascade and, worse, let the selected glass drift while the list was
   // being replaced.
-  const TRANSITION_DURATION_MS = 0;
-  const CASCADE_STEP_MS = 0;
-  const CASCADE_MAX_DELAY_MS = 0;
-
-  function spawnDelayMs(index, options){
-    return 0;
-  }
-
   function planRowMutation(previous, next, identity, selectedIdentity, options){
     const oldItems = Array.isArray(previous) ? previous : [];
     const newItems = Array.isArray(next) ? next : [];
@@ -56,19 +47,6 @@
     return {retained:retained, inserted:inserted, removed:removed, selectionIndex:selectionIndex, animate:false};
   }
 
-  function shouldAnimateListMutation(previousCount, nextCount, changedRows, options){
-    return false;
-  }
-
-  function isNonVirtualInfoView(kind){
-    const value = String(kind || "");
-    return value === "roots" || value === "libinfo" || value === "media_information" || value === "youtube_comments" ||
-      value === "settings" || value === "performance" || value.indexOf("settings") === 0 || value.indexOf("setup") === 0 ||
-      value.indexOf("account") === 0 || value.indexOf("libinfo") === 0 || value.indexOf("libui") === 0 ||
-      value.indexOf("libadvanced") === 0 || value.indexOf("libbinds") === 0 || value.indexOf("libdatabase") === 0 ||
-      value.indexOf("ui_settings") === 0 || value.indexOf("range_editor") === 0;
-  }
-
   function adaptiveOverscanRows(viewportHeight, rowHeight, velocityPxPerMs){
     const height = Math.max(1, Number(viewportHeight) || 1);
     const row = Math.max(1, Number(rowHeight) || 1);
@@ -80,12 +58,7 @@
   }
 
   return {
-    TRANSITION_DURATION_MS:TRANSITION_DURATION_MS,
-    CASCADE_STEP_MS:CASCADE_STEP_MS,
-    spawnDelayMs:spawnDelayMs,
     planRowMutation:planRowMutation,
-    shouldAnimateListMutation:shouldAnimateListMutation,
-    isNonVirtualInfoView:isNonVirtualInfoView,
     adaptiveOverscanRows:adaptiveOverscanRows,
   };
 });

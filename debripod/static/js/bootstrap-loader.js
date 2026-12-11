@@ -50,13 +50,21 @@
     "/static/debripod.js"
   ];
 
-  function loadScript(src, version){
+  // All scripts are appended at once with async=false: they download in parallel
+  // but execute in list order. Resolves after the last script has loaded.
+  function loadScripts(list, version){
     return new Promise((resolve, reject)=>{
-      const node = document.createElement("script");
-      node.src = src + (version ? ("?v=" + encodeURIComponent(version)) : "");
-      node.onload = resolve;
-      node.onerror = ()=>reject(new Error("Could not load " + src));
-      document.body.appendChild(node);
+      if(!list.length){ resolve(); return; }
+      let remaining = list.length;
+      const nodes = list.map((src)=>{
+        const node = document.createElement("script");
+        node.src = src + (version ? ("?v=" + encodeURIComponent(version)) : "");
+        node.async = false;
+        node.onload = ()=>{ remaining -= 1; if(remaining === 0) resolve(); };
+        node.onerror = ()=>reject(new Error("Could not load " + src));
+        return node;
+      });
+      nodes.forEach((node)=>document.body.appendChild(node));
     });
   }
 
@@ -71,7 +79,7 @@
     window.DEBRIPOD_ICON_VERSION = String(payload.icon_version || "");
     window.DEBRIPOD_TASKS_POLL_MS = Number(payload.tasks_poll_ms || 1200);
     window.DEBRIPOD_CSRF_TOKEN = String(payload.csrf_token || "");
-    for(const src of scripts) await loadScript(src, window.DEBRIPOD_ASSET_VERSION);
+    await loadScripts(scripts, window.DEBRIPOD_ASSET_VERSION);
   })().catch((error)=>{
     const message = document.createElement("div");
     message.className = "bootstrapError";

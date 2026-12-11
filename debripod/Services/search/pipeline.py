@@ -12,11 +12,15 @@ from ..torrent_sources.base import SourceUnavailable
 from .dedup import IncrementalDeduplicator, TorrentAccumulator
 from .models import ProviderSearchResponse, SearchResult
 from .providers import SearchContext, SearchProvider
-from .relevance import assess_match, build_search_blob
+from .relevance import assess_match, build_search_blob, query_profile
 
 
 def _plain(result: Any) -> dict[str, Any]:
     return result.to_dict() if hasattr(result, "to_dict") else dict(result)
+
+
+# Sources whose stored winners can change when later duplicates arrive (see dedup.py).
+_MERGED_SOURCES = frozenset({"torrent", "youtube"})
 
 
 def normalize_result(result: Any) -> dict[str, Any]:
@@ -130,6 +134,8 @@ class SearchPipeline:
     async def search_stream(self, query: str, context: SearchContext) -> AsyncIterator[dict[str, Any]]:
         if not str(query or "").strip():
             raise ValueError("search query is required")
+        # Query-side normalization and parsing happen once per search, not once per result.
+        profile = query_profile(query)
         yield {"event": "start", "search_id": context.search_id, "query": query}
         queue: asyncio.Queue[tuple[str, Any, Any]] = asyncio.Queue()
         deduplicator = IncrementalDeduplicator(self.torrent_accumulator_factory)
@@ -162,13 +168,19 @@ class SearchPipeline:
             for raw in response.results:
                 try:
                     row = normalize_result(raw)
-                    assessment = assess_match(query, row)
+                    assessment = assess_match(profile, row)
                     row["match_confidence"] = assessment.confidence
                     if not assessment.unrelated:
                         normalized.append(row)
                 except Exception as exc:
                     invalid_errors.append(str(exc))
-            upserts = [copy.deepcopy(deduplicator.ingest(row)) for row in normalized]
+            # The deduplicator already stores its own copy of each row. Only torrent and
+            # YouTube winners are merged with later rows, so only those need a snapshot
+            # for this event; other rows are never changed after they are stored.
+            upserts = []
+            for row in normalized:
+                winner = deduplicator.ingest(row)
+                upserts.append(copy.deepcopy(winner) if row.get("source") in _MERGED_SOURCES else winner)
             source_state = "ok" if upserts else "empty"
             if response.error:
                 raw_state = response.source_status.get("status") if isinstance(response.source_status, dict) else ""

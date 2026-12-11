@@ -463,10 +463,6 @@
   }
 
     function nonVirtualInfoView(kind){
-      const transitionApi = window.DebriPod && DebriPod.rowTransitions;
-      if(transitionApi && typeof transitionApi.isNonVirtualInfoView === "function"){
-        return transitionApi.isNonVirtualInfoView(kind);
-      }
       const value = String(kind || "");
     return value === "roots" || value === "libinfo" || value === "media_information" || value === "youtube_comments" ||
       value === "settings" || value === "performance" || value.indexOf("settings") === 0 || value.indexOf("setup") === 0 ||
@@ -1540,14 +1536,6 @@ function vibeTick(){
 
 // ===== library actions (reindex, last.fm auth, forced fullscreen) =====
 
-  async function getAnyIndexBuilding(){
-    try{
-      const js = await apiGet("/api/library/building");
-      return !!(js && js.ok && js.any_building);
-    }catch(e){
-      return false;
-    }
-  }
 
   async function startLastfmLoginFlow(){
     const pending = state.lastfmLoginAuth || null;
