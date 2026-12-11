@@ -125,29 +125,47 @@
   }
 
   async function maybeOfferAfterLogin(){
-    if(!isSupported()) return false;
     let status = null;
     try{ status = await root.apiClient.apiGet("/api/auth/status"); }catch(e){ return false; }
     if(!status || !(status.logged_in || status.pending_registration)) return false;
+    // A login token only opens a passkey-registration window: there is no "Not Now".
+    const required = !!status.pending_registration && !status.logged_in;
+    if(!isSupported() && !required) return false;
     const username = String(status.username || "");
     const skipKey = "debripod.passkeyOfferSkipped." + username;
-    try{
-      if(sessionStorage.getItem(skipKey) === "1") return false;
-    }catch(e){}
+    if(!required){
+      try{
+        if(sessionStorage.getItem(skipKey) === "1") return false;
+      }catch(e){}
+    }
     let existing = [];
     try{ existing = await registeredPasskeys(); }catch(e){ existing = []; }
-    if(existing.length) return false;
+    // A token session (lost passkey) must add a new one even if the account already has passkeys.
+    if(existing.length && !required) return false;
     const els = gateElements();
     if(!els.gate || !els.add || !els.skip) return false;
     els.gate.hidden = false;
     setGateError("");
     setGateBusy(false);
+    if(required && !isSupported()){
+      // Passkeys need HTTPS or localhost; without them this session cannot finish signing in.
+      els.add.hidden = true;
+      els.skip.hidden = false;
+      els.skip.textContent = "Back to Log In";
+      els.skip.onclick = function(){ window.location.replace("/login"); };
+      setGateError("Passkeys need a secure connection (HTTPS or localhost). Open DebriPod over its HTTPS address to finish signing in.");
+      return await new Promise(()=>{});
+    }
+    els.skip.hidden = required;
     return await new Promise((resolve)=>{
       const finish = (value)=>{
         els.gate.hidden = true;
+        // The app loaded before sign-in finished; reload so it starts signed in.
+        if(value && required){ window.location.reload(); return; }
         resolve(value);
       };
       els.skip.onclick = function(){
+        if(required) return;
         try{ sessionStorage.setItem(skipKey, "1"); }catch(e){}
         finish(false);
       };

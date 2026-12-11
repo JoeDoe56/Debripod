@@ -788,8 +788,11 @@
       js = await apiGet("/api/client-state", {skipMirror:true});
       setOnline(true);
     }catch(e){
-      setOnline(false);
-      js = await cachedApiGet("/api/client-state");
+      // An HTTP error status (401 while a token session is still adding a passkey, 5xx)
+      // means the server answered: it is reachable, so actions must not be blocked as offline.
+      const answered = /^HTTP \d+/.test(String(e && e.message || ""));
+      setOnline(answered);
+      js = answered ? null : await cachedApiGet("/api/client-state");
     }
     if(js && js.ok){
       if(serverHasNewerShell(js)){

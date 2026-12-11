@@ -28,8 +28,8 @@
     <p id="authSubtitle"></p>
     <form id="loginForm" method="post">
       <input id="csrfToken" type="hidden" name="csrf_token" value="">
-      <label>Username<input name="username" autocomplete="username" required autofocus></label>
-      <label>Login token<input id="tokenInput" name="token" autocomplete="one-time-code"></label>
+      <label id="usernameLabel">Username<input id="usernameInput" name="username" autocomplete="username" autofocus></label>
+      <label id="tokenLabel">Login token<input id="tokenInput" name="token" autocomplete="one-time-code"></label>
       <button id="submitButton" type="submit">Continue</button>
       <button class="secondary" type="button" id="passkeyBtn" hidden>Sign in with passkey</button>
       <div class="error" id="authError" role="status"></div>

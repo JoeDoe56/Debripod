@@ -103,6 +103,13 @@
     form.action = bootstrap.action;
     const setup = !!bootstrap.setup;
     document.getElementById("tokenInput").autocomplete = "one-time-code";
+    // Setup/create ask for a username; login asks only for a token (or a passkey).
+    // A hidden required field would block the token form before any script runs.
+    const usernameInput = document.getElementById("usernameInput");
+    usernameInput.required = setup;
+    document.getElementById("usernameLabel").style.display = setup ? "" : "none";
+    document.getElementById("tokenLabel").style.display = setup ? "none" : "";
+    if(!setup) document.getElementById("tokenInput").focus();
     errorNode.textContent = bootstrap.error || "";
     if(!window.isSecureContext){
       errorNode.textContent = "Passkeys need a secure connection (HTTPS or localhost). Open DebriPod over its HTTPS address to sign in with a passkey.";
