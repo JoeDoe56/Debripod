@@ -148,6 +148,32 @@ test("stall recovery reloads at the same position with backoff and resets on pla
   assert.equal(t.pending()[0].ms, 1000);
 });
 
+test("a stalled/waiting event while playback keeps moving does not reload (Safari native HLS)", ()=>{
+  const c = loadLoader(); const t = fakeTimers(c);
+  const el = makeEl(); el.currentTime = 42; c.activeAudio = el;
+  c.onAudioStalled(el);
+  el.currentTime = 48; // played on for 6 s
+  t.pending()[0].fire();
+  assert.equal(t.pending().length, 0);
+  assert.equal(el.loads, 0);
+  // A real stall after that still recovers, with the full retry budget.
+  c.onAudioStalled(el);
+  t.pending()[0].fire();
+  assert.equal(t.pending()[0].ms, 1000);
+  t.pending()[0].fire();
+  assert.equal(el.loads, 1);
+});
+
+test("the stall watchdog does nothing once the player is paused", ()=>{
+  const c = loadLoader(); const t = fakeTimers(c);
+  const el = makeEl(); c.activeAudio = el;
+  c.onAudioStalled(el);
+  el.paused = true;
+  t.pending()[0].fire();
+  assert.equal(t.pending().length, 0);
+  assert.equal(el.loads, 0);
+});
+
 test("network errors retry, decode and unsupported-source errors do not", ()=>{
   const c = loadLoader(); const t = fakeTimers(c);
   const el = makeEl(); c.activeAudio = el;

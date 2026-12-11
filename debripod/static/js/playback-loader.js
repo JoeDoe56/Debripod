@@ -772,7 +772,11 @@ function armNextTrackPreload(){
 // Stall recovery for the native audio element. A stall longer than the
 // watchdog, or a network error, reloads the same source at the same position
 // with backoff. Decode and unsupported-source errors are never retried.
-var stallRecovery = {timer:null, watchdog:null, tries:0};
+// Safari fires "stalled"/"waiting" while native HLS playback keeps going (it
+// stops fetching once it has buffered ahead), and no "playing" follows to clear
+// the watchdog. So the watchdog only reloads when the position has not moved.
+var stallRecovery = {timer:null, watchdog:null, tries:0, at:0};
+var STALL_PROGRESS_S = 0.25;
 var STALL_WATCHDOG_MS = 6000;
 var STALL_BACKOFF_MS = [1000, 2000, 4000, 8000, 8000];
 
@@ -819,8 +823,12 @@ function scheduleStallRecovery(el, force){
 function onAudioStalled(el){
   if(!el || el !== activeAudio || el.__gapless || el.paused) return;
   if(stallRecovery.watchdog || stallRecovery.timer) return;
+  stallRecovery.at = Number(el.currentTime || 0);
   stallRecovery.watchdog = setTimeout(()=>{
     stallRecovery.watchdog = null;
+    if(el.paused) return;
+    // Still playing since the event: a false alarm, not a stall.
+    if(Number(el.currentTime || 0) > stallRecovery.at + STALL_PROGRESS_S) return;
     scheduleStallRecovery(el);
   }, STALL_WATCHDOG_MS);
 }
