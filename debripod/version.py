@@ -66,6 +66,14 @@ def _qualifies_for_numeric_version(commit: str) -> bool:
     return not all(_is_readme_or_gitignore(path) for path in files)
 
 
+def _git_commit_ids() -> tuple[str, str] | None:
+    """(full, short) HEAD commit, independent of the version floor."""
+    try:
+        return _run_git(["rev-parse", "HEAD"]), _run_git(["rev-parse", "--short=7", "HEAD"])
+    except Exception:
+        return None
+
+
 def _git_version_info() -> Dict[str, Any] | None:
     try:
         _run_git(["merge-base", "--is-ancestor", VERSION_FLOOR_COMMIT, "HEAD"])
@@ -156,8 +164,26 @@ def _generated_version_info() -> Dict[str, Any] | None:
 @lru_cache(maxsize=1)
 def app_version_info() -> Dict[str, Any]:
     info = _git_version_info() or _generated_version_info()
+    # Clones without the version floor commit (e.g. the GitHub history) still show their
+    # real commit on the Info row and the startup banner instead of "unknown commit".
+    ids = None if (info and info.get("short_commit")) else _git_commit_ids()
     if info:
+        if ids:
+            info = {**info, "full_commit": ids[0], "short_commit": ids[1]}
         return info
+    if ids:
+        return {
+            "version": "dev",
+            "display_version": "vdev",
+            "numeric_version": None,
+            "source": "git-commit",
+            "short_commit": ids[1],
+            "full_commit": ids[0],
+            "branch": "",
+            "dirty": False,
+            "qualifying_commit_count": None,
+            "version_floor_commit": VERSION_FLOOR_COMMIT,
+        }
     return {
         "version": "dev",
         "display_version": "vdev",
