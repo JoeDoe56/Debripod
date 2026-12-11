@@ -5,6 +5,7 @@ import math
 import json
 import subprocess
 import struct
+import sys
 import threading
 import zlib
 import hashlib
@@ -14,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..paths import art_cache_dir, visualizer_art_cache_dir
 from ..playback.probe import ffprobe_json, run_cmd
 from ..utils import is_audio, sha1_text
+from .analysis_worker import audio_feature_frame
 from .library_db import load_metadata, load_palette, load_visualizer_analysis, save_metadata, save_palette, save_visualizer_analysis, file_identity
 
 _ffmpeg_path = "ffmpeg"
@@ -68,6 +70,8 @@ ANALYSIS_BANDS = [60, 110, 190, 330, 600, 1050, 1900, 3400, 6200]
 ANALYSIS_FRAME_STRIDE = len(ANALYSIS_BANDS) + 2
 ANALYSIS_DELTA_ENCODING = "delta-zlib-v1"
 DECODER_SETTINGS_HASH = sha1_text(f"pcm_s16le_mono_{ANALYSIS_SAMPLE_RATE_HZ}_goertzel_9band_delta_v4_palette16")
+_ANALYSIS_WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "analysis_worker.py")
+_ANALYSIS_TIMEOUT_SECONDS = 600
 
 
 
@@ -823,24 +827,7 @@ def _analysis_key(abs_path: str) -> str:
 
 
 def _audio_feature_frame(floats: list[float], energy_avg: float) -> tuple[bytes, float]:
-    if not floats:
-        return bytes(ANALYSIS_FRAME_STRIDE), energy_avg
-    rms = math.sqrt(sum(sample * sample for sample in floats) / len(floats))
-    energy = max(0.0, min(1.0, rms * 3.2))
-    smoothed_energy = energy if not energy_avg else (energy_avg * 0.965 + energy * 0.035)
-    beat = max(0.0, min(1.0, (energy - max(0.06, smoothed_energy * 1.28)) * 3.0))
-    frame_values: list[int] = []
-    for freq in ANALYSIS_BANDS:
-        coeff = 2.0 * math.cos(2.0 * math.pi * freq / ANALYSIS_SAMPLE_RATE_HZ)
-        q0 = q1 = q2 = 0.0
-        for sample in floats:
-            q0 = coeff * q1 - q2 + sample
-            q2 = q1
-            q1 = q0
-        power = q1 * q1 + q2 * q2 - coeff * q1 * q2
-        value = max(0.0, min(1.0, math.sqrt(max(0.0, power)) / len(floats) * 10.0))
-        frame_values.append(int(round(value * 255)))
-    return bytes(frame_values + [int(round(energy * 255)), int(round(beat * 255))]), smoothed_energy
+    return audio_feature_frame(floats, energy_avg, ANALYSIS_BANDS, ANALYSIS_SAMPLE_RATE_HZ)
 
 
 def _delta_encode_analysis_blob(raw_blob: bytes, frame_stride: int = ANALYSIS_FRAME_STRIDE) -> bytes:
@@ -949,42 +936,27 @@ def warm_audio_analysis(abs_path: str, *, root_id: str = "", rel: str = "", medi
 
 
 def _decode_audio_feature_blob(abs_path: str) -> tuple[bytes, int]:
-    frame_samples = max(1, int(ANALYSIS_SAMPLE_RATE_HZ / ANALYSIS_RATE_HZ))
-    frame_bytes = frame_samples * 2
+    # The band analysis runs in a separate low-priority process (analysis_worker.py):
+    # done in the server it holds the interpreter lock and stalls every request.
     args = [
+        sys.executable,
+        "-I",
+        _ANALYSIS_WORKER,
         _ffmpeg_path_value(),
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
         abs_path,
-        "-vn",
-        "-ac",
-        "1",
-        "-ar",
         str(ANALYSIS_SAMPLE_RATE_HZ),
-        "-f",
-        "s16le",
-        "pipe:1",
+        str(ANALYSIS_RATE_HZ),
+        *(str(band) for band in ANALYSIS_BANDS),
     ]
-    blob = bytearray()
-    energy_avg = 0.0
-    frame_count = 0
+    flags = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=flags)
     except Exception:
         return b"", 0
     try:
-        assert proc.stdout is not None
-        while True:
-            chunk = proc.stdout.read(frame_bytes)
-            if not chunk or len(chunk) < frame_bytes:
-                break
-            samples = struct.unpack("<" + "h" * frame_samples, chunk)
-            floats = [s / 32768.0 for s in samples]
-            frame, energy_avg = _audio_feature_frame(floats, energy_avg)
-            blob.extend(frame)
-            frame_count += 1
+        blob, _ = proc.communicate(timeout=_ANALYSIS_TIMEOUT_SECONDS)
+    except Exception:
+        blob = b""
     finally:
         try:
             proc.kill()
@@ -994,11 +966,9 @@ def _decode_audio_feature_blob(abs_path: str) -> tuple[bytes, int]:
             proc.wait(timeout=5)
         except Exception:
             pass
-        try:
-            proc.stdout.close() if proc.stdout else None
-        except Exception:
-            pass
-    return bytes(blob), frame_count
+    if proc.returncode != 0 or not blob or len(blob) % ANALYSIS_FRAME_STRIDE:
+        return b"", 0
+    return bytes(blob), len(blob) // ANALYSIS_FRAME_STRIDE
 
 
 def _compute_audio_analysis(abs_path: str, key: str, *, root_id: str, rel: str, media_id: str, duration: Optional[float]) -> Optional[dict]:
