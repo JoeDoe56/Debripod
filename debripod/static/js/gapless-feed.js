@@ -345,7 +345,8 @@
       if(!rec)return;
       if(rec.nextSeg>=rec.segments.length){rec.complete=true;continue;}
       const seg=rec.segments[rec.nextSeg];
-      if(rec.placed&&rec.startAbs+seg.start-feedAbs(s)>AHEAD_SECONDS)return;   // far enough ahead; the ticker calls again
+      const playAbs=s.anchor!=null?s.anchor:feedAbs(s);
+      if(rec.placed&&rec.startAbs+seg.start-playAbs>AHEAD_SECONDS)return;   // far enough ahead; the ticker calls again
       if(rec.placed){
         const a=rec.startAbs-s.base+seg.start,b=a+Math.min(seg.duration,Math.max(0,rec.durationSec-seg.start));
         if(rangeBuffered(s,a,b)){rec.nextSeg++;continue;}
@@ -458,6 +459,9 @@
       const offset=Math.max(0,Math.min(s.cur.durationSec,Number(o.offset)||0));
       s.cur.nextSeg=segmentAt(s.cur,offset);
       if(s.cur.nextSeg>0)s.cur.tickNext=-1;   // started mid-song: no complete fragment count
+      // The element is still at 0, so pump() would not fetch segments more than AHEAD_SECONDS past it. Anchor
+      // the look-ahead at the start position until the start completes.
+      s.anchor=offset;
       kick(s);
       const deadline=Date.now()+30000;
       while(isCurrent(s)&&!rangeBuffered(s,offset,Math.min(offset+0.2,s.cur.durationSec))){
@@ -465,6 +469,7 @@
         await delay(20);
       }
       ok=isCurrent(s)&&rangeBuffered(s,offset,Math.min(offset+0.2,s.cur.durationSec));
+      if(isCurrent(s))s.anchor=null;
       if(ok){
         el.currentTime=offset;
         startTicker(s);
