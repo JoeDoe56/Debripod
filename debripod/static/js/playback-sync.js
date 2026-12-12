@@ -430,7 +430,7 @@
       if(!on && DebriPod.lyrics) DebriPod.lyrics.setOpen(false);
       if(on && DebriPod.rowSystem) DebriPod.rowSystem.setPanelOpen(false);
     }
-    const fadeMs = 570;
+    const fadeMs = 330;
     const opts = options && typeof options === "object" ? options : {};
     if(npPageFadeTarget === !!on && !opts.immediate){
       if(on && Object.prototype.hasOwnProperty.call(opts, "explicit")) state.nowPlayingPathActive = !!opts.explicit;

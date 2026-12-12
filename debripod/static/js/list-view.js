@@ -608,11 +608,11 @@
     // A new page (items changed, not a scroll or an in-place row update) swaps the
     // whole list in one blurReplace instead of every row animating its own text.
     const overlays = window.LiquidGlassOverlays;
-    if(!renderOptions.inPageTransition && overlays && typeof overlays.replace === "function" && libList &&
+    if(!renderOptions.inPageTransition && !resetList._dpSwapping && overlays && typeof overlays.replace === "function" && libList &&
       !renderOptions.virtualScroll && !renderOptions.rowMutation && libList.childElementCount &&
       libList._dpRenderedItemsVersion != null && libList._dpRenderedItemsVersion !== state.itemsVersion){
       let rendered = false;
-      try{ overlays.replace(libList, ()=>{ rendered = true; renderList(Object.assign({}, renderOptions, {inPageTransition:true})); }); }catch(e){}
+      try{ overlays.replace(libList, ()=>{ rendered = true; renderList(Object.assign({}, renderOptions, {inPageTransition:true})); }, {still:true}); }catch(e){}
       if(rendered) return;
     }
     const virtual = listVirtualWindow();
@@ -1681,7 +1681,24 @@ function vibeTick(){
     }
   }
 
+  // A page change swaps the whole list (rows, selected row, icons) in one
+  // blurReplace. The new page is fully laid out and scrolled to its final
+  // position inside the mutation, so nothing moves while it animates.
+  // (Self-contained: tests run this function on its own in a VM.)
   function resetList(items){
+    const overlays = window.LiquidGlassOverlays;
+    if(!resetList._dpSwapping && libList && libList.childElementCount && overlays && typeof overlays.replace === "function"){
+      let ran = false;
+      resetList._dpSwapping = true;
+      // The selected-row glass is drawn by the WebGL layer, outside the list's
+      // snapshot. Hide it for the swap; it fades back in on the new row as the
+      // new page arrives instead of sliding across from the old one.
+      try{ if(typeof suspendLibSelectionVisual === "function") suspendLibSelectionVisual(); }catch(e){}
+      try{ overlays.replace(libList, ()=>{ ran = true; resetList(items); }, {still:true}); }
+      catch(e){}
+      finally{ resetList._dpSwapping = false; }
+      if(ran) return;
+    }
     // A previous page's scroll target must never move the newly anchored list.
     cancelLibListScroll();
     if(DebriPod.listScroll) DebriPod.listScroll.cancel("page-change");

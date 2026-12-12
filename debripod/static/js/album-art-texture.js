@@ -307,6 +307,29 @@ function setNowPlayingArtTexture(src, opts){
   }
 
   const shouldAnimate = !!(options.animate && curKey && nextKey && curKey !== nextKey);
+  // Track changes swap the cover with the same blurReplace as text: the old
+  // cover blurs out while the new one (already loaded, so it never pops in)
+  // sharpens in place.
+  const overlays = window.LiquidGlassOverlays;
+  const still = npArtStillEl();
+  if(shouldAnimate && overlays && typeof overlays.replace === "function" && still){
+    stopNowPlayingArtTextureLoop();
+    st.fadeActive = false;
+    st.frame = 0;
+    setNowPlayingArtCanvasAnimating(false);
+    loadNowPlayingArtImage(art, function(){
+      if(requestNonce !== st.requestNonce) return;
+      st.currentSrc = art;
+      let swapped = false;
+      try{ overlays.replace(still, ()=>{ swapped = true; showStaticNowPlayingArt(art); }, {still:true}); }catch(e){}
+      if(!swapped) showStaticNowPlayingArt(art);
+    }, function(){
+      if(requestNonce !== st.requestNonce) return;
+      st.currentSrc = art;
+      showStaticNowPlayingArt(art);
+    });
+    return;
+  }
   if(!shouldAnimate){
     stopNowPlayingArtTextureLoop();
     st.currentSrc = art;

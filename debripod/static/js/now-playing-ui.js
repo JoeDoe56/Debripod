@@ -104,7 +104,7 @@ async function updateNowPlayingDisplay(meta, fallbackLabel, opts){
   var currentArtKey = nowPlayingArtCompareKey(currentArt);
   var nextArtKey = nowPlayingArtCompareKey(nextArt);
   var animateArt = !!(options.animateArt && npArt && currentArtKey && nextArtKey && currentArtKey !== nextArtKey);
-  setNowPlayingArtSrc(nextArt, {animate: animateArt, duration: 220});
+  setNowPlayingArtSrc(nextArt, {animate: animateArt, duration: 325});
   nowPlayingDisplayedArtIdentity = nextIdentity;
   setPlaybackPillMetadata(m, fallbackLabel);
 }
