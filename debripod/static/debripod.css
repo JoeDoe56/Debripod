@@ -1867,6 +1867,11 @@
       transition:transform var(--playbackPillFadeMs) cubic-bezier(.22,.8,.24,1);
       will-change:transform;
     }
+    /* The hidden info pill keeps its flow slot while its glass fades. Move the
+       wheel through that slot so the visible gaps remain balanced (tall layout only). */
+    .ipodStage:not(.layoutExpanded):has(.infoPill.infoPillHidden) .wheelZone{
+      transform:translateY(calc(-.5 * (var(--infoPillHeight) + var(--stageGap))));
+    }
     .debripodInlineStatus{
       position:absolute;
       z-index:50;
