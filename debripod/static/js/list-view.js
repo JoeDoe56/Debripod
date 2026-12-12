@@ -605,6 +605,16 @@
 
   function renderList(options){
     const renderOptions = options || {};
+    // A new page (items changed, not a scroll or an in-place row update) swaps the
+    // whole list in one blurReplace instead of every row animating its own text.
+    const overlays = window.LiquidGlassOverlays;
+    if(!renderOptions.inPageTransition && overlays && typeof overlays.replace === "function" && libList &&
+      !renderOptions.virtualScroll && !renderOptions.rowMutation && libList.childElementCount &&
+      libList._dpRenderedItemsVersion != null && libList._dpRenderedItemsVersion !== state.itemsVersion){
+      let rendered = false;
+      try{ overlays.replace(libList, ()=>{ rendered = true; renderList(Object.assign({}, renderOptions, {inPageTransition:true})); }); }catch(e){}
+      if(rendered) return;
+    }
     const virtual = listVirtualWindow();
     const previousWindow=libList && libList._dpLastVirtualWindow;
     const reuse=!!(renderOptions.virtualScroll && libList._dpRenderedItemsVersion===state.itemsVersion);

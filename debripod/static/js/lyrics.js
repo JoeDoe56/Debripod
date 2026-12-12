@@ -93,8 +93,21 @@
       status.textContent = value;
       status.hidden = !value;
     }
+    // The whole lyrics block changes in one blurReplace (sfgl), not line by line.
+    function swapContent(fn){
+      const overlays = env.LiquidGlassOverlays;
+      if(overlays && typeof overlays.replace === "function"){
+        let ran = false;
+        try{ overlays.replace(content, ()=>{ ran = true; fn(); }); }catch(e){}
+        if(ran) return;
+      }
+      fn();
+    }
     function render(data){
       if(!ensure()) return;
+      swapContent(() => renderLines(data));
+    }
+    function renderLines(data){
       lines = parseLrc(data && data.syncedLyrics);
       active = -2;
       if(scrollSettleTimer) env.clearTimeout(scrollSettleTimer);
@@ -150,7 +163,7 @@
       userGestureUntil = 0;
       autoScrollTarget = null;
       if(!ensure()) return;
-      content.replaceChildren();
+      swapContent(() => content.replaceChildren());
       if(!meta.title || !meta.artist){ render(null); return; }
       if(cache.has(key)){ render(cache.get(key)); return; }
       showMessage("Finding lyrics…");

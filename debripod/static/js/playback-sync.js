@@ -430,7 +430,7 @@
       if(!on && DebriPod.lyrics) DebriPod.lyrics.setOpen(false);
       if(on && DebriPod.rowSystem) DebriPod.rowSystem.setPanelOpen(false);
     }
-    const fadeMs = 220;
+    const fadeMs = 570;
     const opts = options && typeof options === "object" ? options : {};
     if(npPageFadeTarget === !!on && !opts.immediate){
       if(on && Object.prototype.hasOwnProperty.call(opts, "explicit")) state.nowPlayingPathActive = !!opts.explicit;
@@ -470,7 +470,7 @@
         setInfoPillControlMode("progress", "now playing active");
         return;
       }
-      try{ nowPlaying.classList.remove("npPageActive"); }catch(e){}
+      try{ nowPlaying.classList.remove("npPageActive", "npPageLeaving"); }catch(e){}
       updateVisualizerState();
       scheduleLiquidGlassSnapshot("now playing entering", true);
       setTimeout(()=>{
@@ -498,12 +498,13 @@
       try{ if(typeof restoreListRenderingAfterNowPlaying === "function") restoreListRenderingAfterNowPlaying(); }catch(e){}
       try{ if(typeof stopNowPlayingArtTextureLoop === "function") stopNowPlayingArtTextureLoop(); }catch(e){}
       if(!playbackPillsPinned) hidePlaybackPillsImmediate("now playing leaving", false);
-      try{ nowPlaying.classList.remove("npPageActive"); }catch(e){}
+      try{ nowPlaying.classList.add("npPageLeaving"); nowPlaying.classList.remove("npPageActive"); }catch(e){}
       scheduleLiquidGlassSnapshot("now playing leaving", true);
       const finishHide = ()=>{
         try{
           if(fadeToken !== npPageFadeToken) return;
           nowPlaying.style.display = "none";
+          nowPlaying.classList.remove("npPageLeaving");
           resetNowPlayingLayout();
           try{ setHeader(); }catch(e){}
           scheduleLiquidGlassSnapshot("now playing hidden", true);

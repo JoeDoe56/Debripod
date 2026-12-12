@@ -2629,7 +2629,7 @@ async function libDoSearch(engine, q){
     const cur = document.getElementById("npCur");
     const tech = document.getElementById("npTech");
     const dur = document.getElementById("npDur");
-    if(pill){ pill.classList.remove("infoPillHidden"); pill.classList.add("rangeEditorFeedback"); pill.style.pointerEvents = "none"; }
+    if(pill){ pill.classList.remove("infoPillHidden"); pill.classList.add("rangeEditorFeedback"); pill.style.pointerEvents = "none"; pill.setAttribute("data-sf-transition-exempt", ""); }
     if(wrap) wrap.style.display = "block";
     if(fill) fill.style.width = (stateValue.progress * 100).toFixed(2) + "%";
     if(cur) cur.textContent = rangeEditorValueLabel(stateValue.value, view.rangeMeta);
@@ -2647,7 +2647,7 @@ async function libDoSearch(engine, q){
     const cur = document.getElementById("npCur");
     const tech = document.getElementById("npTech");
     const dur = document.getElementById("npDur");
-    if(pill){ pill.className = snapshot.pillClass; if(snapshot.pillStyle == null) pill.removeAttribute("style"); else pill.setAttribute("style", snapshot.pillStyle); }
+    if(pill){ pill.removeAttribute("data-sf-transition-exempt"); pill.className = snapshot.pillClass; if(snapshot.pillStyle == null) pill.removeAttribute("style"); else pill.setAttribute("style", snapshot.pillStyle); }
     if(wrap){ if(snapshot.wrapStyle == null) wrap.removeAttribute("style"); else wrap.setAttribute("style", snapshot.wrapStyle); }
     if(fill){ if(snapshot.fillStyle == null) fill.removeAttribute("style"); else fill.setAttribute("style", snapshot.fillStyle); }
     if(cur) cur.textContent = snapshot.cur;

@@ -1412,13 +1412,20 @@
        text-align: left;
        border-radius: var(--screenInnerRadius);
        z-index:120;
+       /* blurReplace (same timing as sfgl content transitions): enters blurred,
+          slightly small and transparent and sharpens; leaves growing and blurring. */
        opacity: 0;
-       transform: translateY(10px);
-       transition: opacity .22s ease, transform .22s ease;
+       filter: blur(6px);
+       transform: scale(.96);
+       transition: opacity .57s linear, filter .57s linear, transform .57s linear;
        pointer-events: none;
      }
+    .nowPlaying.npPageLeaving{
+      transform: scale(1.04);
+    }
     .nowPlaying.npPageActive{
       opacity: 1;
+      filter: none;
       transform: none;
       pointer-events: auto;
     }
