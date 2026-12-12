@@ -24,7 +24,9 @@ function load(){
   const context = {window, Promise, Date, setTimeout:setTimer, clearTimeout:clearTimer};
   vm.createContext(context);
   vm.runInContext(source, context, {filename:sourcePath});
-  return {transport:window.DebriPod.playbackTransport, levels, setTime:(value)=>{now=value;}};
+  // Runs the timers that are pending now (not ones they schedule).
+  const runTimers = ()=>{ const due = [...timers.entries()]; due.forEach(([id])=>timers.delete(id)); due.forEach(([, fn])=>fn()); };
+  return {transport:window.DebriPod.playbackTransport, levels, setTime:(value)=>{now=value;}, runTimers, timers};
 }
 
 function media(){
@@ -123,4 +125,49 @@ test("a stale rejected play promise cannot cancel a newer pause", async () => {
   assert.equal(transport.isPaused(audio),true);
   transport.testing.tick(audio,state,state.startedAt+260);
   assert.equal(audio.paused,true);
+});
+
+test("resume still ramps up when play() never settles but the element is playing", () => {
+  const {transport, runTimers} = load();
+  const audio = media(); audio.paused = true;
+  audio.play = ()=>{ audio.paused = false; return new Promise(()=>{}); };
+  transport.resume(audio);
+  const state = transport.testing.states.get(audio);
+  assert.equal(audio.playbackRate, .25);
+  runTimers(); // fallback fires: element is playing, so the ramp starts
+  transport.testing.tick(audio, state, state.startedAt + 260);
+  assert.equal(audio.playbackRate, 1);
+  assert.equal(state.level, 1);
+  assert.equal(transport.isPaused(audio), false);
+});
+
+test("resume gives up and restores rate and level when the element never starts", () => {
+  const {transport, levels, runTimers, timers} = load();
+  const audio = media(); audio.paused = true;
+  audio.play = ()=>new Promise(()=>{}); // stays paused, promise pending
+  transport.resume(audio);
+  runTimers(); // fallback: still paused, nothing yet; give-up timer also due in this batch
+  assert.equal(timers.size, 0);
+  assert.equal(transport.testing.states.get(audio), undefined);
+  assert.equal(audio.playbackRate, 1);
+  assert.equal(levels.at(-1)[1], 1);
+});
+
+test("a finished pause is dropped when the element is played outside the transport", () => {
+  const {transport, levels} = load();
+  const audio = media();
+  transport.pause(audio);
+  const state = transport.testing.states.get(audio);
+  transport.testing.tick(audio, state, state.startedAt + 260);
+  assert.equal(audio.paused, true);
+  assert.equal(audio.playbackRate, .25);
+  audio.paused = false; // e.g. lock screen or another control called play() directly
+  assert.equal(transport.isPaused(audio), false);
+  assert.equal(audio.playbackRate, 1);
+  assert.equal(levels.at(-1)[1], 1);
+  // The next pause ramps again instead of being swallowed.
+  assert.equal(transport.pause(audio), true);
+  const next = transport.testing.states.get(audio);
+  assert.notEqual(next, state);
+  assert.equal(next.phase, "slowing");
 });

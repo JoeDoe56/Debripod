@@ -3,6 +3,11 @@
 
   const DURATION_MS = 260;
   const SLOW_RATE_RATIO = 0.25;
+  // play() promises can resolve late or never (seen in WebKit after rate changes). The speed-up ramp
+  // starts on the first of: promise resolved, "playing" event, or this fallback while the element plays.
+  const PLAY_START_FALLBACK_MS = 350;
+  // If the element still hasn't started by then, give up and restore normal rate and level.
+  const PLAY_GIVE_UP_MS = 3000;
   const states = new WeakMap();
 
   function number(value, fallback){
@@ -136,8 +141,17 @@
     return state;
   }
 
+  // A finished pause leaves the element at the slow rate with the level at 0. If something played it
+  // outside the transport (another control, the OS, a browser quirk), drop that state so it is audible.
+  function dropStalePause(media){
+    const state = states.get(media);
+    if(state && state.phase === "paused" && media && !media.paused){ cancel(media); return true; }
+    return false;
+  }
+
   function pause(media){
     if(!media) return false;
+    dropStalePause(media);
     const state = states.get(media);
     if(state && state.intendedPaused) return true;
     if(media.paused && !state) return false;
@@ -152,15 +166,33 @@
     if(state && !state.intendedPaused && !media.paused) return false;
     const next = makeState(media, false);
     const generation = next.generation;
+    const current = ()=>states.get(media) === next && next.generation === generation;
+    let started = false;
+    let fallbackTimer = null;
+    let giveUpTimer = null;
+    const onPlaying = ()=>start();
+    function cleanup(){
+      try{ if(fallbackTimer != null) clearTimeout(fallbackTimer); }catch(error){}
+      try{ if(giveUpTimer != null) clearTimeout(giveUpTimer); }catch(error){}
+      fallbackTimer = giveUpTimer = null;
+      try{ if(media.removeEventListener) media.removeEventListener("playing", onPlaying); }catch(error){}
+    }
+    function start(){
+      if(started) return;
+      if(!current()){ cleanup(); return; }
+      started = true;
+      cleanup();
+      next.startedAt = clock();
+      next.rotationWaiting = false;
+      tick(media, next, next.startedAt, generation);
+    }
     let result = null;
     try{ result = media.play ? media.play() : null; }catch(error){ cancel(media); return false; }
     if(result && typeof result.then === "function"){
-      result.then(()=>{
-        if(states.get(media) !== next || next.generation !== generation) return;
-        next.startedAt = clock();
-        next.rotationWaiting = false;
-        tick(media, next, next.startedAt, generation);
-      }).catch(()=>{ if(states.get(media) === next && next.generation === generation) cancel(media); });
+      try{ if(media.addEventListener) media.addEventListener("playing", onPlaying); }catch(error){}
+      try{ fallbackTimer = setTimeout(()=>{ fallbackTimer = null; if(!media.paused) start(); }, PLAY_START_FALLBACK_MS); }catch(error){}
+      try{ giveUpTimer = setTimeout(()=>{ giveUpTimer = null; if(started) return; if(!current()){ cleanup(); return; } if(!media.paused) start(); else { cleanup(); cancel(media); } }, PLAY_GIVE_UP_MS); }catch(error){}
+      result.then(start).catch(()=>{ if(!started && current()){ cleanup(); cancel(media); } });
     }else{
       next.startedAt = clock();
       next.rotationWaiting = false;
@@ -212,11 +244,12 @@
   }
 
   function isPaused(media){
+    dropStalePause(media);
     const state = states.get(media);
     return state ? !!state.intendedPaused : !!(media && media.paused);
   }
 
-  const api = {pause, resume, toggle, cancel, isPaused, visualizerLevel, visualizerTime, duration:DURATION_MS, testing:{states, tick, constants:{DURATION_MS, SLOW_RATE_RATIO}}};
+  const api = {pause, resume, toggle, cancel, isPaused, visualizerLevel, visualizerTime, duration:DURATION_MS, testing:{states, tick, constants:{DURATION_MS, SLOW_RATE_RATIO, PLAY_START_FALLBACK_MS, PLAY_GIVE_UP_MS}}};
   root.DebriPod = root.DebriPod || {};
   root.DebriPod.playbackTransport = api;
 })(window);
