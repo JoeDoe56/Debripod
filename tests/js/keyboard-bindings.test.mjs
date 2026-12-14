@@ -16,10 +16,10 @@ function allActions() {
 }
 
 test("Shift+W/A/D/Space hold the touch hold controls; plain keys keep taps", () => {
-  assert.deepEqual(resolveKeyboardBinding("W", {shift: true}), {type: "hold", control: "top"});
-  assert.deepEqual(resolveKeyboardBinding("a", {shift: true}), {type: "hold", control: "left"});
-  assert.deepEqual(resolveKeyboardBinding("D", {shift: true}), {type: "hold", control: "right"});
-  assert.deepEqual(resolveKeyboardBinding(" ", {shift: true}), {type: "hold", control: "bottom"});
+  assert.deepEqual(resolveKeyboardBinding("W", {shift: true}), {type: "chord_start", key: "w", control: "top"});
+  assert.deepEqual(resolveKeyboardBinding("a", {shift: true}), {type: "chord_start", key: "a", control: "left"});
+  assert.deepEqual(resolveKeyboardBinding("D", {shift: true}), {type: "chord_start", key: "d", control: "right"});
+  assert.deepEqual(resolveKeyboardBinding(" ", {shift: true}), {type: "chord_start", key: " ", control: "bottom"});
   assert.deepEqual(resolveKeyboardBinding("w", {}), {type: "tap", control: "top"});
   assert.deepEqual(resolveKeyboardBinding(" ", {}), {type: "tap", control: "bottom"});
 });
@@ -40,13 +40,8 @@ test("while action mode is open, Shift+W/A/D/Space pick and Escape cancels", () 
   assert.equal(resolveKeyboardBinding("Escape", {actionOpen: false}), null);
 });
 
-test("Z, C, X and F toggle once per press and ignore repeats", () => {
-  assert.deepEqual(resolveKeyboardBinding("z", {}), {type: "toggle", name: "lyrics"});
-  assert.deepEqual(resolveKeyboardBinding("C", {}), {type: "toggle", name: "info_panel"});
-  assert.deepEqual(resolveKeyboardBinding("x", {}), {type: "toggle", name: "random"});
-  assert.deepEqual(resolveKeyboardBinding("F", {}), {type: "toggle", name: "fullscreen"});
-  assert.equal(resolveKeyboardBinding("z", {repeat: true}), null);
-  assert.equal(resolveKeyboardBinding("f", {repeat: true}), null);
+test("Z, C, X and F are no longer standalone bindings", () => {
+  for (const key of ["z", "C", "x", "F", "f"]) assert.equal(resolveKeyboardBinding(key, {}), null);
 });
 
 test("keyboard action mode picks the action in the chosen direction exactly once", () => {

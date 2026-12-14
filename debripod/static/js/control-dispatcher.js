@@ -52,11 +52,18 @@
     left: "open_history",
   });
 
-  // Keyboard bindings. Shift+W/A/D/Space hold the same controls as a 320 ms
-  // touch hold. Shift+S opens the centre action mode; while Shift is held,
-  // W/A/D/Space pick the action in that direction. Plain keys keep their taps.
+  // Keyboard bindings. Shift + W/A/D/Space alone runs that side's hold action
+  // after 320 ms. Shift+S opens the centre action mode; while Shift
+  // is held, W/A/D/Space pick the action in that direction. Shift + key1, then
+  // key2 while key1 is still held, runs the swipe-in action from key1's side
+  // toward key2's (SHIFT_CHORDS). Plain keys keep their taps.
   const SHIFT_HOLD_KEYS = Object.freeze({w: "top", a: "left", d: "right", " ": "bottom"});
-  const TOGGLE_KEYS = Object.freeze({z: "lyrics", c: "info_panel", x: "random", f: "fullscreen"});
+  const SHIFT_CHORDS = Object.freeze({
+    "a>s": {type: "toggle", name: "lyrics"},
+    "d>s": {type: "toggle", name: "info_panel"},
+    "w>s": {type: "toggle", name: "fullscreen"},
+    " >s": {type: "toggle", name: "random"},
+  });
   const PLAIN_TAP_KEYS = Object.freeze({
     w: "top", W: "top", Backspace: "top",
     a: "left", A: "left",
@@ -70,24 +77,57 @@
     return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
   }
 
+  function chordKeyName(key){
+    const k = String(key || "");
+    return k.length === 1 ? k.toLowerCase() : k;
+  }
+
   function resolveKeyboardBinding(key, flags){
     const f = flags || {};
     if(f.ctrl || f.alt || f.meta) return null;
     const k = String(key || "");
-    const lower = k.length === 1 ? k.toLowerCase() : k;
+    const lower = chordKeyName(k);
+    if(f.shift && !f.actionOpen && f.chordFirst){
+      if(f.repeat) return null;
+      return ownValue(SHIFT_CHORDS, f.chordFirst + ">" + lower);
+    }
     if(f.shift){
       if(lower === "s") return f.repeat ? null : {type: "action_open"};
       const shiftControl = ownValue(SHIFT_HOLD_KEYS, lower);
       if(shiftControl){
         if(f.repeat) return null;
-        return f.actionOpen ? {type: "action_pick", position: shiftControl} : {type: "hold", control: shiftControl};
+        return f.actionOpen ? {type: "action_pick", position: shiftControl} : {type: "chord_start", key: lower, control: shiftControl};
       }
     }
     if(k === "Escape") return f.actionOpen ? {type: "action_cancel"} : null;
-    const toggle = ownValue(TOGGLE_KEYS, lower);
-    if(toggle) return f.repeat ? null : {type: "toggle", name: toggle};
     const control = ownValue(PLAIN_TAP_KEYS, k);
     return control ? {type: "tap", control} : null;
+  }
+
+  // Tracks the one held Shift+direction key. The caller runs its hold action
+  // if it is still held after 320 ms. If a second key is pressed while it is
+  // still held, that key decides: a chord runs, anything else runs nothing,
+  // and no hold follows.
+  function createShiftChord(){
+    let first = null;
+    return {
+      keydown(key, flags){
+        const f = flags || {};
+        const name = chordKeyName(key);
+        if(f.repeat && first && name === first.key) return null;
+        const pending = first;
+        first = null;
+        const binding = resolveKeyboardBinding(key, Object.assign({}, f, {chordFirst: pending ? pending.key : ""}));
+        if(binding && binding.type === "chord_start") first = {key: binding.key, control: binding.control};
+        return binding;
+      },
+      keyup(key){
+        if(!first || chordKeyName(key) !== first.key) return false;
+        first = null;
+        return true;
+      },
+      clear(){ first = null; },
+    };
   }
 
   function clampSelectionIndex(index, delta, length){
@@ -229,5 +269,5 @@
     return {context, dispatch, execute, resolveControlCommand};
   }
 
-  return {TAP_TABLE, HOLD_TABLE, clampSelectionIndex, resolveControlCommand, resolveKeyboardBinding, createBrowserControlDispatcher};
+  return {TAP_TABLE, HOLD_TABLE, clampSelectionIndex, resolveControlCommand, resolveKeyboardBinding, createShiftChord, createBrowserControlDispatcher};
 });

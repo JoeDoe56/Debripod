@@ -69,7 +69,7 @@
       tabKeyButton.textContent = "T";
       tabKeyButton.setAttribute("aria-label", "Next log tab");
       tabKeyButton.style.touchAction = "manipulation";
-      tabKeyButton.addEventListener("click", cycleTab);
+      tabKeyButton.addEventListener("click", tapTabKey);
       document.body.appendChild(tabKeyButton);
     }
     if(!overlay){
@@ -131,6 +131,8 @@
     paintTabs();
     updateText();
   }
+  // The T button (tall layout) and the T key (wide layout) share this.
+  function tapTabKey(){ cycleTab(); }
   let activeTab = "perf";
   let tabBar = null;
   let tabButtons = {};
@@ -378,7 +380,7 @@
     const target = event.target;
     if(target && (target.isContentEditable || (target.closest && target.closest("input,textarea,select,[contenteditable='true']")))) return;
     event.preventDefault();
-    if(keyName === "p") toggleOverlay(); else cycleTab();
+    if(keyName === "p") toggleOverlay(); else tapTabKey();
   });
   root.performanceOverlay = {refresh, toggle:toggleOverlay, testing:{tapButton, reportSample, getStyle:()=>styleTable, activeTab:()=>activeTab, setTab:(c)=>{ if(TAB_ORDER.includes(c)) activeTab = c; }, levelColour}};
 })();

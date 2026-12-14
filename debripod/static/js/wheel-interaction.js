@@ -126,6 +126,10 @@
     }
   }
 
+  function isHoverMove(event) {
+    return !!event && event.pointerType === "mouse" && !event.buttons;
+  }
+
   function requestFullscreen(win){
     try{
       if(win && typeof win.forceFullscreenOn === "function") return Promise.resolve(win.forceFullscreenOn()).catch(()=>false);
@@ -583,6 +587,8 @@
         // Ordinary wheel rotation transfers capture from a directional hit
         // region to the wheel. That is still the same owned interaction.
         if(type === "lostpointercapture" && shouldIgnoreLostPointerCapture(wheel, event)) return;
+        // A mouse with no button held is only hovering; it must not turn the wheel.
+        if(type === "pointermove" && isHoverMove(event)) return;
         const point = { x: event.clientX, y: event.clientY };
         const rect = wheel.getBoundingClientRect();
         const pointerDetails = {pointerId: event.pointerId};
@@ -604,5 +610,5 @@
     return interaction;
   }
 
-  return { STATES, ACTION_POSITIONS, createInteraction, attach, edgeFor, actionForPoint, shouldIgnoreLostPointerCapture, requestFullscreen, triggerRandom };
+  return { STATES, ACTION_POSITIONS, createInteraction, attach, edgeFor, actionForPoint, shouldIgnoreLostPointerCapture, isHoverMove, requestFullscreen, triggerRandom };
 });

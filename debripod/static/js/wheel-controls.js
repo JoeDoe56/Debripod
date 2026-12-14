@@ -25,6 +25,21 @@
       }
     });
   }
+  var keyboardChord = null;
+  var keyboardHoldTimer = 0;
+  function cancelKeyboardHold(){
+    if(keyboardHoldTimer) clearTimeout(keyboardHoldTimer);
+    keyboardHoldTimer = 0;
+  }
+  // Shift + key1 runs its hold action after 320 ms unless a chord key arrives first.
+  function startKeyboardHold(control){
+    cancelKeyboardHold();
+    keyboardHoldTimer = setTimeout(()=>{
+      keyboardHoldTimer = 0;
+      if(keyboardChord) keyboardChord.clear();
+      dispatchControl("hold", control).catch(()=>{});
+    }, 320);
+  }
   function keyboardWheel(){ return (window.DebriPod && DebriPod.wheelInteraction) || null; }
   function keyboardActionOpen(){
     const w = keyboardWheel();
@@ -400,6 +415,8 @@
   }, {passive:false});
 
   wheel.addEventListener("pointermove", (ev)=>{
+    // A mouse with no button held is only hovering; it must not turn the wheel.
+    if(ev.pointerType === "mouse" && !ev.buttons) return;
     moveWheelRotationPointer(ev);
   }, {passive:false});
 
@@ -468,11 +485,17 @@
     try{ if(isLibraryTabActive()) pathPillActivity(false); }catch(e){}
 
     const api = window.DebriPod && DebriPod.controlDispatcherApi;
-    const binding = api && api.resolveKeyboardBinding ? api.resolveKeyboardBinding(ev.key, {
+    if(!keyboardChord && api && api.createShiftChord) keyboardChord = api.createShiftChord();
+    const keyFlags = {
       shift:ev.shiftKey, ctrl:ev.ctrlKey, alt:ev.altKey, meta:ev.metaKey, repeat:ev.repeat, actionOpen:keyboardActionOpen(),
-    }) : null;
+    };
+    // A new key press (not auto-repeat) ends a pending Shift hold; a chord key decides below.
+    if(!ev.repeat) cancelKeyboardHold();
+    const binding = keyboardChord ? keyboardChord.keydown(ev.key, keyFlags) : (api && api.resolveKeyboardBinding ? api.resolveKeyboardBinding(ev.key, keyFlags) : null);
     if(!binding) return;
     ev.preventDefault();
+    // Shift + direction starts a chord; its hold runs after 320 ms unless a chord key arrives first.
+    if(binding.type === "chord_start"){ startKeyboardHold(binding.control); return; }
     if(binding.type === "hold"){ dispatchControl("hold", binding.control).catch(()=>{}); return; }
     if(binding.type === "toggle"){ runKeyboardToggle(binding.name); return; }
     if(binding.type === "action_open"){ const kbWheel = keyboardWheel(); if(kbWheel) kbWheel.beginKeyboardAction(); return; }
@@ -487,6 +510,9 @@
 
   window.addEventListener("keyup", (ev)=>{
     if(ev.key === "q" || ev.key === "Q" || ev.key === "e" || ev.key === "E") cancelSelectionStepQueue();
+    // Releasing the chord key before 320 ms cancels its hold; releasing Shift ends the chord.
+    if(keyboardChord && keyboardChord.keyup(ev.key)) cancelKeyboardHold();
+    if(ev.key === "Shift"){ cancelKeyboardHold(); if(keyboardChord) keyboardChord.clear(); }
     // Releasing Shift without a pick cancels keyboard action mode.
     if(ev.key === "Shift"){ const kbWheel = keyboardWheel(); if(kbWheel) kbWheel.cancelKeyboardAction("shift_released"); }
   }, {passive:true});
