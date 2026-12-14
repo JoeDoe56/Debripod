@@ -4,7 +4,6 @@
   // Each song is the HLS fMP4 plan from /api/playback/hls_source. Its init and segments are appended with
   // timestampOffset and appendWindow set so song N+1 starts at the exact end of song N, and the AAC
   // priming (edit list media_time) is trimmed. Only the element clock is used for playback.
-  const LEVEL_ORDER=["alac","flac","aac256","aac128","src"];
   const KEEP_BEHIND_SECONDS=30;
   // Behind the play position keep at most this many bytes (a 24/96 lossless song is 3-5 Mbit/s, and WebKit's
   // audio SourceBuffer is small), so the room goes to data ahead of the play position.
@@ -42,8 +41,9 @@
   // Lossless first, then AAC 256, AAC 128, source; the first whose MIME the browser can play wins.
   function chooseVariant(variants,supportedFn){
     const ok=v=>!!(v&&supportedFn(mimeFor(v.codecs)));
-    for(const name of LEVEL_ORDER){const v=variants.find(x=>x.name===name&&ok(x));if(v)return v;}
-    return variants.filter(ok).sort((a,b)=>b.bandwidth-a.bandwidth)[0]||null;
+    // The server lists levels in preference order (the source copied as it is first, then a lossless re-wrap, then
+    // AAC fallbacks), so the first one this browser decodes is the best one.
+    return variants.find(ok)||null;
   }
 
   function parseMedia(text,baseUrl){

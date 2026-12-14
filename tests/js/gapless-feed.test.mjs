@@ -83,7 +83,7 @@ test("parseMaster reads CODECS and BANDWIDTH per variant", () => {
   assert.equal(v[1].bandwidth, 280000);
 });
 
-test("chooseVariant prefers lossless, then aac256, and skips unsupported MIME types", () => {
+test("chooseVariant takes the first level in master order this browser decodes", () => {
   const variants = [
     {name:"alac", codecs:"alac", bandwidth:1},
     {name:"flac", codecs:"fLaC", bandwidth:1},

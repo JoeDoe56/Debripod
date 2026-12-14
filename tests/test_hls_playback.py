@@ -143,7 +143,7 @@ def test_non_matroska_without_cues_uses_encode_grid(ts_encode):
 def test_flac_plan_has_variants_on_frame_grid(tone_flac):
     plan = hls.build_plan(tone_flac)
     assert plan is not None and plan.kind == "audio"
-    assert [v.name for v in plan.variants] == ["alac", "flac", "aac256", "aac128"]
+    assert [v.name for v in plan.variants] == ["flac", "alac", "aac256", "aac128"]
     seg = 43 * 4096 / 44100          # 43 blocks of 4096 samples at 44.1 kHz
     assert plan.frag_seconds == pytest.approx(seg, abs=1e-9)
     assert plan.starts == pytest.approx([i * seg for i in range(6)], abs=1e-6)
@@ -152,9 +152,11 @@ def test_flac_plan_has_variants_on_frame_grid(tone_flac):
     assert alac.media_args[alac.media_args.index("-c:a") + 1] == "alac"
     flac = plan.variant("flac")
     assert flac.codecs == "fLaC" and flac.label == "FLAC"
-    assert flac.media_args[flac.media_args.index("-c:a") + 1] == "flac"
-    assert flac.media_args[flac.media_args.index("-frame_size") + 1] == "4096"
-    assert [v.label for v in plan.variants] == ["ALAC", "FLAC", "AAC 256", "AAC 128"]
+    # Copied when the source's fixed block fits the grid, else re-encoded with 4096-sample frames.
+    if flac.media_args[flac.media_args.index("-c:a") + 1] != "copy":
+        assert flac.media_args[flac.media_args.index("-c:a") + 1] == "flac"
+        assert flac.media_args[flac.media_args.index("-frame_size") + 1] == "4096"
+    assert [v.label for v in plan.variants] == ["FLAC", "ALAC", "AAC 256", "AAC 128"]
     assert plan.source_label == "FLAC 16/44.1"
 
 
@@ -474,31 +476,30 @@ def _assert_variants_on_grid(s):
 def test_mp3_source_ladder_labels_and_grid(hls_env, tmp_path):
     path = _make(tmp_path, "tone.mp3", TONE + ["-c:a", "libmp3lame", "-b:a", "320k"])
     plan = hls.build_plan(path)
-    assert [v.name for v in plan.variants] == ["alac", "flac", "aac256", "aacsrc", "aac128"]
-    listed = hls.listed_variants(plan, True)
-    assert [v.name for v in listed] == ["alac", "flac", "aac256", "aac128"]
-    assert [v.label for v in listed] == ["ALAC", "FLAC", "AAC 256", "AAC 128"]
-    assert [v.codecs for v in listed] == ["alac", "fLaC", "mp4a.40.2", "mp4a.40.2"]
-    ch = max(1, int(hls.probe_media(path).audio["channels"]))
-    assert plan.variant("alac").bandwidth == 1_000_000 * 44100 * ch // 96_000
+    # MP3 is copied as it is; AAC at the source bitrate covers browsers that can't decode MP3 in fMP4.
+    assert [v.name for v in plan.variants] == ["mp3", "aacsrc", "aac128"]
+    assert [v.label for v in plan.variants] == ["MP3 320", "AAC 320", "AAC 128"]
+    assert [v.codecs for v in plan.variants] == ["mp4a.6B", "mp4a.40.2", "mp4a.40.2"]
+    mp3 = plan.variant("mp3")
+    assert mp3.media_args[mp3.media_args.index("-c:a") + 1] == "copy"
+    # The grid holds whole MP3 (1152) and AAC (1024) frames.
+    assert plan.frag_seconds == pytest.approx(19 * 9216 / 44100, abs=1e-9)
     assert plan.source_label == "MP3 320"
     master = hls.master_playlist(plan, lambda p: p)
-    assert re.findall(r'CODECS="([^"]+)"', master) == [v.codecs for v in listed]
-    # Data saving off: an MP3 320 is offered only as AAC 320, never lower and never as a lossless re-wrap.
-    exact = hls.listed_variants(plan, False)
-    assert [(v.name, v.label) for v in exact] == [("aacsrc", "AAC 320")]
-    assert "aacsrc/index.m3u8" in hls.master_playlist(plan, lambda p: p, False)
+    assert re.findall(r'CODECS="([^"]+)"', master) == [v.codecs for v in plan.variants]
+    # Data saving off: the copy and AAC 320 only, never lower.
+    assert [v.name for v in hls.listed_variants(plan, False)] == ["mp3", "aacsrc"]
     assert "aac128/index.m3u8" not in hls.master_playlist(plan, lambda p: p, False)
     s = hls.session_for(path)
     hls_env.sessions.append(s)
-    assert _assert_variants_on_grid(s) == {"alac": 44100, "flac": 44100, "aac256": 44100, "aacsrc": 44100, "aac128": 44100}
+    assert _assert_variants_on_grid(s) == {"mp3": 44100, "aacsrc": 44100, "aac128": 44100}
 
 
 def test_data_saving_off_keeps_lossless_sources_lossless(hls_env, tmp_path):
     path = _make(tmp_path, "tone.flac", TONE + ["-c:a", "flac"])
     plan = hls.build_plan(path)
-    assert [v.name for v in hls.listed_variants(plan, False)] == ["alac", "flac"]
-    assert [v.name for v in hls.listed_variants(plan, True)] == ["alac", "flac", "aac256", "aac128"]
+    assert [v.name for v in hls.listed_variants(plan, False)] == ["flac", "alac"]
+    assert [v.name for v in hls.listed_variants(plan, True)] == ["flac", "alac", "aac256", "aac128"]
     master = hls.master_playlist(plan, lambda p: p, False)
     assert "aac" not in master.split("CODECS")[1] if "CODECS" in master else True
     assert "aac256/" not in master and "aac128/" not in master
@@ -508,7 +509,7 @@ def test_hires_flac_ladder_labels_and_grid(hls_env, tmp_path):
     path = _make(tmp_path, "hires96.flac", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=96000:duration=20",
                                             "-c:a", "flac", "-sample_fmt", "s32"])
     plan = hls.build_plan(path)
-    assert [v.name for v in plan.variants] == ["alac", "flac", "aac256", "aac128"]
+    assert [v.name for v in plan.variants] == ["flac", "alac", "aac256", "aac128"]
     assert plan.source_label == "FLAC 24/96"
     s = hls.session_for(path)
     hls_env.sessions.append(s)
@@ -533,7 +534,7 @@ def test_flac_multiple_of_441_keeps_rate_and_grid(hls_env, tmp_path, rate):
     path = _make(tmp_path, f"tone{rate}.flac", ["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={rate}:duration=20",
                                                "-c:a", "flac", "-sample_fmt", "s32"])
     plan = hls.build_plan(path)
-    assert [v.name for v in plan.variants] == ["alac", "flac", "aac256", "aac128"]
+    assert [v.name for v in plan.variants] == ["flac", "alac", "aac256", "aac128"]
     assert plan.frag_seconds == pytest.approx(43 * 4096 / 44100, abs=1e-9)
     for name in ("alac", "flac"):
         assert "-ar" not in plan.variant(name).media_args

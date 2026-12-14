@@ -54,6 +54,7 @@ LOSSLESS_AUDIO = {"flac", "alac", "wavpack", "ape", "tta", "truehd", "mlp"}
 DIRECT_VIDEO_EXTS = {".mp4", ".m4v", ".mov"}
 MATROSKA_EXTS = {".mkv", ".webm", ".mka"}
 AUDIO_BLOCK_SAMPLES = 4096    # a multiple of the AAC frame (1024) and of the ALAC frame (4096)
+MP3_BLOCK_SAMPLES = 9216      # a multiple of the MP3 frame (1152) and of the AAC frame (1024)
 
 _ffmpeg_path_provider: Callable[[], str] = lambda: "ffmpeg"
 _cache_dir_provider: Callable[[], str] = lambda: os.path.join(os.path.expanduser("~"), ".cache", "debripod-hls")
@@ -265,10 +266,10 @@ def _audio_plan_rate(sample_rate: int) -> int:
     return 44100 if sample_rate > 0 and sample_rate % 44100 == 0 else 48000
 
 
-def _audio_grid(duration: float, rate: int) -> Tuple[List[float], float]:
-    """Segment starts on a whole number of 4096-sample blocks, closest to AUDIO_SEGMENT_SECONDS."""
-    blocks = max(1, int(round(AUDIO_SEGMENT_SECONDS * rate / AUDIO_BLOCK_SAMPLES)))
-    seg = blocks * AUDIO_BLOCK_SAMPLES / float(rate)
+def _audio_grid(duration: float, rate: int, block: int = AUDIO_BLOCK_SAMPLES) -> Tuple[List[float], float]:
+    """Segment starts on a whole number of `block`-sample blocks, closest to AUDIO_SEGMENT_SECONDS."""
+    blocks = max(1, int(round(AUDIO_SEGMENT_SECONDS * rate / block)))
+    seg = blocks * block / float(rate)
     n = max(1, int(math.ceil(max(duration, 0.001) / seg - 1e-6)))
     return [round(i * seg, 9) for i in range(n)], seg
 
@@ -287,6 +288,20 @@ def _audio_source_label(a: dict, ac: str, bit_rate: int, rate: int) -> str:
         return name
     kbps = bit_rate // 1000
     return f"{name} {kbps}" if kbps else name
+
+
+def flac_fixed_block(path: str) -> int:
+    """The FLAC stream's block size when every frame has the same size (STREAMINFO min == max), else 0."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(64 * 1024)
+        i = head.find(b"fLaC")
+        if i < 0 or i + 12 > len(head):
+            return 0
+        lo, hi = struct.unpack(">HH", head[i + 8:i + 12])
+        return lo if lo == hi else 0
+    except OSError:
+        return 0
 
 
 def _keyframe_segments(keyframes: List[float], duration: float) -> List[float]:
@@ -341,7 +356,7 @@ def build_plan(path: str) -> Optional[Plan]:
     if not info.audio:
         return None
     # Ladder and names changed: a new key keeps caches built for the old layout from being reused.
-    key = hashlib.sha1((key + "|audio-grid-3").encode("utf-8")).hexdigest()
+    key = hashlib.sha1((key + "|audio-copy-1").encode("utf-8")).hexdigest()
     a = info.audio
     ac = str(a.get("codec_name") or "").lower()
     rate = _int(a.get("sample_rate"), 44100)
@@ -351,42 +366,53 @@ def build_plan(path: str) -> Optional[Plan]:
     maps = ["-map", "0:a:0", "-vn"]
     keep_rate = rate % plan_rate == 0
     rate_args = [] if keep_rate else ["-ar", str(plan_rate)]
-    lossy_src = ac != "aac" and ac not in LOSSLESS_AUDIO and not ac.startswith("pcm_")
-    # Lossless levels: lossy sources get about 1000 kb/s per stereo 48 kHz; lossless ones get at least 900 kb/s.
-    lossless_bw = 1_000_000 * rate * channels // 96_000 if lossy_src else max(src_rate, 900_000)
-    # ALAC compresses worse than FLAC (real tracks came out 1.4x larger), and players size their buffering by
-    # the declared rate. Declare the PCM rate, which ALAC stays under, so a lossless source is never under-reported.
-    alac_bw = lossless_bw
-    if not lossy_src:
-        bits = _int(a.get("bits_per_raw_sample"), 0) or _SAMPLE_BITS.get(str(a.get("sample_fmt") or ""), 0) or 24
-        out_rate = rate if keep_rate else plan_rate
-        alac_bw = max(lossless_bw, out_rate * channels * min(32, bits))
+    lossless_src = ac in LOSSLESS_AUDIO or ac.startswith("pcm_")
+    block = AUDIO_BLOCK_SAMPLES
     variants: List[Variant] = []
-    # The top level never loses data; lower AAC levels are network fallbacks. The first entry is where playback starts.
+    # Variants are listed in the order a player should prefer them: the source copied as it is first, then a
+    # lossless re-wrap for browsers that can't decode the source codec, then (data saving only) AAC fallbacks.
+    # exact: loses nothing against the source (offered with data saving off). saving: offered with it on.
     if ac == "aac":
         kbps = src_rate // 1000
         variants.append(Variant("src", max(src_rate, 128_000), "mp4a.40.2",
                                 maps + ["-c:a", "copy", "-bsf:a", "aac_adtstoasc"],
                                 label=f"AAC {kbps}" if kbps else "AAC", exact=True))
-    else:
-        if ac == "alac" and keep_rate:
-            alac = maps + ["-c:a", "copy"]
+        if src_rate > 160_000:
+            variants.append(Variant("aac128", 140_000, "mp4a.40.2", maps + _aac_args(128, plan_rate), label="AAC 128"))
+    elif lossless_src:
+        bits = _int(a.get("bits_per_raw_sample"), 0) or _SAMPLE_BITS.get(str(a.get("sample_fmt") or ""), 0) or 24
+        out_rate = rate if keep_rate else plan_rate
+        pcm_bw = out_rate * channels * min(32, bits)
+        flac_bw = max(src_rate, 900_000) if ac == "flac" else max(900_000, pcm_bw * 7 // 10)
+        fixed = flac_fixed_block(path) if ac == "flac" else 0
+        if fixed and AUDIO_BLOCK_SAMPLES % fixed == 0 and keep_rate:
+            flac = Variant("flac", flac_bw, "fLaC", maps + ["-c:a", "copy"], label="FLAC")
         else:
-            alac = maps + ["-c:a", "alac"] + rate_args
-        variants.append(Variant("alac", alac_bw, "alac", alac, label="ALAC", exact=not lossy_src))
-        # A fixed frame size keeps FLAC frames on the 4096-sample grid (variable frames would not).
-        flac = maps + ["-c:a", "flac", "-frame_size", "4096"] + rate_args
-        # FLAC stays with ALAC when data saving is off: browsers that can't decode ALAC (Chromium MSE) use it.
-        variants.append(Variant("flac", lossless_bw, "fLaC", flac, label="FLAC", exact=not lossy_src))
+            # A fixed frame size keeps FLAC frames on the 4096-sample grid (variable frames would not).
+            flac = Variant("flac", flac_bw, "fLaC", maps + ["-c:a", "flac", "-frame_size", "4096"] + rate_args, label="FLAC")
+        alac_args = maps + (["-c:a", "copy"] if ac == "alac" and keep_rate else ["-c:a", "alac"] + rate_args)
+        # Declared at the PCM rate, which ALAC stays under, so players never under-plan their buffering.
+        alac = Variant("alac", max(flac_bw, pcm_bw), "alac", alac_args, label="ALAC")
+        for v in ([alac, flac] if ac == "alac" else [flac, alac]):
+            v.exact = True
+            variants.append(v)
         variants.append(Variant("aac256", 280_000, "mp4a.40.2", maps + _aac_args(256, plan_rate), label="AAC 256"))
-    if lossy_src:
-        # Data saving off: a lossy source gets one AAC level at its own bitrate (MP3 320 -> AAC 320), nothing lower.
-        src_k = min(320, max(128, int(math.ceil((src_rate or 320_000) / 32_000.0)) * 32))
-        variants.append(Variant("aacsrc", src_k * 1000 + src_k * 1000 // 10, "mp4a.40.2", maps + _aac_args(src_k, plan_rate),
-                                label=f"AAC {src_k}", saving=False, exact=True))
-    if not (ac == "aac" and 0 < src_rate <= 160_000):
         variants.append(Variant("aac128", 140_000, "mp4a.40.2", maps + _aac_args(128, plan_rate), label="AAC 128"))
-    starts, seg = _audio_grid(info.duration, plan_rate)
+    else:
+        src_k = min(320, max(128, int(math.ceil((src_rate or 320_000) / 32_000.0)) * 32))
+        if ac == "mp3" and rate == plan_rate:
+            # MP3 is copied into fMP4; the grid uses blocks that hold whole MP3 and AAC frames.
+            block = MP3_BLOCK_SAMPLES
+            kbps = src_rate // 1000
+            variants.append(Variant("mp3", max(src_rate, 128_000), "mp4a.6B", maps + ["-c:a", "copy"],
+                                    label=f"MP3 {kbps}" if kbps else "MP3", exact=True))
+        # Other lossy codecs no browser plays everywhere (Vorbis, Opus, WMA): AAC at the source bitrate. For MP3
+        # this is the level used where MP3 in fMP4 can't be decoded.
+        variants.append(Variant("aacsrc", src_k * 1000 + src_k * 100, "mp4a.40.2", maps + _aac_args(src_k, plan_rate),
+                                label=f"AAC {src_k}", exact=True))
+        if src_k > 160:
+            variants.append(Variant("aac128", 140_000, "mp4a.40.2", maps + _aac_args(128, plan_rate), label="AAC 128"))
+    starts, seg = _audio_grid(info.duration, plan_rate, block)
     source_label = _audio_source_label(a, ac, src_rate, rate)
     return Plan(key, path, "audio", starts, info.duration, variants, frag_seconds=seg, source_label=source_label)
 
