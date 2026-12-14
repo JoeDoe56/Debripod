@@ -115,3 +115,21 @@ test("readBoxes walks sizes and rejects truncated boxes", () => {
   const bad = new Uint8Array([0,0,0,99, 0x66,0x72,0x65,0x65]).buffer;
   assert.equal(T.readBoxes(new DataView(bad), 0, bad.byteLength).length, 0);
 });
+
+test("behindSeconds keeps fewer seconds behind for high-bitrate songs, within 5..30 s", () => {
+  assert.equal(T.behindSeconds(null), T.KEEP_BEHIND_SECONDS);
+  assert.equal(T.behindSeconds({bps:0}), T.KEEP_BEHIND_SECONDS);
+  // 128 kbit/s AAC: 16 kB/s -> capped at 30 s
+  assert.equal(T.behindSeconds({bps:16000}), 30);
+  // 5 Mbit/s lossless: 625 kB/s -> 3 MB / 625 kB/s = 4.8 s, floored to 5 s
+  assert.equal(T.behindSeconds({bps:625000}), 5);
+  // 3.2 Mbit/s ALAC: 400 kB/s -> 7.5 s
+  assert.equal(T.behindSeconds({bps:400000}), T.KEEP_BEHIND_BYTES / 400000);
+});
+
+test("aheadSeconds shrinks after a full buffer but never below the minimum", () => {
+  assert.equal(T.aheadSeconds({}), T.AHEAD_SECONDS);
+  assert.equal(T.aheadSeconds({aheadCap:12}), 12);
+  assert.equal(T.aheadSeconds({aheadCap:999}), T.AHEAD_SECONDS);
+  assert.ok(T.MIN_AHEAD_SECONDS > 0 && T.MIN_AHEAD_SECONDS < T.AHEAD_SECONDS);
+});

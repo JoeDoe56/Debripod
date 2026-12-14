@@ -6,6 +6,10 @@
   // priming (edit list media_time) is trimmed. Only the element clock is used for playback.
   const LEVEL_ORDER=["alac","flac","aac256","aac128","src"];
   const KEEP_BEHIND_SECONDS=30;
+  // Behind the play position keep at most this many bytes (a 24/96 lossless song is 3-5 Mbit/s, and WebKit's
+  // audio SourceBuffer is small), so the room goes to data ahead of the play position.
+  const KEEP_BEHIND_BYTES=3000000;
+  const MIN_AHEAD_SECONDS=8;
   const TICK_MS=100;
   const AAC_PRIMING_SAMPLES=1024;
   const BOUNDARY_EPSILON=0.0005;
@@ -305,10 +309,15 @@
     return at;
   }
   function segmentAt(rec,t){let k=0;for(let i=0;i<rec.segments.length;i++)if(rec.segments[i].start<=t+1e-6)k=i;return k;}
+  function aheadSeconds(s){return Math.min(AHEAD_SECONDS,(s&&s.aheadCap)||AHEAD_SECONDS);}
+  function behindSeconds(rec){
+    const bps=rec&&rec.bps;
+    return bps>0?Math.max(5,Math.min(KEEP_BEHIND_SECONDS,KEEP_BEHIND_BYTES/bps)):KEEP_BEHIND_SECONDS;
+  }
   function trimBehind(s,force){
     if(!s||!s.sb||!s.cur)return Promise.resolve();
     const now=feedAbs(s)-s.base;
-    const from=force?now-5:now-KEEP_BEHIND_SECONDS;
+    const from=force?now-5:now-behindSeconds(s.cur);
     if(!(from>0))return Promise.resolve();
     let start=0;
     try{if(s.sb.buffered.length)start=s.sb.buffered.start(0);}catch(e){}
@@ -346,13 +355,17 @@
       if(rec.nextSeg>=rec.segments.length){rec.complete=true;continue;}
       const seg=rec.segments[rec.nextSeg];
       const playAbs=s.anchor!=null?s.anchor:feedAbs(s);
-      if(rec.placed&&rec.startAbs+seg.start-playAbs>AHEAD_SECONDS)return;   // far enough ahead; the ticker calls again
+      if(rec.placed&&rec.startAbs+seg.start-playAbs>aheadSeconds(s))return;   // far enough ahead; the ticker calls again
       if(rec.placed){
         const a=rec.startAbs-s.base+seg.start,b=a+Math.min(seg.duration,Math.max(0,rec.durationSec-seg.start));
         if(rangeBuffered(s,a,b)){rec.nextSeg++;continue;}
       }
       const idx=rec.nextSeg;
-      const buf=await fetchBytes(seg.url,s.abort.signal);
+      // A segment the full buffer turned away is kept and appended once there is room, never fetched again.
+      const held=rec.held&&rec.held.idx===idx?rec.held.buf:null;
+      const buf=held||await fetchBytes(seg.url,s.abort.signal);
+      rec.held=null;
+      if(!held&&seg.duration>0){const bps=buf.byteLength/seg.duration;rec.bps=rec.bps?rec.bps*0.7+bps*0.3:bps;}
       if(!isCurrent(s)||pending(s)!==rec||rec.nextSeg!==idx)continue;
       if(s.lastInit!==rec){
         if(rec.mime!==s.mime){
@@ -374,7 +387,15 @@
           if(samples>0)rec.durationSec=samples/rec.rate;
         }
       }
-      await appendOne(s,buf,songWindow(s,rec));
+      try{await appendOne(s,buf,songWindow(s,rec));}
+      catch(e){
+        if(!(e&&e.name==="QuotaExceededError"))throw e;
+        // The browser's buffer is full even after trimming behind: hold the segment, look less far ahead, and
+        // let playback free room. No failure count, so no growing backoff and no refetch.
+        rec.held={idx,buf};
+        s.aheadCap=Math.max(MIN_AHEAD_SECONDS,Math.min(s.aheadCap||AHEAD_SECONDS,rec.startAbs+seg.start-playAbs-2));
+        return;
+      }
       if(rec.nextSeg===idx)rec.nextSeg=idx+1;
     }
   }
@@ -418,7 +439,7 @@
       try{if(s.onEnded)s.onEnded(s.cur.item);}catch(e){}
     }
     // Data at the play position was evicted (ManagedMediaSource may do that): fetch it again.
-    if(s.cur&&s.cur.placed&&!s.rebuilding){
+    if(s.cur&&s.cur.placed&&!s.rebuilding&&!s.seeking){
       const at=now-s.base,pos=now-s.cur.startAbs;
       if(pos>=0&&pos<s.cur.durationSec-0.3&&!rangeBuffered(s,at,at+0.3)){
         const k=segmentAt(s.cur,pos);
@@ -529,12 +550,26 @@
     const rec=s.cur;
     const t=Math.max(0,Math.min(rec.durationSec,Number(value)||0));
     const at=rec.startAbs+t-s.base;
-    if(!rangeBuffered(s,at,Math.min(at+0.3,rec.startAbs-s.base+rec.durationSec))){
-      rec.nextSeg=segmentAt(rec,t);rec.complete=false;s.retryAt=0;
+    const end=Math.min(at+0.3,rec.startAbs-s.base+rec.durationSec);
+    const gen=s.seekGen=(s.seekGen||0)+1;
+    if(rangeBuffered(s,at,end)){
+      s.anchor=null;s.seeking=null;
+      s.el.currentTime=at;kick(s);emit("seeked");return true;
     }
-    s.el.currentTime=at;
-    kick(s);
-    emit("seeked");return true;
+    // Not buffered: fetch from the target first and move the element only once the target is in. Setting
+    // currentTime earlier lands it outside the buffered range, where WebKit snaps to the buffered end.
+    rec.nextSeg=segmentAt(rec,t);rec.complete=false;rec.held=null;s.retryAt=0;s.failures=0;
+    s.anchor=rec.startAbs+t;s.seeking={position:t};
+    kick(s);emit("seeking");emit("timeupdate");
+    (async()=>{
+      const deadline=Date.now()+20000;
+      while(isCurrent(s)&&s.seekGen===gen&&!rangeBuffered(s,at,end)&&Date.now()<deadline)await delay(20);
+      if(!isCurrent(s)||s.seekGen!==gen)return;
+      s.anchor=null;s.seeking=null;
+      if(rangeBuffered(s,at,end))s.el.currentTime=at;
+      kick(s);emit("seeked");emit("timeupdate");
+    })();
+    return true;
   }
   function stop(){
     const s=state.session;state.session=null;stopTicker();
@@ -544,7 +579,8 @@
   function snapshot(){
     const s=state.session;
     if(!s||!s.cur)return null;
-    return {key:keyFor(s.cur.item),item:s.cur.item,position:Math.max(0,Math.min(s.cur.durationSec,feedAbs(s)-s.cur.startAbs)),duration:s.cur.durationSec,playing:!s.el.paused};
+    const pos=s.seeking?s.seeking.position:feedAbs(s)-s.cur.startAbs;
+    return {key:keyFor(s.cur.item),item:s.cur.item,position:Math.max(0,Math.min(s.cur.durationSec,pos)),duration:s.cur.durationSec,playing:!s.el.paused};
   }
   function takePrestarted(item){const s=state.session;return !!(s&&s.cur&&keyFor(s.cur.item)===keyFor(item));}
   function setVolume(value){state.volume=Math.max(0,Math.min(1,Number(value)||0));applyGain();return state.volume;}
@@ -581,6 +617,7 @@
 
   const testing={resolveUrl,mimeFor,parseMaster,chooseVariant,parseMedia,readBoxes,parseTiming,
     primingFor,exactDuration,songTiming,fragmentTicks,segmentAt,keyFor,AAC_PRIMING_SAMPLES,KEEP_BEHIND_SECONDS,AHEAD_SECONDS,
+    aheadSeconds,behindSeconds,KEEP_BEHIND_BYTES,MIN_AHEAD_SECONDS,
     session:()=>state.session,chain:()=>state.chain};
 
   const api={streams:true,supported,decode,start,scheduleNext,cancelNext,setGap,pause,resume,resumeContext,seek,stop,snapshot,
