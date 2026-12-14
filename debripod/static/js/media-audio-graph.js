@@ -63,18 +63,21 @@
     if(!context) return null;
     try{
       const source = context.createMediaElementSource(element);
+      const delay = typeof context.createDelay === "function" ? context.createDelay(2) : null;
       const analyser = context.createAnalyser();
       const transportGain = context.createGain();
       const gain = context.createGain();
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.62;
-      source.connect(analyser);
+      if(delay){ source.connect(delay); delay.connect(analyser); }
+      else source.connect(analyser);
       analyser.connect(transportGain);
       transportGain.connect(gain);
       gain.connect(context.destination);
       const record = {
         element: element,
         source: source,
+        delay: delay,
         analyser: analyser,
         transportGain: transportGain,
         gain: gain,
@@ -139,6 +142,38 @@
       }else param.value = target;
       return true;
     }catch(error){ return false; }
+  }
+
+  function varispeedReady(element){
+    const t = element || activeElement;
+    if(t && t.__gapless) return !!(t.varispeedReady && t.varispeedReady());
+    const record = records.get(t);
+    return !!(record && record.delay && audioContext && audioContext.state === "running");
+  }
+  function varispeed(element, makeCurve, seconds){
+    const t = element || activeElement;
+    if(t && t.__gapless) return !!(t.varispeed && t.varispeed(makeCurve, seconds));
+    const record = records.get(t);
+    if(!record || !record.delay || !audioContext) return false;
+    try{
+      const p = record.delay.delayTime, now = audioContext.currentTime;
+      const d0 = Number(p.value) || 0;
+      p.cancelScheduledValues(now);
+      p.setValueCurveAtTime(makeCurve(d0), now, seconds);
+      return true;
+    }catch(error){ return false; }
+  }
+  // After a paused ramp: drop the delay and move the element back by it, so playback resumes where it was heard.
+  function settleVarispeed(element){
+    const t = element || activeElement;
+    if(t && t.__gapless) return !!(t.settleVarispeed && t.settleVarispeed());
+    const record = records.get(t);
+    if(!record || !record.delay || !audioContext) return false;
+    const p = record.delay.delayTime;
+    const d = Number(p.value) || 0;
+    try{ p.cancelScheduledValues(audioContext.currentTime); p.setValueAtTime(0, audioContext.currentTime); }catch(error){}
+    try{ if(d > 0) t.currentTime = Math.max(0, Number(t.currentTime || 0) - d); }catch(error){}
+    return true;
   }
 
   function resetTransportLevel(element){
@@ -208,6 +243,9 @@
     setVolume: setVolume,
     setTransportLevel: setTransportLevel,
     resetTransportLevel: resetTransportLevel,
+    varispeedReady: varispeedReady,
+    varispeed: varispeed,
+    settleVarispeed: settleVarispeed,
     getFrequencyData: getFrequencyData,
     getRms: getRms,
     isRouted: (element)=>!!records.get(element),

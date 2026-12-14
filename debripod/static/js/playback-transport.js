@@ -25,6 +25,39 @@
     try{ return root.DebriPod && root.DebriPod.mediaAudioGraph; }catch(error){ return null; }
   }
 
+  // Tape varispeed in Web Audio: the element keeps playing at its normal rate while a delay line's length grows,
+  // which plays the audio slower and lower (output rate = 1 - d(delay)/dt). Works the same on every browser;
+  // element playbackRate changes are lagged, muted or pitch-corrected in WebKit. Falls back to playbackRate.
+  function varispeedCurve(d0, fromRatio, toRatio, seconds){
+    const n = 64, out = new Float32Array(n), dt = seconds / (n - 1);
+    let d = Math.max(0, number(d0, 0));
+    out[0] = d;
+    for(let i = 1; i < n; i++){
+      const p = (i - 0.5) / (n - 1), e = p * p * (3 - 2 * p);
+      d += (1 - (fromRatio + (toRatio - fromRatio) * e)) * dt;
+      out[i] = Math.min(1.9, d);
+    }
+    return out;
+  }
+  function varispeedReady(media){
+    const api = graph();
+    try{ return !!(api && api.varispeedReady && api.varispeedReady(media)); }catch(error){ return false; }
+  }
+  function rampVarispeed(media, state){
+    if(!state || !state.vari) return false;
+    const api = graph();
+    const from = SLOW_RATE_RATIO + (1 - SLOW_RATE_RATIO) * clamp01(state.startLevel);
+    const to = state.targetPaused ? SLOW_RATE_RATIO : 1;
+    const seconds = DURATION_MS / 1000;
+    try{ state.vari = !!(api && api.varispeed && api.varispeed(media, (d0)=>varispeedCurve(d0, from, to, seconds), seconds)); }
+    catch(error){ state.vari = false; }
+    return state.vari;
+  }
+  function settleVarispeed(media){
+    const api = graph();
+    try{ return !!(api && api.settleVarispeed && api.settleVarispeed(media)); }catch(error){ return false; }
+  }
+
   function transportLevel(media, value, immediate){
     const api = graph();
     try{ return !!(api && api.setTransportLevel && api.setTransportLevel(media, clamp01(value), !!immediate)); }catch(error){ return false; }
@@ -79,8 +112,9 @@
     state.level = state.targetPaused ? 0 : 1;
     transportLevel(media, state.level, true);
     if(state.targetPaused){
-      setRate(media, state.slowRate);
+      if(!state.vari) setRate(media, state.slowRate);
       try{ media.pause(); }catch(error){}
+      if(state.vari) settleVarispeed(media);
       state.intendedPaused = true;
     }else{
       setRate(media, state.baseRate);
@@ -100,7 +134,7 @@
     const fromLevel = state.startLevel;
     const fromRate = state.startRate;
     state.level = state.targetPaused ? fromLevel * (1 - eased) : fromLevel + (1 - fromLevel) * eased;
-    setRate(media, fromRate + (state.targetPaused ? state.slowRate - fromRate : state.baseRate - fromRate) * eased);
+    if(!state.vari) setRate(media, fromRate + (state.targetPaused ? state.slowRate - fromRate : state.baseRate - fromRate) * eased);
     transportLevel(media, state.level);
     if(progress >= 1){ finish(media, state); return; }
     // Timers continue the short envelope when rAF is throttled by an iOS
@@ -131,11 +165,12 @@
     state.rotationWaiting = !targetPaused && !!media.paused;
     state.phase = targetPaused ? "slowing" : "speeding";
     state.intendedPaused = !!targetPaused;
-    disablePitch(media, state);
+    state.vari = varispeedReady(media);
+    if(!state.vari) disablePitch(media, state);
     cancelTimer(state);
     if(!targetPaused){
       transportLevel(media, state.startLevel, true);
-      setRate(media, state.startRate);
+      setRate(media, state.vari ? state.baseRate : state.startRate);
     }
     notifyVisualizer();
     return state;
@@ -156,6 +191,7 @@
     if(state && state.intendedPaused) return true;
     if(media.paused && !state) return false;
     const next = makeState(media, true);
+    rampVarispeed(media, next);
     tick(media, next, next.startedAt);
     return true;
   }
@@ -184,6 +220,7 @@
       cleanup();
       next.startedAt = clock();
       next.rotationWaiting = false;
+      rampVarispeed(media, next);
       tick(media, next, next.startedAt, generation);
     }
     let result = null;
@@ -196,6 +233,7 @@
     }else{
       next.startedAt = clock();
       next.rotationWaiting = false;
+      rampVarispeed(media, next);
       tick(media, next, next.startedAt, generation);
     }
     return true;
@@ -249,7 +287,7 @@
     return state ? !!state.intendedPaused : !!(media && media.paused);
   }
 
-  const api = {pause, resume, toggle, cancel, isPaused, visualizerLevel, visualizerTime, duration:DURATION_MS, testing:{states, tick, constants:{DURATION_MS, SLOW_RATE_RATIO, PLAY_START_FALLBACK_MS, PLAY_GIVE_UP_MS}}};
+  const api = {pause, resume, toggle, cancel, isPaused, visualizerLevel, visualizerTime, duration:DURATION_MS, testing:{states, tick, varispeedCurve, constants:{DURATION_MS, SLOW_RATE_RATIO, PLAY_START_FALLBACK_MS, PLAY_GIVE_UP_MS}}};
   root.DebriPod = root.DebriPod || {};
   root.DebriPod.playbackTransport = api;
 })(window);

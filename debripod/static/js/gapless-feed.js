@@ -218,8 +218,10 @@
       const src=ctx.createMediaElementSource(el);
       const analyser=ctx.createAnalyser();analyser.fftSize=256;analyser.smoothingTimeConstant=0.62;
       const gain=ctx.createGain();
-      src.connect(analyser);analyser.connect(gain);gain.connect(ctx.destination);
-      state.chain={ctx,src,analyser,gain};
+      const delay=typeof ctx.createDelay==="function"?ctx.createDelay(2):null;   // tape varispeed (playback-transport.js)
+      if(delay){src.connect(delay);delay.connect(analyser);}else src.connect(analyser);
+      analyser.connect(gain);gain.connect(ctx.destination);
+      state.chain={ctx,src,analyser,gain,delay};
     }catch(e){state.chain=false;}
     applyGain();
     return state.chain;
@@ -758,6 +760,19 @@
     addEventListener(name,fn){let a=state.listeners.get(name);if(!a){a=[];state.listeners.set(name,a);}a.push(fn);},
     removeEventListener(name,fn){const a=state.listeners.get(name);if(a){const i=a.indexOf(fn);if(i>=0)a.splice(i,1);}},
     setTransportLevel,getFrequencyData,getRms,
+    varispeedReady(){const c=state.chain;return !!(c&&c.delay&&c.ctx.state==="running");},
+    varispeed(makeCurve,seconds){
+      const c=state.chain;if(!c||!c.delay)return false;
+      try{const p=c.delay.delayTime,now=c.ctx.currentTime,d0=Number(p.value)||0;p.cancelScheduledValues(now);p.setValueCurveAtTime(makeCurve(d0),now,seconds);return true;}
+      catch(e){return false;}
+    },
+    settleVarispeed(){
+      const c=state.chain,s=state.session;if(!c||!c.delay)return false;
+      const p=c.delay.delayTime,d=Number(p.value)||0;
+      try{p.cancelScheduledValues(c.ctx.currentTime);p.setValueAtTime(0,c.ctx.currentTime);}catch(e){}
+      if(s&&s.cur&&d>0){try{s.el.currentTime=Math.max(s.cur.startAbs-s.base,s.el.currentTime-d);}catch(e){}}
+      return true;
+    },
     removeAttribute(){},load(){},tick(){emit("timeupdate");}
   };
 

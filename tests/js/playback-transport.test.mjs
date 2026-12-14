@@ -171,3 +171,17 @@ test("a finished pause is dropped when the element is played outside the transpo
   assert.notEqual(next, state);
   assert.equal(next.phase, "slowing");
 });
+
+test("varispeedCurve grows the delay so output slows from full speed to the slow ratio", () => {
+  const {transport} = load();
+  const T = transport.testing;
+  const secs = T.constants.DURATION_MS / 1000;
+  const c = T.varispeedCurve(0, 1, T.constants.SLOW_RATE_RATIO, secs);
+  assert.equal(c[0], 0);
+  for(let i = 1; i < c.length; i++) assert.ok(c[i] >= c[i - 1]);
+  const dt = secs / (c.length - 1);
+  // Output rate = 1 - slope: near 1 at the start, near the slow ratio at the end.
+  assert.ok(1 - (c[1] - c[0]) / dt > 0.99);
+  assert.ok(Math.abs(1 - (c[c.length - 1] - c[c.length - 2]) / dt - T.constants.SLOW_RATE_RATIO) < 0.01);
+  assert.ok(c[c.length - 1] < 1.9);
+});
