@@ -133,3 +133,15 @@ test("aheadSeconds shrinks after a full buffer but never below the minimum", () 
   assert.equal(T.aheadSeconds({aheadCap:999}), T.AHEAD_SECONDS);
   assert.ok(T.MIN_AHEAD_SECONDS > 0 && T.MIN_AHEAD_SECONDS < T.AHEAD_SECONDS);
 });
+
+test("pickLevel: first level within 75% of throughput, hysteresis on the buffer ahead", () => {
+  const L = [{bandwidth:2600000},{bandwidth:4600000},{bandwidth:280000},{bandwidth:140000}];
+  assert.equal(T.pickLevel(L, 0, null, 0), 0);              // nothing measured: preferred level
+  assert.equal(T.pickLevel(L, 4000000, null, 0), 0);        // 3 Mbit/s usable: FLAC fits
+  assert.equal(T.pickLevel(L, 3000000, null, 0), 2);        // 2.25 Mbit/s: AAC 256
+  assert.equal(T.pickLevel(L, 100000, null, 0), 3);         // nothing fits: smallest
+  assert.equal(T.pickLevel(L, 3000000, 0, 25), 0);          // slow, but 25 s buffered: stay
+  assert.equal(T.pickLevel(L, 3000000, 0, 10), 2);          // slow and buffer low: step down
+  assert.equal(T.pickLevel(L, 50000000, 2, 10), 2);         // fast again, buffer low: stay
+  assert.equal(T.pickLevel(L, 50000000, 2, 25), 0);         // fast and buffer healthy: back up
+});

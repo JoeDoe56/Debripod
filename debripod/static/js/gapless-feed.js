@@ -45,6 +45,21 @@
     // AAC fallbacks), so the first one this browser decodes is the best one.
     return variants.find(ok)||null;
   }
+  // Quality level for the measured throughput (bits/s). Levels are in preference order. The first one that fits
+  // in 75% of the throughput wins, else the smallest. While playing, step down only when less than 20 s is
+  // buffered ahead and step up only when at least 20 s is, so a healthy buffer never changes quality.
+  const ABR_SHARE=0.75,ABR_SWITCH_AHEAD=20;
+  function pickLevel(levels,bw,current,ahead){
+    if(!levels||!levels.length)return null;
+    const cur=current==null?null:current;
+    if(!(bw>0))return cur==null?0:cur;
+    let target=levels.findIndex(l=>(Number(l.bandwidth)||0)<=bw*ABR_SHARE);
+    if(target<0){target=0;for(let i=1;i<levels.length;i++)if(levels[i].bandwidth<levels[target].bandwidth)target=i;}
+    if(cur==null||target===cur)return target;
+    const down=levels[target].bandwidth<levels[cur].bandwidth;
+    if(down)return ahead<ABR_SWITCH_AHEAD?target:cur;
+    return ahead>=ABR_SWITCH_AHEAD?target:cur;
+  }
 
   function parseMedia(text,baseUrl){
     let init=null,pending=null,duration=0;const segments=[];
@@ -168,7 +183,13 @@
   // Song N+1 is placed at the exact end of song N: from the source's sample count when the server knows it
   // (lossless sources), else the edit list, else the fragments' own sample counts.
   const AHEAD_SECONDS=30;
-  const state={session:null,listeners:new Map(),tick:null,el:null,chain:null,volume:1,level:1,unlocked:false};
+  const state={session:null,listeners:new Map(),tick:null,el:null,chain:null,volume:1,level:1,unlocked:false,bw:0};
+  // Throughput from segment downloads big enough to measure (small ones are mostly latency).
+  function noteThroughput(bytes,ms){
+    if(!(bytes>=64000)||!(ms>0))return;
+    const sample=bytes*8/(ms/1000);
+    state.bw=state.bw>0?state.bw*0.7+sample*0.3:sample;
+  }
   function emit(name){for(const fn of state.listeners.get(name)||[]){try{fn({type:name,target:media});}catch(e){}}}
   function ensureEl(){
     if(!state.el){
@@ -237,8 +258,10 @@
     const plan=await info.json();
     if(!plan||!plan.hls||!plan.url)throw new Error("no HLS plan for item");
     const master=parseMaster(await fetchText(plan.url,signal),plan.url);
-    const variant=chooseVariant(master,isTypeSupported);
-    if(!variant)throw new Error("no variant playable by this browser");
+    const levels=master.filter(v=>isTypeSupported(mimeFor(v.codecs)));
+    if(!levels.length)throw new Error("no variant playable by this browser");
+    const level=pickLevel(levels,state.bw,null,0);
+    const variant=levels[level];
     const list=parseMedia(await fetchText(variant.url,signal),variant.url);
     if(!list.init||!list.segments.length)throw new Error("empty media playlist");
     const initBuf=await fetchBytes(list.init,signal);
@@ -250,7 +273,26 @@
     let t=0;
     const segments=list.segments.map(seg=>{const out={url:seg.url,start:t,duration:seg.duration};t+=seg.duration;return out;});
     return {__feedPlan:true,item,mime:mimeFor(variant.codecs),codecs:variant.codecs,variant:variant.name,rate,primingSamples,
-      durationSec:dur.seconds,durationSource:dur.source,exact,initBuf,segments};
+      durationSec:dur.seconds,durationSource:dur.source,exact,initBuf,segments,levels,level};
+  }
+  // Move a song's not-yet-fetched segments to another quality level. All levels share the server's segment
+  // grid, so only URLs, init, codec timing and MIME change; the new init is appended before its next segment.
+  async function switchLevel(s,rec,index){
+    const v=rec.levels[index];
+    const mime=mimeFor(v.codecs);
+    if(mime!==s.mime&&!(s.sb&&s.sb.changeType))return false;
+    const list=parseMedia(await fetchText(v.url,s.abort.signal),v.url);
+    if(!list.init||list.segments.length!==rec.segments.length)return false;
+    const initBuf=await fetchBytes(list.init,s.abort.signal);
+    if(!isCurrent(s))return false;
+    const timing=parseTiming(initBuf)||{};
+    list.segments.forEach((seg,i)=>{rec.segments[i].url=seg.url;});
+    rec.initBuf=initBuf;rec.mime=mime;rec.codecs=v.codecs;rec.variant=v.name;rec.level=index;
+    rec.rate=timing.mediaTimescale||rec.rate;rec.primingSamples=primingFor(timing,v.codecs);
+    rec.held=null;rec.bps=0;
+    if(!rec.exact)rec.tickNext=-1;   // fragment sample counts would mix timescales
+    if(s.lastInit===rec)s.lastInit=null;
+    return true;
   }
   function record(song,startAbs){
     return Object.assign({},song,{startAbs,nextSeg:0,complete:false,rebuild:false,placed:false,sameCodec:true,tickNext:0,ticks:0});
@@ -360,10 +402,20 @@
         const a=rec.startAbs-s.base+seg.start,b=a+Math.min(seg.duration,Math.max(0,rec.durationSec-seg.start));
         if(rangeBuffered(s,a,b)){rec.nextSeg++;continue;}
       }
+      if(rec.levels&&rec.levels.length>1&&!(rec.held&&rec.held.idx===rec.nextSeg)&&rec.placed){
+        const want=pickLevel(rec.levels,state.bw,rec.level,rec.startAbs+seg.start-playAbs);
+        if(want!==rec.level&&!rec.switchFailed){
+          let ok=false;try{ok=await switchLevel(s,rec,want);}catch(e){}
+          if(!ok)rec.switchFailed=true;
+          continue;
+        }
+      }
       const idx=rec.nextSeg;
       // A segment the full buffer turned away is kept and appended once there is room, never fetched again.
       const held=rec.held&&rec.held.idx===idx?rec.held.buf:null;
+      const t0=Date.now();
       const buf=held||await fetchBytes(seg.url,s.abort.signal);
+      if(!held)noteThroughput(buf.byteLength,Date.now()-t0);
       rec.held=null;
       if(!held&&seg.duration>0){const bps=buf.byteLength/seg.duration;rec.bps=rec.bps?rec.bps*0.7+bps*0.3:bps;}
       if(!isCurrent(s)||pending(s)!==rec||rec.nextSeg!==idx)continue;
@@ -617,7 +669,7 @@
 
   const testing={resolveUrl,mimeFor,parseMaster,chooseVariant,parseMedia,readBoxes,parseTiming,
     primingFor,exactDuration,songTiming,fragmentTicks,segmentAt,keyFor,AAC_PRIMING_SAMPLES,KEEP_BEHIND_SECONDS,AHEAD_SECONDS,
-    aheadSeconds,behindSeconds,KEEP_BEHIND_BYTES,MIN_AHEAD_SECONDS,
+    aheadSeconds,behindSeconds,KEEP_BEHIND_BYTES,MIN_AHEAD_SECONDS,pickLevel,
     session:()=>state.session,chain:()=>state.chain};
 
   const api={streams:true,supported,decode,start,scheduleNext,cancelNext,setGap,pause,resume,resumeContext,seek,stop,snapshot,
