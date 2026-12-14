@@ -4,6 +4,11 @@
   // Each song is the HLS fMP4 plan from /api/playback/hls_source. Its init and segments are appended with
   // timestampOffset and appendWindow set so song N+1 starts at the exact end of song N, and the AAC
   // priming (edit list media_time) is trimmed. Only the element clock is used for playback.
+  // Decoded output (the default where Web Audio can decode the pieces): the same plan, cache, quality levels and
+  // queue, but each segment is decoded with decodeAudioData and played as an AudioBufferSourceNode on the
+  // AudioContext clock. All sound then goes through one Web Audio chain (volume, tape, visualizer) on every
+  // browser; WebKit sends MediaSource audio past Web Audio, which left the tape silent and iPhone volume dead.
+  // The MediaSource element output stays as the fallback when decoding fails.
   const KEEP_BEHIND_SECONDS=30;
   // Behind the play position keep at most this many bytes (a 24/96 lossless song is 3-5 Mbit/s, and WebKit's
   // audio SourceBuffer is small), so the room goes to data ahead of the play position.
@@ -17,12 +22,21 @@
   const segCache=new Map();
   const TICK_MS=100;
   const AAC_PRIMING_SAMPLES=1024;
+  const WA_EDGE_SAMPLES=2048;   // decoded output: joins sit this far before a segment boundary (inside the overlap)
+  const WA_AHEAD_SECONDS=20;    // decoded audio kept ahead of the play position
   const BOUNDARY_EPSILON=0.0005;
 
   const MSClass=()=>root.ManagedMediaSource||root.MediaSource||null;
   const mimeFor=codecs=>'audio/mp4; codecs="'+codecs+'"';
   function isTypeSupported(mime){const M=MSClass();return !!(M&&typeof M.isTypeSupported==="function"&&M.isTypeSupported(mime));}
-  function supported(){return !!(MSClass()&&root.fetch&&root.Audio);}
+  function supportedElement(){return !!(MSClass()&&root.fetch&&root.Audio);}
+  // Called inside the user's gesture (engine choice): unlock the decoded output's context and iOS bridge then.
+  function supported(){
+    const wa=useWa();
+    if(wa&&!state.waUnlocked){state.waUnlocked=true;unlockWa();}
+    if(!state.unlocked&&supportedElement()&&!state.session){state.unlocked=true;try{const el=ensureEl(),p=el.play();if(p&&p.catch)p.catch(()=>{});el.pause();}catch(e){}}
+    return wa||supportedElement();
+  }
 
   // ---------------------------------------------------------------- pure helpers (unit tested)
   function resolveUrl(base,rel){try{const origin=(root.location&&root.location.href)||"http://localhost/";return new URL(rel,new URL(base,origin)).href;}catch(e){return String(rel);}}
@@ -183,13 +197,48 @@
     return total;
   }
 
+  // baseMediaDecodeTime (tfdt) of a segment's first fragment, in media timescale ticks; null when missing.
+  function fragmentStartTicks(buf){
+    try{
+      const view=new DataView(buf);
+      const moof=readBoxes(view,0,view.byteLength).find(b=>b.type==="moof");if(!moof)return null;
+      const traf=child(view,moof,"traf"),tfdt=traf&&child(view,traf,"tfdt");if(!tfdt)return null;
+      return view.getUint8(tfdt.body)===1?Number(view.getBigUint64(tfdt.body+4)):view.getUint32(tfdt.body+4);
+    }catch(e){return null;}
+  }
+  // Where a decoded piece sits in its song (seconds). The decode covered stream ticks [prevStart|curStart, curEnd);
+  // decoders that return less audio than that dropped it at the start (Apple's AAC decoder: 2112 samples), so
+  // the buffer's first sample is at curEnd - decodedSec. Joins between pieces sit `edge` seconds before the
+  // segment boundary: inside the overlap the next piece decoded, away from decoder and resampler edges.
+  function pieceSpan(o){
+    const ts=o.ts>0?o.ts:48000,prime=Math.max(0,o.priming||0)/ts;
+    const curStart=o.curStart/ts,curEnd=(o.curStart+o.curTicks)/ts;
+    const spanStart=(o.prevStart!=null?o.prevStart:o.curStart)/ts;
+    const bufStream0=o.decodedSec<=curEnd-spanStart?curEnd-o.decodedSec:spanStart;
+    const bufSong0=bufStream0-prime;
+    let a=o.first?0:curStart-prime-(o.prevStart!=null?o.edge:0);
+    let b=o.last?o.durationSec:curEnd-prime-o.edge;
+    a=Math.max(a,bufSong0,0);
+    b=Math.min(b,o.durationSec,bufSong0+o.decodedSec);
+    return {bufSong0,a,b};
+  }
+  // End of the contiguous run of pieces from x (abs seconds). Holes up to `tol` count as covered (an AAC song
+  // start, where the decoder dropped a few ms that no piece can supply).
+  function coveredEnd(pieces,x,tol){
+    const t=tol==null?0.05:tol;
+    const list=pieces.slice().sort((p,q)=>p.A-q.A);
+    for(const p of list){if(p.B<=x)continue;if(p.A<=x+t)x=p.B;else break;}
+    return x;
+  }
+
   // ---------------------------------------------------------------- playback
   // Songs stream in: playlists and init are fetched up front, media segments only while they are within
   // AHEAD_SECONDS of the play position (a 24/192 FLAC track is ~250 MB, too much to load whole).
   // Song N+1 is placed at the exact end of song N: from the source's sample count when the server knows it
   // (lossless sources), else the edit list, else the fragments' own sample counts.
   const AHEAD_SECONDS=30;
-  const state={session:null,listeners:new Map(),tick:null,el:null,chain:null,volume:1,level:1,unlocked:false,bw:0};
+  const state={session:null,listeners:new Map(),tick:null,el:null,chain:null,volume:1,level:1,unlocked:false,bw:0,
+    waBroken:false,bridge:null,rate:1};
   // Throughput from segment downloads big enough to measure (small ones are mostly latency).
   function noteThroughput(bytes,ms){
     if(!(bytes>=64000)||!(ms>0))return;
@@ -207,30 +256,88 @@
     }
     return state.el;
   }
-  // element -> analyser -> gain -> destination. Volume uses the gain: iOS ignores element.volume.
+  // input (delay) -> analyser -> gain -> destination (or the iOS bridge). Sources: decoded pieces, or the element.
+  // Volume uses the gain: iOS ignores element.volume.
   function ensureChain(){
     if(state.chain!==null)return state.chain;
     const C=root.AudioContext||root.webkitAudioContext;
-    const el=ensureEl();
     if(!C){state.chain=false;return false;}
     try{
       const ctx=new C();
-      const src=ctx.createMediaElementSource(el);
       const analyser=ctx.createAnalyser();analyser.fftSize=256;analyser.smoothingTimeConstant=0.62;
       const gain=ctx.createGain();
       const delay=typeof ctx.createDelay==="function"?ctx.createDelay(2):null;   // tape varispeed (playback-transport.js)
-      if(delay){src.connect(delay);delay.connect(analyser);}else src.connect(analyser);
+      if(delay)delay.connect(analyser);
       analyser.connect(gain);gain.connect(ctx.destination);
-      state.chain={ctx,src,analyser,gain,delay};
+      state.chain={ctx,src:null,analyser,gain,delay,input:delay||analyser,outTo:ctx.destination};
+      // iOS interrupts or suspends the context (lock, calls, other audio): resume while a decoded session plays.
+      if(ctx.addEventListener)ctx.addEventListener("statechange",()=>{
+        const s=state.session;
+        if(s&&s.wa&&s.want&&(ctx.state==="interrupted"||ctx.state==="suspended")){try{const p=ctx.resume();if(p&&p.catch)p.catch(()=>{});}catch(e){}}
+      });
     }catch(e){state.chain=false;}
     applyGain();
     return state.chain;
   }
+  // The element output (fallback) feeds the chain once; from then on WebKit routes the element through it.
+  function ensureElSource(){
+    const c=ensureChain();
+    if(!c||c.src)return c;
+    try{c.src=c.ctx.createMediaElementSource(ensureEl());c.src.connect(c.input);}catch(e){}
+    return c;
+  }
+  function waCapable(){
+    const C=root.AudioContext||root.webkitAudioContext;
+    return !!(C&&root.fetch&&C.prototype&&typeof C.prototype.decodeAudioData==="function");
+  }
+  // localStorage debripod_audio_output=element forces the MediaSource element output (for comparison).
+  function forcedElement(){try{return !!(root.localStorage&&root.localStorage.getItem("debripod_audio_output")==="element");}catch(e){return false;}}
+  function useWa(){return !state.waBroken&&waCapable()&&!forcedElement();}
+  function isIos(){
+    try{const n=root.navigator||{};return /iPad|iPhone|iPod/.test(String(n.userAgent||""))||(n.platform==="MacIntel"&&Number(n.maxTouchPoints||0)>1);}catch(e){return false;}
+  }
+  // iOS: the chain's output plays through a hidden <audio> element (a MediaStream). That keeps playback going
+  // with the screen locked and gives the lock screen a playing element, as the old decoded engine did.
+  function ensureBridge(){
+    if(state.bridge)return state.bridge;
+    const c=ensureChain(),doc=root.document;
+    if(!c||!isIos()||typeof c.ctx.createMediaStreamDestination!=="function"||!doc||typeof doc.createElement!=="function")return null;
+    try{
+      const dest=c.ctx.createMediaStreamDestination();
+      const el=doc.createElement("audio");
+      el.autoplay=true;el.playsInline=true;el.controls=false;
+      try{el.setAttribute("playsinline","");el.setAttribute("aria-hidden","true");el.style.display="none";}catch(e){}
+      el.srcObject=dest.stream;
+      (doc.body||doc.documentElement).appendChild(el);
+      state.bridge={el,dest};
+    }catch(e){state.bridge=null;}
+    return state.bridge;
+  }
+  function routeOut(toBridge){
+    const c=state.chain,b=state.bridge;if(!c)return;
+    const target=toBridge&&b?b.dest:c.ctx.destination;
+    if(c.outTo===target)return;
+    try{c.gain.disconnect();}catch(e){}
+    try{c.gain.connect(target);c.outTo=target;}catch(e){try{c.gain.connect(c.ctx.destination);c.outTo=c.ctx.destination;}catch(_e){}}
+  }
+  function playBridge(){
+    const b=ensureBridge();if(!b)return;
+    routeOut(true);
+    try{const p=b.el.play();if(p&&p.catch)p.catch(()=>routeOut(false));}catch(e){routeOut(false);}
+  }
+  function pauseBridge(){try{if(state.bridge)state.bridge.el.pause();}catch(e){}}
+  // Called from supported(), which runs inside the user's gesture: create and start the context and bridge then.
+  function unlockWa(){
+    const c=ensureChain();if(!c)return;
+    try{if(c.ctx.state!=="running"&&typeof c.ctx.resume==="function"){const p=c.ctx.resume();if(p&&p.catch)p.catch(()=>{});}}catch(e){}
+    playBridge();
+  }
   // True while the element plays well into a song but Web Audio reads exact silence: WebKit is sending the
   // MediaSource audio straight to the output, so the gain node can't change the level. Cleared by any signal.
   function graphBypassed(){
-    const c=state.chain,el=state.el;
-    if(!c||!el||c.ctx.state!=="running"||el.paused||!(Number(el.currentTime)>1.5))return !!state.bypass;
+    const c=state.chain,el=state.el,s=state.session;
+    if(s&&s.wa)return false;
+    if(!c||!c.src||!el||c.ctx.state!=="running"||el.paused||!(Number(el.currentTime)>1.5))return !!state.bypass;
     try{state.bypass=getRms()===0;}catch(e){}
     return !!state.bypass;
   }
@@ -244,54 +351,32 @@
     else if(state.el){try{state.el.volume=v;}catch(e){}}
   }
   function resumeContext(){
+    const ses=state.session;
+    if(ses?ses.wa:useWa()){
+      const c=ensureChain();if(!c)return Promise.resolve(false);
+      if(!ses||ses.want)playBridge();
+      try{if(c.ctx.state!=="running"&&typeof c.ctx.resume==="function")return Promise.resolve(c.ctx.resume()).then(()=>true,()=>false);}
+      catch(e){return Promise.resolve(false);}
+      return Promise.resolve(true);
+    }
     const el=ensureEl();
     // Called inside a user gesture: lets iOS start this element later from script.
     if(!state.unlocked&&!state.session){state.unlocked=true;try{const p=el.play();if(p&&p.catch)p.catch(()=>{});el.pause();}catch(e){}}
-    const c=ensureChain();
+    const c=ensureElSource();
     if(!c)return Promise.resolve(true);
     try{
       if(c.ctx.state!=="running"&&typeof c.ctx.resume==="function")return Promise.resolve(c.ctx.resume()).then(()=>true,()=>false);
     }catch(e){return Promise.resolve(false);}
     return Promise.resolve(true);
   }
-  // Safari decode check (one time per page): can Web Audio decode this player's own HLS pieces (init + one
-  // segment) for every quality level? Results go to the server log as a "tape" line ("decode ...").
-  let decodeProbed=false;
-  function safariLike(){try{const ua=String((root.navigator||{}).userAgent||"");return /AppleWebKit/.test(ua)&&!/Chrome|Chromium|CriOS|Edg|Android/.test(ua);}catch(e){return false;}}
+  // One line to the server log (tape source; also in debripod.log).
   function logLine(message){
     try{const D=root.DebriPod||{},c=D.apiClient;if(!c||!c.apiPost)return;
       const p=c.apiPost("/api/logs/client",{events:[{level:"info",source:"tape",message:String(message).slice(0,290)}]},{networkOnly:true,skipMirror:true});
       if(p&&p.catch)p.catch(()=>{});}catch(e){}
   }
-  async function probeDecode(song){
-    if(decodeProbed||!song||!song.levels||!safariLike())return;
-    decodeProbed=true;
-    const C=root.AudioContext||root.webkitAudioContext;
-    const ctx=(state.chain&&state.chain.ctx)||(C?new C():null);
-    if(!ctx||!ctx.decodeAudioData){logLine("decode no-webaudio");return;}
-    const dec=bytes=>new Promise((res,rej)=>{try{const p=ctx.decodeAudioData(bytes,res,rej);if(p&&p.then)p.then(res,rej);}catch(e){rej(e);}});
-    for(const v of song.levels){
-      const out=[];
-      try{
-        const list=parseMedia(await fetchText(v.url),v.url);
-        const init=await fetchBytes(list.init);
-        const timing=parseTiming(init)||{};
-        for(const idx of [0,1]){
-          const seg=list.segments[idx];if(!seg)break;
-          const body=await fetchBytes(seg.url);
-          const joined=new Uint8Array(init.byteLength+body.byteLength);
-          joined.set(new Uint8Array(init),0);joined.set(new Uint8Array(body),init.byteLength);
-          const t0=Date.now();
-          try{const b=await dec(joined.buffer);
-            out.push("s"+idx+" ok "+b.duration.toFixed(3)+"/"+Number(seg.duration).toFixed(3)+"s "+b.sampleRate+"Hz "+b.numberOfChannels+"ch "+(Date.now()-t0)+"ms "+Math.round(body.byteLength/1024)+"KB");}
-          catch(e){out.push("s"+idx+" FAIL "+String(e&&(e.name||e.message)||e).slice(0,40));}
-        }
-        logLine("decode "+v.name+" codecs="+v.codecs+" ts="+(timing.mediaTimescale||"?")+" prime="+primingFor(timing,v.codecs)+" ctx="+ctx.sampleRate+" "+out.join(" | "));
-      }catch(e){logLine("decode "+(v&&v.name)+" ERROR "+String(e&&e.message||e).slice(0,80));}
-    }
-  }
   function isCurrent(s){return state.session===s;}
-  function feedAbs(s){return s.base+s.el.currentTime;}
+  function feedAbs(s){return s.wa?clockAbs(s):s.base+s.el.currentTime;}
   function keyFor(item){return String(item&&item.root&&item.root.id||"")+"\u0000"+String(item&&item.rel||"");}
 
   async function fetchBytes(url,signal){
@@ -390,7 +475,8 @@
     const plan=await info.json();
     if(!plan||!plan.hls||!plan.url)throw new Error("no HLS plan for item");
     const master=parseMaster(await fetchText(plan.url,signal),plan.url);
-    const levels=master.filter(v=>isTypeSupported(mimeFor(v.codecs)));
+    // Without MediaSource (decoded output only) every level is tried; a level Web Audio can't decode falls back.
+    const levels=master.filter(v=>MSClass()?isTypeSupported(mimeFor(v.codecs)):true);
     if(!levels.length)throw new Error("no variant playable by this browser");
     const level=pickLevel(levels,state.bw,null,0);
     const variant=levels[level];
@@ -414,7 +500,7 @@
   async function switchLevel(s,rec,index){
     const v=rec.levels[index];
     const mime=mimeFor(v.codecs);
-    if(mime!==s.mime&&!(s.sb&&s.sb.changeType))return false;
+    if(!s.wa&&mime!==s.mime&&!(s.sb&&s.sb.changeType))return false;
     const list=parseMedia(await fetchText(v.url,s.abort.signal),v.url);
     if(!list.init||list.segments.length!==rec.segments.length)return false;
     const initBuf=await fetchBytes(list.init,s.abort.signal);
@@ -481,6 +567,7 @@
     return false;
   }
   function bufferedEnd(s,at){
+    if(s.wa)return coveredEnd(s.pieces,at);
     try{const r=s.sb&&s.sb.buffered;if(r)for(let i=0;i<r.length;i++)if(r.start(i)<=at+0.05&&r.end(i)>=at)return r.end(i);}catch(e){}
     return at;
   }
@@ -523,6 +610,7 @@
       .then(()=>{s.pumping=null;if(s.again&&isCurrent(s)){s.again=false;kick(s);}});
   }
   async function pump(s){
+    if(s.wa)return pumpDecoded(s);
     for(;;){
       s.again=false;
       if(!isCurrent(s)||!s.sb||s.rebuilding)return;
@@ -611,6 +699,7 @@
 
   function tick(s){
     if(!isCurrent(s)||!s.cur)return;
+    if(s.wa){tickDecoded(s);return;}
     const now=feedAbs(s);
     const end=s.cur.startAbs+s.cur.durationSec;
     // Last song fully queued and nearly played out: end the MediaSource so the element reaches 'ended'.
@@ -641,25 +730,219 @@
   }
   function stopTicker(){if(state.tick){clearInterval(state.tick);state.tick=null;}}
 
+  // ---------------------------------------------------------------- decoded output
+  // Clock: while running, feed time = abs0 + (ctx.currentTime - ctx0). Paused or stalled: pausedAt.
+  function clockAbs(s){
+    const c=state.chain;
+    if(!s.want||s.stalled||!c)return s.pausedAt;
+    return s.abs0+Math.max(0,c.ctx.currentTime-s.ctx0);
+  }
+  function stopNodes(s){
+    for(const p of s.pieces)if(p.node){try{p.node.stop();}catch(e){}try{p.node.disconnect();}catch(e){}p.node=null;}
+  }
+  function removePieces(s,pred){
+    s.pieces=s.pieces.filter(p=>{
+      if(!pred(p))return true;
+      if(p.node){try{p.node.stop();}catch(e){}try{p.node.disconnect();}catch(e){}p.node=null;}
+      return false;
+    });
+  }
+  function schedulePiece(s,p){
+    const c=state.chain;
+    if(!c||p.node||!s.want||s.stalled||p.B<=s.abs0+1e-4)return;
+    const now=c.ctx.currentTime;
+    let at=s.ctx0+(p.A-s.abs0),skip=0;
+    if(at<s.ctx0){skip=s.ctx0-at;at=s.ctx0;}
+    if(at<now+0.002){skip+=now+0.002-at;at=now+0.002;}
+    const len=p.B-p.A-skip;if(!(len>0.0005))return;
+    try{
+      const n=c.ctx.createBufferSource();n.buffer=p.buffer;n.connect(c.input);
+      n.start(at,Math.max(0,p.A-p.bufAbs0+skip),len);p.node=n;
+    }catch(e){}
+  }
+  // Start (or restart) the clock at pausedAt, 30 ms from now, and schedule every piece from there.
+  function startClock(s){
+    const c=state.chain;if(!c)return;
+    s.stalled=false;s.abs0=s.pausedAt;s.ctx0=c.ctx.currentTime+0.03;
+    for(const p of s.pieces)schedulePiece(s,p);
+  }
+  function hasPiece(s,rec,idx){return s.pieces.some(p=>p.rec===rec&&p.idx===idx);}
+  function decodeBytes(ctx,bytes){
+    return new Promise((res,rej)=>{try{const p=ctx.decodeAudioData(bytes,res,rej);if(p&&p.then)p.then(res,rej);}catch(e){rej(e);}});
+  }
+  function segTicks(rec,idx,buf){
+    const ts=rec.rate,seg=rec.segments[idx];
+    let start=Math.round(seg.start*ts);
+    const tf=fragmentStartTicks(buf);
+    if(tf!=null&&Math.abs(tf/ts-seg.start)<0.5)start=tf;
+    let len=fragmentTicks(buf);if(!(len>0))len=Math.round(seg.duration*ts);
+    return {start,len};
+  }
+  // Decode init + (previous segment) + segment. The previous segment primes the decoder (AAC frames overlap)
+  // and keeps the resampler's edge away from the join. decodeAudioData detaches its input: always a copy.
+  async function decodePiece(s,rec,idx,buf,prev){
+    const c=state.chain;
+    const parts=[rec.initBuf].concat(prev?[prev]:[],[buf]);
+    const joined=new Uint8Array(parts.reduce((n,b)=>n+b.byteLength,0));
+    let o=0;for(const b of parts){joined.set(new Uint8Array(b),o);o+=b.byteLength;}
+    const audio=await decodeBytes(c.ctx,joined.buffer);
+    const ts=rec.rate,cur=segTicks(rec,idx,buf);
+    const prevStart=prev?segTicks(rec,idx-1,prev).start:null;
+    const span=pieceSpan({ts,priming:rec.primingSamples,curStart:cur.start,curTicks:cur.len,prevStart,decodedSec:audio.duration,
+      first:idx===0,last:idx===rec.segments.length-1,durationSec:rec.durationSec,edge:WA_EDGE_SAMPLES/ts});
+    return {rec,idx,A:rec.startAbs+span.a,B:rec.startAbs+span.b,bufAbs0:rec.startAbs+span.bufSong0,buffer:audio,node:null};
+  }
+  // Decoding failed: element (MediaSource) output from here on, at the same place.
+  function fallBack(s,why){
+    if(!state.waBroken)logLine("decoded output failed, using element output: "+why);
+    state.waBroken=true;
+    s.waFailed=true;
+    if(s.starting||!isCurrent(s)||!s.cur)return;
+    const pos=Math.max(0,clockAbs(s)-s.cur.startAbs),wasPlaying=s.want;
+    const next=s.next&&s.next.item;
+    startElement(s.cur.item,null,next||null,null,Object.assign({},s.opts,{offset:pos})).then(ok=>{if(ok){emit("play");if(!wasPlaying)pause();}}).catch(()=>{});
+  }
+  async function pumpDecoded(s){
+    for(;;){
+      s.again=false;
+      if(!isCurrent(s)||s.waFailed)return;
+      const rec=pending(s);
+      if(!rec)return;
+      if(rec.nextSeg>=rec.segments.length){rec.complete=true;continue;}
+      if(rec===s.next&&!s.pieces.some(p=>p.rec===rec)){rec.startAbs=s.cur.startAbs+s.cur.durationSec;rec.placed=true;}
+      const seg=rec.segments[rec.nextSeg];
+      const playAbs=s.anchor!=null?s.anchor:clockAbs(s);
+      if(rec.startAbs+seg.start-playAbs>Math.min(aheadSeconds(s),WA_AHEAD_SECONDS))return;
+      if(hasPiece(s,rec,rec.nextSeg)){rec.nextSeg++;continue;}
+      if(rec.levels&&rec.levels.length>1&&rec.nextSeg>0){
+        const want=pickLevel(rec.levels,state.bw,rec.level,coveredEnd(s.pieces,playAbs)-playAbs);
+        if(want!==rec.level&&!rec.switchFailed){
+          let ok=false;try{ok=await switchLevel(s,rec,want);}catch(e){}
+          if(!ok)rec.switchFailed=true;
+          continue;
+        }
+      }
+      const idx=rec.nextSeg;
+      const buf=await segmentBytes(rec,idx);
+      const prev=idx>0?await segmentBytes(rec,idx-1).catch(()=>null):null;
+      if(seg.duration>0){const bps=buf.byteLength/seg.duration;rec.bps=rec.bps?rec.bps*0.7+bps*0.3:bps;}
+      if(!isCurrent(s)||pending(s)!==rec||rec.nextSeg!==idx)continue;
+      if(idx===rec.tickNext){
+        rec.ticks+=fragmentTicks(buf);rec.tickNext++;
+        if(!rec.exact&&rec.tickNext===rec.segments.length){
+          const samples=rec.ticks-rec.primingSamples;
+          if(samples>0)rec.durationSec=samples/rec.rate;
+        }
+      }
+      let piece=null,err=null;
+      try{piece=await decodePiece(s,rec,idx,buf,prev);}
+      catch(e){err=e;if(prev){try{piece=await decodePiece(s,rec,idx,buf,null);err=null;}catch(e2){err=e2;}}}
+      if(!isCurrent(s))return;
+      if(err){fallBack(s,rec.codecs+" "+String(err&&(err.name||err.message)||err).slice(0,60));return;}
+      if(rec.nextSeg!==idx||hasPiece(s,rec,idx))continue;
+      if(piece.B>piece.A){s.pieces.push(piece);schedulePiece(s,piece);}
+      rec.nextSeg=idx+1;
+    }
+  }
+  function tickDecoded(s){
+    let now=clockAbs(s);
+    const end=s.cur.startAbs+s.cur.durationSec;
+    if(s.next&&now>=end-BOUNDARY_EPSILON)promote(s);
+    else if(!s.next&&now>=end-BOUNDARY_EPSILON&&!s.endedFired){
+      s.endedFired=true;s.pausedAt=end;s.want=false;s.stalled=false;stopNodes(s);
+      try{if(s.onEnded)s.onEnded(s.cur.item);}catch(e){}
+    }
+    if(!isCurrent(s)||!s.cur)return;
+    now=clockAbs(s);
+    const tail=s.next?s.next:s.cur;
+    const qEnd=tail.startAbs+tail.durationSec;
+    const allIn=!!tail.complete||tail.nextSeg>=tail.segments.length;
+    const songEnd=s.cur.startAbs+s.cur.durationSec;
+    if(s.want){
+      const cov=coveredEnd(s.pieces,now);
+      const atEnd=allIn&&cov>=qEnd-0.02;
+      if(!s.stalled){
+        if(cov-now<0.1&&!atEnd){s.pausedAt=Math.min(now,cov);stopNodes(s);s.stalled=true;emit("waiting");}
+      }else if(cov>s.pausedAt+0.01&&(cov-s.pausedAt>=0.5||atEnd)){
+        startClock(s);
+        if(s.seeking){s.anchor=null;s.seeking=null;emit("seeked");}
+        emit("playing");
+      }
+    }else if(s.seeking&&coveredEnd(s.pieces,s.pausedAt)>=Math.min(s.pausedAt+0.3,songEnd)-0.01){
+      s.anchor=null;s.seeking=null;emit("seeked");
+    }
+    // Played pieces go (decoded PCM is large); a few seconds stay for a short seek back.
+    const keep=clockAbs(s)-3;
+    if(s.pieces.some(p=>p.B<keep))removePieces(s,p=>p.B<keep);
+    if(Date.now()>=(s.retryAt||0))kick(s);
+    if(!s.filling&&Date.now()>=(s.fillRetryAt||0))s.filling=fill(s).catch(()=>{}).then(()=>{s.filling=null;});
+    emit("timeupdate");
+  }
+  async function startDecoded(item,plan,nextItem,nextPlan,o){
+    stopSession();
+    const c=ensureChain();
+    if(!c){state.waBroken=true;return "fallback";}
+    const s={wa:true,pieces:[],want:true,stalled:true,pausedAt:0,abs0:0,ctx0:0,base:0,el:null,ms:null,sb:null,cur:null,next:null,
+      mime:null,lastInit:null,opts:o,onBoundary:o.onBoundary,onEnded:o.onEnded,gaps:0,endedFired:false,rebuilding:null,pumping:null,
+      again:false,eos:false,retryAt:0,failures:0,nextJob:Promise.resolve(),
+      abort:typeof AbortController!=="undefined"?new AbortController():{signal:undefined,abort(){}}};
+    state.session=s;
+    playBridge();
+    try{if(c.ctx.state!=="running"&&typeof c.ctx.resume==="function"){const p=c.ctx.resume();if(p&&p.catch)p.catch(()=>{});}}catch(e){}
+    try{
+      const song=plan&&plan.__feedPlan?plan:await loadPlan(item,s.abort.signal);
+      if(!isCurrent(s))return false;
+      s.cur=record(song,0);s.cur.placed=true;
+      const offset=Math.max(0,Math.min(s.cur.durationSec,Number(o.offset)||0));
+      s.cur.nextSeg=segmentAt(s.cur,offset);
+      if(s.cur.nextSeg>0)s.cur.tickNext=-1;
+      s.pausedAt=offset;s.anchor=offset;s.starting=true;
+      kick(s);
+      const need=Math.min(offset+0.5,s.cur.durationSec)-0.01;
+      const deadline=Date.now()+30000;
+      while(isCurrent(s)&&!s.waFailed&&coveredEnd(s.pieces,offset)<need){
+        if(Date.now()>deadline||(s.failures||0)>=3)break;
+        await delay(20);
+      }
+      s.starting=false;
+      if(s.waFailed){if(isCurrent(s))stopSession();return "fallback";}
+      const ok=isCurrent(s)&&coveredEnd(s.pieces,offset)>=need;
+      if(isCurrent(s))s.anchor=null;
+      if(!ok){if(isCurrent(s))stopSession();return false;}
+      startClock(s);
+      startTicker(s);
+      if(nextItem)scheduleNext(nextItem,nextPlan);
+      return true;
+    }catch(e){if(isCurrent(s))stopSession();return false;}
+  }
+
   // Same call shape as gapless-audio.js: decode() returns this engine's "buffer" (the song's plan).
   function decode(item,signal){return loadPlan(item,signal);}
 
   async function start(item,plan,nextItem,nextPlan,opts){
-    if(!supported()||!item)return false;
+    if(!item)return false;
     const o=opts||{};
-    stop();
-    const el=ensureEl();ensureChain();
+    if(useWa()){
+      const r=await startDecoded(item,plan,nextItem,nextPlan,o);
+      if(r!=="fallback"){if(r)emit("play");return r;}
+    }
+    return startElement(item,plan,nextItem,nextPlan,o);
+  }
+  async function startElement(item,plan,nextItem,nextPlan,o){
+    if(!supportedElement()||!item)return false;
+    stopSession();
+    const el=ensureEl();ensureElSource();routeOut(false);pauseBridge();
     const ms=new (MSClass())();
     const s={ms,el,sb:null,url:null,chain:Promise.resolve(),base:0,cur:null,next:null,mime:null,lastInit:null,
       onBoundary:o.onBoundary,onEnded:o.onEnded,gaps:0,endedFired:false,rebuilding:null,pumping:null,again:false,
       eos:false,retryAt:0,failures:0,nextJob:Promise.resolve(),abort:typeof AbortController!=="undefined"?new AbortController():{signal:undefined,abort(){}}};
+    s.opts=o;
     state.session=s;
     s.url=attach(el,ms);
     let ok=false;
     try{
       const results=await Promise.all([plan&&plan.__feedPlan?plan:loadPlan(item,s.abort.signal),waitOpen(ms)]);
       const song=results[0];
-      setTimeout(()=>{probeDecode(song).catch(()=>{});},3000);
       if(!isCurrent(s))return false;
       s.sb=ms.addSourceBuffer(song.mime);s.mime=song.mime;
       s.cur=record(song,0);
@@ -684,7 +967,7 @@
         if(nextItem)scheduleNext(nextItem,nextPlan);
       }
     }catch(e){ok=false;}
-    if(!ok){if(isCurrent(s))stop();return false;}
+    if(!ok){if(isCurrent(s))stopSession();return false;}
     emit("play");
     return true;
   }
@@ -712,6 +995,7 @@
     const rec=s.next;s.next=null;
     if(!rec)return Promise.resolve(false);
     if(s.lastInit===rec)s.lastInit=null;
+    if(s.wa){removePieces(s,p=>p.rec===rec);return Promise.resolve(true);}
     if(rec.placed&&!rec.rebuild&&s.sb){return sbOp(s,sb=>{sb.remove(Math.max(0,rec.startAbs-s.base),Infinity);return true;}).then(()=>true,()=>false);}
     return Promise.resolve(true);
   }
@@ -724,10 +1008,23 @@
 
   function pause(){
     const s=state.session;if(!s)return false;
+    if(s.wa){
+      if(s.want){s.pausedAt=clockAbs(s);s.want=false;s.stalled=false;stopNodes(s);pauseBridge();}
+      emit("pause");return true;
+    }
     s.el.pause();emit("pause");return true;
   }
   function resume(){
     const s=state.session;if(!s)return false;
+    if(s.wa){
+      if(!s.want){
+        s.want=true;
+        if(s.endedFired&&s.cur&&!s.next&&s.pausedAt>=s.cur.startAbs+s.cur.durationSec-BOUNDARY_EPSILON){s.want=false;return false;}
+        resumeContext();
+        if(coveredEnd(s.pieces,s.pausedAt)>s.pausedAt+0.05)startClock(s);else{s.stalled=true;kick(s);}
+      }
+      emit("play");return true;
+    }
     resumeContext();
     s.el.play().catch(()=>{});emit("play");return true;
   }
@@ -735,6 +1032,20 @@
     const s=state.session;if(!s||!s.cur)return false;
     const rec=s.cur;
     const t=Math.max(0,Math.min(rec.durationSec,Number(value)||0));
+    if(s.wa){
+      const abs=rec.startAbs+t,songEnd=rec.startAbs+rec.durationSec;
+      stopNodes(s);s.pausedAt=abs;s.seekGen=(s.seekGen||0)+1;
+      const covered=coveredEnd(s.pieces,abs)>=Math.min(abs+0.3,songEnd)-0.01;
+      if(covered){s.anchor=null;s.seeking=null;}
+      else{
+        rec.nextSeg=segmentAt(rec,t);rec.complete=false;s.retryAt=0;s.failures=0;
+        if(rec.nextSeg>0)rec.tickNext=rec.tickNext===rec.segments.length?rec.tickNext:-1;
+        s.anchor=abs;s.seeking={position:t};
+      }
+      if(s.want){if(covered)startClock(s);else s.stalled=true;}
+      kick(s);emit(covered?"seeked":"seeking");emit("timeupdate");
+      return true;
+    }
     const at=rec.startAbs+t-s.base;
     const end=Math.min(at+0.3,rec.startAbs-s.base+rec.durationSec);
     const gen=s.seekGen=(s.seekGen||0)+1;
@@ -759,16 +1070,17 @@
     })();
     return true;
   }
-  function stop(){
+  function stopSession(){
     const s=state.session;state.session=null;stopTicker();
-    if(s){try{s.abort.abort();}catch(e){}detach(s.el,s.url);}
+    if(s){try{s.abort.abort();}catch(e){}if(s.wa)removePieces(s,()=>true);else detach(s.el,s.url);}
     return true;
   }
+  function stop(){stopSession();pauseBridge();return true;}
   function snapshot(){
     const s=state.session;
     if(!s||!s.cur)return null;
     const pos=s.seeking?s.seeking.position:feedAbs(s)-s.cur.startAbs;
-    return {key:keyFor(s.cur.item),item:s.cur.item,position:Math.max(0,Math.min(s.cur.durationSec,pos)),duration:s.cur.durationSec,playing:!s.el.paused};
+    return {key:keyFor(s.cur.item),item:s.cur.item,position:Math.max(0,Math.min(s.cur.durationSec,pos)),duration:s.cur.durationSec,playing:s.wa?!!s.want:!s.el.paused};
   }
   function takePrestarted(item){const s=state.session;return !!(s&&s.cur&&keyFor(s.cur.item)===keyFor(item));}
   function setVolume(value){state.volume=Math.max(0,Math.min(1,Number(value)||0));applyGain();return state.volume;}
@@ -783,12 +1095,12 @@
     get currentTime(){const sn=snapshot();return sn?sn.position:0;},
     set currentTime(v){seek(v);},
     get duration(){const s=state.session;return s&&s.cur?s.cur.durationSec:0;},
-    get paused(){const s=state.session;return !s||s.el.paused;},
+    get paused(){const s=state.session;return !s||(s.wa?!s.want:s.el.paused);},
     get ended(){const s=state.session;return !!(s&&s.cur&&!s.next&&feedAbs(s)>=s.cur.startAbs+s.cur.durationSec-BOUNDARY_EPSILON);},
     get playbackRate(){return state.el?state.el.playbackRate:1;},set playbackRate(v){try{ensureEl().playbackRate=Math.max(0.0625,Number(v)||1);}catch(e){}},
     get volume(){return state.volume;},set volume(v){setVolume(v);},
     get src(){const s=state.session;return s&&s.cur?sourceUrl(s.cur.item):"";},get currentSrc(){return this.src;},
-    get readyState(){const s=state.session;return s?s.el.readyState:0;},
+    get readyState(){const s=state.session;return s?(s.wa?(s.stalled?1:4):s.el.readyState):0;},
     get buffered(){
       const s=state.session;
       if(!s||!s.cur)return {length:0,start:()=>0,end:()=>0};
@@ -816,7 +1128,9 @@
       // the playbackRate fallback instead.
       try{if(graphBypassed())return false;}catch(e){}
       return true;},
-    audioInfo(){const c=state.chain,el=state.el;return {engine:"feed",state:c?c.ctx.state:(c===false?"nochain":"none"),delay:!!(c&&c.delay),elPaused:el?!!el.paused:null,elTime:el?Number(el.currentTime||0).toFixed(2):"",ready:el?el.readyState:-1,gain:c?Number(c.gain.gain.value).toFixed(2):"",session:!!state.session};},
+    audioInfo(){const c=state.chain,el=state.el,s=state.session;
+      if(s&&s.wa)return {engine:"decoded",state:c?c.ctx.state:"none",delay:!!(c&&c.delay),elPaused:!s.want,elTime:Number(clockAbs(s)-(s.cur?s.cur.startAbs:0)).toFixed(2),ready:s.stalled?1:4,gain:c?Number(c.gain.gain.value).toFixed(2):"",session:true,bridge:!!state.bridge,pieces:s.pieces.length};
+      return {engine:"feed",state:c?c.ctx.state:(c===false?"nochain":"none"),delay:!!(c&&c.delay),elPaused:el?!!el.paused:null,elTime:el?Number(el.currentTime||0).toFixed(2):"",ready:el?el.readyState:-1,gain:c?Number(c.gain.gain.value).toFixed(2):"",session:!!state.session};},
     varispeed(makeCurve,seconds){
       const c=state.chain;if(!c||!c.delay)return false;
       try{const p=c.delay.delayTime,now=c.ctx.currentTime,d0=Number(p.value)||0;p.cancelScheduledValues(now);p.setValueCurveAtTime(makeCurve(d0),now,seconds);return true;}
@@ -826,6 +1140,11 @@
       const c=state.chain,s=state.session;if(!c||!c.delay)return false;
       const p=c.delay.delayTime,d=Number(p.value)||0;
       try{p.cancelScheduledValues(c.ctx.currentTime);p.setValueAtTime(0,c.ctx.currentTime);}catch(e){}
+      if(s&&s.wa&&s.cur&&d>0){
+        if(s.want&&!s.stalled){const pos=clockAbs(s);stopNodes(s);s.pausedAt=Math.max(s.cur.startAbs,pos-d);startClock(s);}
+        else s.pausedAt=Math.max(s.cur.startAbs,s.pausedAt-d);
+        return true;
+      }
       if(s&&s.cur&&d>0){try{s.el.currentTime=Math.max(s.cur.startAbs-s.base,s.el.currentTime-d);}catch(e){}}
       return true;
     },
@@ -833,7 +1152,7 @@
   };
 
   const testing={resolveUrl,mimeFor,parseMaster,chooseVariant,parseMedia,readBoxes,parseTiming,
-    primingFor,exactDuration,songTiming,fragmentTicks,segmentAt,keyFor,AAC_PRIMING_SAMPLES,KEEP_BEHIND_SECONDS,AHEAD_SECONDS,
+    primingFor,exactDuration,songTiming,fragmentTicks,fragmentStartTicks,pieceSpan,coveredEnd,WA_EDGE_SAMPLES,segmentAt,keyFor,AAC_PRIMING_SAMPLES,KEEP_BEHIND_SECONDS,AHEAD_SECONDS,
     aheadSeconds,behindSeconds,KEEP_BEHIND_BYTES,MIN_AHEAD_SECONDS,pickLevel,segmentBytes,segCache,CACHE_BUDGET,
     session:()=>state.session,chain:()=>state.chain};
 

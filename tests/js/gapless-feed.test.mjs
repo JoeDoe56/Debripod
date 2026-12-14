@@ -162,3 +162,35 @@ test("segmentBytes downloads each segment once and serves repeats from memory", 
   assert.equal(fetches, 1);
   assert.equal(F.segCache.size, 1);
 });
+
+test("pieceSpan: lossless first piece starts at 0 and ends one edge before the boundary", () => {
+  const ts = 44100, len = 176128;
+  const p = T.pieceSpan({ts, priming:0, curStart:0, curTicks:len, prevStart:null, decodedSec:len/ts, first:true, last:false, durationSec:30, edge:2048/ts});
+  assert.equal(p.a, 0);
+  assert.ok(Math.abs(p.b - (len - 2048)/ts) < 1e-9);
+  assert.equal(p.bufSong0, 0);
+});
+
+test("pieceSpan: a piece decoded with its predecessor joins exactly where the previous one ended", () => {
+  const ts = 44100, len = 176128, edge = 2048/ts;
+  const first = T.pieceSpan({ts, priming:1024, curStart:0, curTicks:len, prevStart:null, decodedSec:(len-2112)/ts, first:true, last:false, durationSec:30, edge});
+  const second = T.pieceSpan({ts, priming:1024, curStart:len, curTicks:len, prevStart:0, decodedSec:(2*len-2112)/ts, first:false, last:false, durationSec:30, edge});
+  assert.ok(Math.abs(first.b - second.a) < 1e-9);
+  // The decoder dropped 2112 samples at the stream start; the song's own start (after 1024 priming) is 1088 samples in.
+  assert.ok(Math.abs(first.a - 1088/ts) < 1e-9);
+  assert.ok(Math.abs(second.bufSong0 - (-1024/ts + 2112/ts)) < 1e-9);
+});
+
+test("pieceSpan: the last piece ends at the song's exact duration", () => {
+  const ts = 48000;
+  const p = T.pieceSpan({ts, priming:0, curStart:192000, curTicks:100000, prevStart:0, decodedSec:292000/ts, first:false, last:true, durationSec:5.9, edge:2048/ts});
+  assert.equal(p.b, 5.9);
+});
+
+test("coveredEnd follows touching pieces and stops at a hole", () => {
+  const pieces = [{A:0, B:4}, {A:4, B:8}, {A:9, B:12}];
+  assert.equal(T.coveredEnd(pieces, 1), 8);
+  assert.equal(T.coveredEnd(pieces, 8.5), 8.5);
+  assert.equal(T.coveredEnd([{A:0.02, B:4}], 0), 4);   // a small hole at an AAC song start counts as covered
+  assert.equal(T.coveredEnd([{A:0.2, B:4}], 0), 0);
+});
