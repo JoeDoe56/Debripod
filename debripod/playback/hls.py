@@ -352,6 +352,13 @@ def build_plan(path: str) -> Optional[Plan]:
     lossy_src = ac != "aac" and ac not in LOSSLESS_AUDIO and not ac.startswith("pcm_")
     # Lossless levels: lossy sources get about 1000 kb/s per stereo 48 kHz; lossless ones get at least 900 kb/s.
     lossless_bw = 1_000_000 * rate * channels // 96_000 if lossy_src else max(src_rate, 900_000)
+    # ALAC compresses worse than FLAC (real tracks came out 1.4x larger), and players size their buffering by
+    # the declared rate. Declare the PCM rate, which ALAC stays under, so a lossless source is never under-reported.
+    alac_bw = lossless_bw
+    if not lossy_src:
+        bits = _int(a.get("bits_per_raw_sample"), 0) or _SAMPLE_BITS.get(str(a.get("sample_fmt") or ""), 0) or 24
+        out_rate = rate if keep_rate else plan_rate
+        alac_bw = max(lossless_bw, out_rate * channels * min(32, bits))
     variants: List[Variant] = []
     # The top level never loses data; lower AAC levels are network fallbacks. The first entry is where playback starts.
     if ac == "aac":
@@ -364,7 +371,7 @@ def build_plan(path: str) -> Optional[Plan]:
             alac = maps + ["-c:a", "copy"]
         else:
             alac = maps + ["-c:a", "alac"] + rate_args
-        variants.append(Variant("alac", lossless_bw, "alac", alac, label="ALAC"))
+        variants.append(Variant("alac", alac_bw, "alac", alac, label="ALAC"))
         # A fixed frame size keeps FLAC frames on the 4096-sample grid (variable frames would not).
         flac = maps + ["-c:a", "flac", "-frame_size", "4096"] + rate_args
         variants.append(Variant("flac", lossless_bw, "fLaC", flac, label="FLAC"))
