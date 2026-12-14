@@ -226,10 +226,21 @@
     applyGain();
     return state.chain;
   }
+  // True while the element plays well into a song but Web Audio reads exact silence: WebKit is sending the
+  // MediaSource audio straight to the output, so the gain node can't change the level. Cleared by any signal.
+  function graphBypassed(){
+    const c=state.chain,el=state.el;
+    if(!c||!el||c.ctx.state!=="running"||el.paused||!(Number(el.currentTime)>1.5))return !!state.bypass;
+    try{state.bypass=getRms()===0;}catch(e){}
+    return !!state.bypass;
+  }
   function applyGain(){
     const v=Math.max(0,Math.min(1,state.volume*state.level));
     const c=state.chain;
-    if(c){try{c.gain.gain.value=v;}catch(e){}try{if(state.el)state.el.volume=1;}catch(e){}}
+    // iOS ignores element.volume, so the bypass path would leave a silent stretch at full volume there: gain only.
+    const ios=(()=>{try{const n=root.navigator||{};return /iPad|iPhone|iPod/.test(String(n.userAgent||""))||(n.platform==="MacIntel"&&Number(n.maxTouchPoints||0)>1);}catch(e){return false;}})();
+    if(c&&!ios&&graphBypassed()){try{c.gain.gain.value=1;}catch(e){}try{if(state.el)state.el.volume=v;}catch(e){}}
+    else if(c){try{c.gain.gain.value=v;}catch(e){}try{if(state.el)state.el.volume=1;}catch(e){}}
     else if(state.el){try{state.el.volume=v;}catch(e){}}
   }
   function resumeContext(){
@@ -766,7 +777,7 @@
       // Some WebKit builds play MediaSource audio straight to the output and hand Web Audio exact silence: a delay
       // ramp is then inaudible. While the element plays well into a song and the chain reads digital zero, use
       // the playbackRate fallback instead.
-      try{const el=state.el;if(c.ctx.state==="running"&&el&&!el.paused&&Number(el.currentTime)>1.5&&getRms()===0)return false;}catch(e){}
+      try{if(graphBypassed())return false;}catch(e){}
       return true;},
     audioInfo(){const c=state.chain,el=state.el;return {engine:"feed",state:c?c.ctx.state:(c===false?"nochain":"none"),delay:!!(c&&c.delay),elPaused:el?!!el.paused:null,elTime:el?Number(el.currentTime||0).toFixed(2):"",ready:el?el.readyState:-1,gain:c?Number(c.gain.gain.value).toFixed(2):"",session:!!state.session};},
     varispeed(makeCurve,seconds){
