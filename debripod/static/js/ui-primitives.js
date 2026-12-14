@@ -95,6 +95,21 @@
     const opts = options && typeof options === "object" ? options : {};
     const descriptor = symbolDescriptor(name, !!opts.active);
     const url = symbolUrl(descriptor, opts.version);
+    // A shown icon that changes symbol swaps with sfgl's blur transition (replace() skips hidden or
+    // detached elements and just applies the change).
+    const target = url ? 'url("' + url + '")' : "none";
+    const current = element.style && typeof element.style.getPropertyValue === "function" ? element.style.getPropertyValue("--sf-symbol-mask") : "";
+    const overlays = root.LiquidGlassOverlays;
+    if(current && current !== target && !element.hidden && element.isConnected && overlays && typeof overlays.replace === "function"){
+      let done = false;
+      try{ overlays.replace(element, ()=>{ done = true; applySymbol(element, descriptor, name, url, opts); }); }catch(error){}
+      if(!done) applySymbol(element, descriptor, name, url, opts);
+      return element;
+    }
+    return applySymbol(element, descriptor, name, url, opts);
+  }
+
+  function applySymbol(element, descriptor, name, url, opts){
     element.dataset.sfSymbol = descriptor.name || String(name || "");
     element.dataset.sfSymbolFile = descriptor.file || "";
     element.setAttribute("aria-hidden", opts.label ? "false" : "true");

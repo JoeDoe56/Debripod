@@ -38,7 +38,27 @@
     if(label.hidden !== !visible) label.hidden=!visible;
     if(icon){
       icon.setAttribute("data-liquid-symbol","");
-      const hide=!visible||isMenu||!src; if(icon.hidden!==hide) icon.hidden=hide;
+      const hide=!visible||isMenu||!src;
+      // A visible icon that changes to another symbol swaps with sfgl's blur transition, the same one the
+      // menu word and heart get. The change can be a new src or only a new mask (action mode sets the mask).
+      const target=src ? 'url("'+src+'")' : "";
+      const style=icon.style&&typeof icon.style.getPropertyValue === "function" ? icon.style : null;
+      const shownMask=style ? style.getPropertyValue("--sf-symbol-mask")||style.getPropertyValue("--wheel-icon-mask") : "";
+      const oldSrc=icon.getAttribute("src");
+      const changed=!icon.hidden&&!hide&&!!target&&((!!oldSrc&&oldSrc!==src)||(!!shownMask&&shownMask!==target));
+      const overlays=root.LiquidGlassOverlays;
+      if(changed&&overlays&&typeof overlays.replace === "function"){
+        let done=false;
+        try{ overlays.replace(icon,()=>{ done=true; applyIcon(icon,name,active,options,hide,src); }); }catch(e){}
+        if(!done) applyIcon(icon,name,active,options,hide,src);
+      }else applyIcon(icon,name,active,options,hide,src);
+    }
+    label.dataset.wheelIcon=symbolFor(name,active)||(isMenu?"line.3.horizontal":"");
+    return visible&&(isMenu||!!src);
+  }
+  function applyIcon(icon,name,active,options,hide,src){
+    {
+      if(icon.hidden!==hide) icon.hidden=hide;
       icon.classList.toggle("seekModeIcon",!!(options&&options.seekMode));
       icon.classList.toggle("isInactive",(name === "play"||name === "shuffle")&&!active);
       if(icon.dataset) icon.dataset.sfSymbol=symbolFor(name,active);
@@ -50,8 +70,6 @@
         }
       }
     }
-    label.dataset.wheelIcon=symbolFor(name,active)||(isMenu?"line.3.horizontal":"");
-    return visible&&(isMenu||!!src);
   }
   if(root.Image){
     const seen=new Set(Object.keys(SF).map((name)=>assetFor(name,false)).concat([assetFor("heart",true),assetFor("play",true)]));
