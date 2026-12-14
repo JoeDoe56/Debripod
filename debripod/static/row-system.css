@@ -86,10 +86,10 @@
 }
 .dpStandardRow.sel .dpRowContent{transform:translate3d(0,var(--dp-selected-content-offset-y,0px),0);}
 .dpStandardRow.sel{z-index:4;}
-#libList.dpSelectionSuppressed .sel .dpRowContent{transform:none;}
-#libList.dpSelectionSuppressed .sel .glassText,
-#libList.dpSelectionSuppressed .sel .dpRowIconArea{color:var(--dp-text-rows);}
-#libList.dpSelectionSuppressed .sel .dpRowSecondary{opacity:.74;}
+:is(#libList,.ipodList.liquidOverlayGhost).dpSelectionSuppressed .sel .dpRowContent{transform:none;}
+:is(#libList,.ipodList.liquidOverlayGhost).dpSelectionSuppressed .sel .glassText,
+:is(#libList,.ipodList.liquidOverlayGhost).dpSelectionSuppressed .sel .dpRowIconArea{color:var(--dp-text-rows);}
+:is(#libList,.ipodList.liquidOverlayGhost).dpSelectionSuppressed .sel .dpRowSecondary{opacity:.74;}
 .dpStandardRow.twoLine,.dpStandardRow.settingRow,.dpStandardRow.isExpandedRow{height:var(--dp-row-height);min-height:var(--dp-row-height);max-height:var(--dp-row-height);}
 .dpRowIconArea{width:36px;height:36px;display:grid;place-items:center;position:relative;flex:none;}
 .dpRowIconArea{color:var(--dp-text-rows, rgb(255 255 255 / var(--ui-text-opacity)));}
@@ -127,9 +127,9 @@
 }
 
 /* Library categories use one centered identity line; context stays in the panel. */
-#libList.dpLibraryRoot .dpRowSecondary { display: none; }
-#libList.dpLibraryRoot .dpRowText { grid-template-rows: auto; align-content: center; }
+:is(#libList,.ipodList.liquidOverlayGhost).dpLibraryRoot .dpRowSecondary { display: none; }
+:is(#libList,.ipodList.liquidOverlayGhost).dpLibraryRoot .dpRowText { grid-template-rows: auto; align-content: center; }
 
 /* Sparse identities stay vertically centered instead of reserving a blank line. */
-#libList .dpRowText:has(> .dpRowSecondary:empty):not(.dpRowEditing) { grid-template-rows: auto; align-content: center; }
-#libList .dpRowText:not(.dpRowEditing) > .dpRowSecondary:empty { display: none; }
+:is(#libList,.ipodList.liquidOverlayGhost) .dpRowText:has(> .dpRowSecondary:empty):not(.dpRowEditing) { grid-template-rows: auto; align-content: center; }
+:is(#libList,.ipodList.liquidOverlayGhost) .dpRowText:not(.dpRowEditing) > .dpRowSecondary:empty { display: none; }
