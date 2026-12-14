@@ -105,6 +105,16 @@
     try{ syncMediaSessionPosition(); }catch(e){}
   }
 
+  // The OS track buttons run the same previous/next action as the keyboard and wheel (control-dispatcher).
+  function runTrackAction(name){
+    try{
+      const dispatcher = window.DebriPod && DebriPod.controlDispatcher;
+      if(dispatcher && typeof dispatcher.execute === "function"){ Promise.resolve(dispatcher.execute(name)).catch(()=>{}); return; }
+      const queue = window.DebriPod && DebriPod.playbackQueue;
+      if(queue && typeof queue[name] === "function") queue[name]();
+    }catch(e){}
+  }
+
   function setMediaActionHandler(name, handler){
     if(!canMediaSession()) return;
     try{ navigator.mediaSession.setActionHandler(name, handler); }catch(e){}
@@ -193,33 +203,20 @@
         if(m) m.pause();
       }catch(e){}
     });
-    setMediaActionHandler("seekbackward", details=>{
-      const current = mediaSessionPositionState();
-      const offset = Number(details && details.seekOffset) > 0 ? Number(details.seekOffset) : 10;
-      mediaSessionSeekTo(current.position - offset);
-    });
-    setMediaActionHandler("seekforward", details=>{
-      const current = mediaSessionPositionState();
-      const offset = Number(details && details.seekOffset) > 0 ? Number(details.seekOffset) : 10;
-      mediaSessionSeekTo(current.position + offset);
-    });
+    // iOS shows skip -10/+10 buttons whenever these are set. Clear them so the track buttons show.
+    setMediaActionHandler("seekbackward", null);
+    setMediaActionHandler("seekforward", null);
     setMediaActionHandler("seekto", details=>{
       if(details && Number.isFinite(Number(details.seekTime))) mediaSessionSeekTo(Number(details.seekTime));
     });
     setMediaActionHandler("previoustrack", ()=>{
       try{ ensurePlaybackAudioSession(); }catch(e){}
-      try{
-        const queue = window.DebriPod && DebriPod.playbackQueue;
-        if(queue) queue.previous();
-      }catch(e){}
+      runTrackAction("previous");
       setTimeout(()=>{ try{ syncMediaSessionControls(); }catch(e){} }, 50);
     });
     setMediaActionHandler("nexttrack", ()=>{
       try{ ensurePlaybackAudioSession(); }catch(e){}
-      try{
-        const queue = window.DebriPod && DebriPod.playbackQueue;
-        if(queue) queue.next();
-      }catch(e){}
+      runTrackAction("next");
       setTimeout(()=>{ try{ syncMediaSessionControls(); }catch(e){} }, 50);
     });
   }

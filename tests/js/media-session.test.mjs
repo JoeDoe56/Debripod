@@ -97,10 +97,8 @@ test("MediaSession exposes seek and queue actions against the real playback cloc
   };
   c.syncMediaSessionControls();
 
-  handlers.seekbackward({seekOffset: 12});
-  assert.equal(media.currentTime, 28);
-  handlers.seekforward({seekOffset: 7});
-  assert.equal(media.currentTime, 35);
+  assert.equal(handlers.seekbackward, null, "skip -10 is cleared so iOS shows track buttons");
+  assert.equal(handlers.seekforward, null, "skip +10 is cleared so iOS shows track buttons");
   handlers.seekto({seekTime: 82});
   assert.equal(media.currentTime, 82);
   handlers.previoustrack();
