@@ -12,32 +12,42 @@ function load(innerWidth){
  vm.runInNewContext(source,{window,document,setInterval:()=>1,clearInterval(){},setTimeout:()=>1,clearTimeout(){}});
  return {api:window.DebriPod.performanceOverlay,settings,key:listeners.get('keydown'),elements};
 }
-test('wide layout: T key cycles tabs, wraps, and keeps the P-key guards',()=>{
- const f=load(900);
- assert.equal(f.api.testing.activeTab(),'perf');
- f.key({key:'t',preventDefault(){}});assert.equal(f.api.testing.activeTab(),'backend');
- f.key({key:'T',preventDefault(){}});assert.equal(f.api.testing.activeTab(),'ai');
- f.key({key:'t',ctrlKey:true,preventDefault(){}});assert.equal(f.api.testing.activeTab(),'ai');
- f.key({key:'t',repeat:true,preventDefault(){}});assert.equal(f.api.testing.activeTab(),'ai');
- f.key({key:'t',target:{isContentEditable:true},preventDefault(){}});assert.equal(f.api.testing.activeTab(),'ai');
- for(let i=0;i<6;i++) f.key({key:'t',preventDefault(){}});
- assert.equal(f.api.testing.activeTab(),'perf');
+test('T key cycles tabs while the panel is open, wraps, and keeps the P-key guards',()=>{
+ for(const width of [900,430]){
+  const f=load(width);
+  assert.equal(f.api.testing.activeTab(),'perf');
+  // Closed panel: T does nothing.
+  f.key({key:'t',preventDefault(){}});assert.equal(f.api.testing.activeTab(),'perf');
+  f.key({key:'p',preventDefault(){}});
+  f.key({key:'t',preventDefault(){}});assert.equal(f.api.testing.activeTab(),'backend');
+  f.key({key:'T',preventDefault(){}});assert.equal(f.api.testing.activeTab(),'ai');
+  f.key({key:'t',ctrlKey:true,preventDefault(){}});assert.equal(f.api.testing.activeTab(),'ai');
+  f.key({key:'t',repeat:true,preventDefault(){}});assert.equal(f.api.testing.activeTab(),'ai');
+  f.key({key:'t',target:{isContentEditable:true},preventDefault(){}});assert.equal(f.api.testing.activeTab(),'ai');
+  for(let i=0;i<6;i++) f.key({key:'t',preventDefault(){}});
+  assert.equal(f.api.testing.activeTab(),'perf');
+ }
 });
-test('wide layout has no T button; tall layout shows it next to P only while open',()=>{
+function showP(f){ const t={timeStamp:0}; f.elements[0].click(t); f.elements[0].click({timeStamp:10}); f.elements[0].click({timeStamp:20}); }
+test('T button: never in wide layout; in tall layout only with the P button shown and the panel open',()=>{
  const wide=load(900);
+ showP(wide);
  wide.settings.performanceOverlayText=true; wide.api.refresh();
  assert.equal(wide.elements[1].style.display,'none');
  const tall=load(430);
  tall.key({key:'p',preventDefault(){}});
+ // P button hidden (not triple-tapped): T button hidden too.
+ assert.equal(tall.elements[1].style.display,'none');
+ showP(tall);
  assert.equal(tall.elements[1].style.display,'block');
  tall.key({key:'p',preventDefault(){}});
  assert.equal(tall.elements[1].style.display,'none');
 });
-test('tall layout: the T button cycles tabs and the T key does nothing',()=>{
+test('tall layout: the T button and the T key both cycle tabs',()=>{
  const f=load(430);
  f.key({key:'p',preventDefault(){}});
  f.elements[1].click();
  assert.equal(f.api.testing.activeTab(),'backend');
  f.key({key:'t',preventDefault(){}});
- assert.equal(f.api.testing.activeTab(),'backend');
+ assert.equal(f.api.testing.activeTab(),'ai');
 });

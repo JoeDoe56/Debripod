@@ -51,21 +51,27 @@
       const api = graph(), post = client && client.apiPost;
       if(!post) return;
       const info = (api && api.audioInfo && api.audioInfo(media)) || {};
+      // Signal level in the Web Audio chain: 0 while playing means the audio bypasses the chain (no tape, no volume).
+      let rms = "?";
+      try{ if(api && api.getRms) rms = Number(api.getRms(media) || 0).toFixed(4); }catch(error){}
       const p = post("/api/logs/client", {events:[{level:"info", source:"tape",
-        message:"tape " + (state.targetPaused ? "pause" : "play") + " vari=" + !!state.vari + " engine=" + (info.engine || "?") + " ctx=" + (info.state || "?"),
+        message:"tape " + (state.targetPaused ? "pause" : "play") + " vari=" + !!state.vari + " ramp=" + !!state.rampOk + " engine=" + (info.engine || "?") + " ctx=" + (info.state || "?") + " rms=" + rms,
         fields:{vari:!!state.vari, engine:info.engine || "", ctx:info.state || "", routed:info.routed, delay:info.delay, rate:number(media && media.playbackRate, 1)}}]},
         {networkOnly:true, skipMirror:true});
       if(p && p.catch) p.catch(()=>{});
     }catch(error){}
   }
   function rampVarispeed(media, state){
-    if(!state || !state.vari) return false;
+    if(state) state.rampOk = false;
+    if(!state || !state.vari){ if(state) reportTape(media, state); return false; }
     const api = graph();
     const from = SLOW_RATE_RATIO + (1 - SLOW_RATE_RATIO) * clamp01(state.startLevel);
     const to = state.targetPaused ? SLOW_RATE_RATIO : 1;
     const seconds = DURATION_MS / 1000;
     try{ state.vari = !!(api && api.varispeed && api.varispeed(media, (d0)=>varispeedCurve(d0, from, to, seconds), seconds)); }
     catch(error){ state.vari = false; }
+    state.rampOk = state.vari;
+    reportTape(media, state);
     return state.vari;
   }
   function settleVarispeed(media){
@@ -186,7 +192,6 @@
     state.intendedPaused = !!targetPaused;
     state.vari = varispeedReady(media);
     if(!state.vari) disablePitch(media, state);
-    reportTape(media, state);
     cancelTimer(state);
     if(!targetPaused){
       transportLevel(media, state.startLevel, true);

@@ -131,7 +131,7 @@
     paintTabs();
     updateText();
   }
-  // The T button (tall layout) and the T key (wide layout) share this.
+  // The T button (tall layout) and the T key (every layout) share this.
   function tapTabKey(){ cycleTab(); }
   let activeTab = "perf";
   let tabBar = null;
@@ -356,7 +356,8 @@
     overlay.setAttribute("aria-hidden", overlay.hidden ? "true" : "false");
     placeButton();
     if(tabKeyButton){
-      const showTab = textOn && isTallLayout();
+      // The T button goes with the P button: hidden whenever P is hidden (wide layout), and never in wide layout.
+      const showTab = textOn && buttonOn && isTallLayout();
       tabKeyButton.style.display = showTab ? "block" : "none";
       tabKeyButton.style.left = ((parseFloat(button.style.left) || 0) + 38).toFixed(1) + "px";
       tabKeyButton.style.top = button.style.top || "0px";
@@ -376,7 +377,8 @@
   window.addEventListener("keydown", event=>{
     if(event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
     const keyName = String(event.key || "").toLowerCase();
-    if(keyName !== "p" && !(keyName === "t" && !isTallLayout())) return;
+    // T cycles the tabs in every layout while the panel is open, whether or not the T button shows.
+    if(keyName !== "p" && !(keyName === "t" && overlay && !overlay.hidden)) return;
     const target = event.target;
     if(target && (target.isContentEditable || (target.closest && target.closest("input,textarea,select,[contenteditable='true']")))) return;
     event.preventDefault();

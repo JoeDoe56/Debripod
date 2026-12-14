@@ -66,3 +66,28 @@ test("wheel symbol mapping covers every playback state", () => {
   assert.equal(wheelIcons.assetFor("shuffle",false),"/icons/shuffleinactivefull-fixed.svg");
   assert.equal(wheelIcons.assetFor("shuffle",true),"/icons/shuffleactivefull-fixed.svg");
 });
+
+test("menu word <-> icon swaps the whole label in one blur transition", () => {
+  const fixture = fakeLabel();
+  const hosts = [];
+  globalThis.LiquidGlassOverlays = {replace(host, mutate){ hosts.push(host); mutate(); return true; }};
+  try{
+    wheelIcons.update(fixture.label, "menu", false);
+    hosts.length = 0;
+    // MENU -> heart (seek mode on): one label-level swap, the icon does not start its own.
+    wheelIcons.update(fixture.label, "heart", false, {seekMode: true});
+    assert.deepEqual(hosts, [fixture.label]);
+    assert.equal(fixture.menu.hidden, true);
+    assert.equal(fixture.icon.hidden, false);
+    // heart -> MENU: again one label-level swap.
+    hosts.length = 0;
+    wheelIcons.update(fixture.label, "menu", false);
+    assert.deepEqual(hosts, [fixture.label]);
+    assert.equal(fixture.menu.hidden, false);
+    assert.equal(fixture.icon.hidden, true);
+    // Same kind, same symbol: nothing animates.
+    hosts.length = 0;
+    wheelIcons.update(fixture.label, "menu", false);
+    assert.deepEqual(hosts, []);
+  }finally{ delete globalThis.LiquidGlassOverlays; }
+});

@@ -34,6 +34,18 @@
     if(!label) return false;
     const menu=label.querySelector(".menuWord"), icon=label.querySelector(".wheelIcon");
     const visible=!!name, isMenu=name === "menu", src=isMenu ? "" : assetFor(name,active);
+    // Menu word <-> icon (e.g. MENU <-> heart when seek mode toggles): the shown piece changes kind, so the
+    // whole label swaps in one blur transition instead of the icon path (which skips hidden icons).
+    const overlaysForKind=root.LiquidGlassOverlays;
+    const shownMenu=!!(menu&&!menu.hidden), shownIcon=!!(icon&&!icon.hidden);
+    const kindChange=!label.hidden&&visible&&(shownMenu||shownIcon)&&(isMenu ? !shownMenu : (shownMenu&&!!src));
+    if(kindChange&&!label.__wheelKindSwap&&overlaysForKind&&typeof overlaysForKind.replace === "function"){
+      let result=false, done=false;
+      label.__wheelKindSwap=true;
+      try{ overlaysForKind.replace(label,()=>{ done=true; result=update(label,name,active,options); }); }catch(e){}
+      label.__wheelKindSwap=false;
+      if(done) return result;
+    }
     if(menu) menu.hidden=isMenu ? false : true;
     if(label.hidden !== !visible) label.hidden=!visible;
     if(icon){
@@ -47,7 +59,7 @@
       const oldSrc=icon.getAttribute("src");
       const changed=!icon.hidden&&!hide&&!!target&&((!!oldSrc&&oldSrc!==src)||(!!shownMask&&shownMask!==target));
       const overlays=root.LiquidGlassOverlays;
-      if(changed&&overlays&&typeof overlays.replace === "function"){
+      if(changed&&!label.__wheelKindSwap&&overlays&&typeof overlays.replace === "function"){
         let done=false;
         try{ overlays.replace(icon,()=>{ done=true; applyIcon(icon,name,active,options,hide,src); }); }catch(e){}
         if(!done) applyIcon(icon,name,active,options,hide,src);
