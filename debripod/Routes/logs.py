@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from collections import deque
@@ -96,6 +97,11 @@ def register_log_routes(app) -> None:
                 source=str(item.get("source") or "client")[:60],
                 fields=fields,
             )
+            # Tape diagnostics also go to debripod.log, so they can be read without the Performance panel.
+            if str(item.get("source") or "") == "tape":
+                logging.getLogger("debripod.client").info(
+                    "client tape %s ua=%s", str(item.get("message") or "")[:300], (request.headers.get("User-Agent") or "")[:120]
+                )
             accepted += 1
         return json_response(ok=True, accepted=accepted, dropped=len(items) - accepted)
 
