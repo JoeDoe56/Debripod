@@ -205,7 +205,9 @@
         const wasDrag = active.moved;
         clear();
         suppressWheelClicks(500);
-        if(wasDrag) wheelPointerEnd();
+        // Always end the press: a tap left wheelPointerDown set, so later pointer moves (a trackpad
+        // reporting buttons on hover) turned the wheel without a click (volume/seek on Now Playing).
+        wheelPointerEnd();
         if(shouldTap) performWheelButtonTap(zone, control, options);
       }
     };
@@ -440,6 +442,11 @@
 
   wheel.addEventListener("pointerup", wheelPointerEnd, {passive:false});
   wheel.addEventListener("pointercancel", wheelPointerEnd, {passive:false});
+  // A release anywhere ends the press, also when it happens off the wheel before capture
+  // (otherwise the wheel stays "pressed" and plain pointer moves keep turning it).
+  ["pointerup", "pointercancel"].forEach((type)=>{
+    window.addEventListener(type, (ev)=>{ if(wheelPointerDown) wheelPointerEnd(ev); }, {capture:true, passive:true});
+  });
 
   // keyboard and mouse wheel bindings
   window.addEventListener("wheel", (ev)=>{
@@ -465,13 +472,6 @@
     try{
       const overList = !!(libList && tgt && tgt.closest && tgt.closest("#libList"));
       if(overList && nowPlaying.style.display !== "block") return;
-    }catch(e){}
-
-    // Now Playing: scroll events over the click wheel (a Magic Mouse or trackpad surface being brushed)
-    // must not change the volume; only click-and-drag turns the wheel there.
-    try{
-      const overWheel = !!(tgt && tgt.closest && tgt.closest("#wheel, #wheelZone"));
-      if(overWheel && nowPlaying.style.display === "block"){ ev.preventDefault(); return; }
     }catch(e){}
 
     ev.preventDefault();
