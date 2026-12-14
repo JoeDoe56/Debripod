@@ -80,6 +80,8 @@
     try{ if(typeof root.updateVisualizerState === "function") root.updateVisualizerState(); }catch(error){}
     try{ if(typeof root.ensureVisualizerFrameLoop === "function") root.ensureVisualizerFrameLoop(); }catch(error){}
     try{ if(typeof root.scheduleVisualizerFrame === "function") root.scheduleVisualizerFrame(0); }catch(error){}
+    // The play/pause icon reads isPaused(): repaint it when the intent changes and when a ramp ends.
+    try{ if(typeof root.updateWheelLabels === "function") root.updateWheelLabels(); }catch(error){}
   }
 
   function restorePitch(media, state){

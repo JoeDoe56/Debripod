@@ -282,6 +282,16 @@ function setWheelLabel(el, name, active, options){
   }catch(e){}
 }
 
+// The play/pause icon follows what the user asked for: during the tape slow-down the element is still
+// playing, so its own paused flag would show "playing" after a pause tap (and the reverse on resume).
+function wheelShowsPaused(m, fallback){
+  try{
+    const transport = window.DebriPod && window.DebriPod.playbackTransport;
+    if(m && transport && transport.isPaused) return !!transport.isPaused(m);
+  }catch(e){}
+  return !!fallback;
+}
+
 function updateWheelLabels(){
   if(document.getElementById("wheel")?.classList.contains("wheelActionMode")) return;
   try{
@@ -312,11 +322,11 @@ function updateWheelLabels(){
       if(nowPlaying.style.display === "block"){
         const m = wheelMedia();
         const gapless = (typeof gaplessPlaybackSnapshot === "function") ? gaplessPlaybackSnapshot() : null;
-        const paused = gapless ? !gapless.playing : !!(m && m.paused);
+        const paused = wheelShowsPaused(m, gapless ? !gapless.playing : !!(m && m.paused));
         setWheelLabel(lPlay, paused ? "play" : "pause", !paused);
       }else if(state.now){
         const m = wheelMedia();
-        const isPaused = m ? !!m.paused : !(state.serverNow && state.serverNow.playing);
+        const isPaused = m ? wheelShowsPaused(m, !!m.paused) : !(state.serverNow && state.serverNow.playing);
         setWheelLabel(lPlay, isPaused ? "play" : "pause", !isPaused);
       }else{
         setWheelLabel(lPlay, "play", false);

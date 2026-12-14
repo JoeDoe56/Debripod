@@ -1021,6 +1021,7 @@ async function goBack(){
       try{ syncMediaSessionControls(); }catch(e){}
       try{ syncMediaSessionPosition(); }catch(e){}
       playbackPillActivity(false, "audio play");
+      try{ updateWheelLabels(); }catch(e){}
     });
     el.addEventListener("pause", ()=>{
       if(el !== activeAudio) return;
@@ -1029,6 +1030,7 @@ async function goBack(){
       try{ syncMediaSessionControls(); }catch(e){}
       try{ syncMediaSessionPosition(); }catch(e){}
       showPlaybackPills(true, "audio pause");
+      try{ updateWheelLabels(); }catch(e){}
       try{
         if(state.now && state.now.rootId && state.now.rel){
           const d = (activeAudio && activeAudio.duration && isFinite(activeAudio.duration)) ? activeAudio.duration : 0;

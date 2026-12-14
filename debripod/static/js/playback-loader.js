@@ -317,8 +317,8 @@ function hookGaplessPlayPause(){
   const media = api && api.media;
   if(!media || typeof media.addEventListener !== "function") return;
   gaplessMediaHooked = true;
-  media.addEventListener("pause", ()=>{ updateGaplessUi(); stopGaplessUiTimer(); });
-  media.addEventListener("play", ()=>{ if(!document.hidden && gaplessPlaybackActive()) startGaplessUiTimer(); });
+  media.addEventListener("pause", ()=>{ updateGaplessUi(); stopGaplessUiTimer(); try{ updateWheelLabels(); }catch(e){} });
+  media.addEventListener("play", ()=>{ if(!document.hidden && gaplessPlaybackActive()) startGaplessUiTimer(); try{ updateWheelLabels(); }catch(e){} });
 }
 
 function startGaplessUiTimer(){
