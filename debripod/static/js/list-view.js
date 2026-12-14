@@ -603,6 +603,17 @@
     }
   }
 
+  // #libList is exempt from sfgl's automatic text transitions (shell.html): virtual scrolling recycles rows,
+  // and the observer blurred the new text in (blank rows) and left fixed-position ghosts of the old text
+  // (phantom text) on fast scrolls. Page swaps still animate: the exemption is lifted only while replace()
+  // snapshots the list (synchronous; the observer is disconnected during the swap's own mutation).
+  function replaceListAnimated(overlays, fn, opts){
+    const had = !!(libList && libList.hasAttribute && libList.hasAttribute("data-sf-transition-exempt"));
+    if(had) libList.removeAttribute("data-sf-transition-exempt");
+    try{ return overlays.replace(libList, fn, opts); }
+    finally{ if(had && libList) libList.setAttribute("data-sf-transition-exempt", ""); }
+  }
+
   function renderList(options){
     const renderOptions = options || {};
     // A new page (items changed, not a scroll or an in-place row update) swaps the
@@ -612,7 +623,7 @@
       !renderOptions.virtualScroll && !renderOptions.rowMutation && libList.childElementCount &&
       libList._dpRenderedItemsVersion != null && libList._dpRenderedItemsVersion !== state.itemsVersion){
       let rendered = false;
-      try{ overlays.replace(libList, ()=>{ rendered = true; renderList(Object.assign({}, renderOptions, {inPageTransition:true})); }, {still:true}); }catch(e){}
+      try{ replaceListAnimated(overlays, ()=>{ rendered = true; renderList(Object.assign({}, renderOptions, {inPageTransition:true})); }, {still:true}); }catch(e){}
       if(rendered) return;
     }
     const virtual = listVirtualWindow();
@@ -1698,7 +1709,7 @@ function vibeTick(){
       // snapshot. Hide it for the swap; it fades back in on the new row as the
       // new page arrives instead of sliding across from the old one.
       try{ if(typeof suspendLibSelectionVisual === "function") suspendLibSelectionVisual(); }catch(e){}
-      try{ overlays.replace(libList, ()=>{ ran = true; resetList(items); }, {still:true}); }
+      try{ (typeof replaceListAnimated === "function" ? replaceListAnimated(overlays, ()=>{ ran = true; resetList(items); }, {still:true}) : overlays.replace(libList, ()=>{ ran = true; resetList(items); }, {still:true})); }
       catch(e){}
       finally{ resetList._dpSwapping = false; resetList._dpLiveAnchorY = undefined; }
       if(ran) return;
