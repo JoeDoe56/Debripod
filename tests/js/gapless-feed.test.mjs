@@ -145,3 +145,20 @@ test("pickLevel: first level within 75% of throughput, hysteresis on the buffer 
   assert.equal(T.pickLevel(L, 50000000, 2, 10), 2);         // fast again, buffer low: stay
   assert.equal(T.pickLevel(L, 50000000, 2, 25), 0);         // fast and buffer healthy: back up
 });
+
+test("segmentBytes downloads each segment once and serves repeats from memory", async () => {
+  let fetches = 0;
+  const sandbox = {module:{exports:{}}, console, URL, Date,
+    fetch: async () => { fetches++; return {ok:true, arrayBuffer: async () => new ArrayBuffer(100000)}; }};
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox, {filename: sourcePath});
+  const F = sandbox.module.exports.testing;
+  const rec = {item:{root:{id:"r"}, rel:"a.flac"}, variant:"flac", segments:[{url:"/s0", start:0, duration:4}]};
+  const [a, b] = await Promise.all([F.segmentBytes(rec, 0), F.segmentBytes(rec, 0)]);
+  assert.equal(fetches, 1);
+  assert.equal(a, b);
+  await F.segmentBytes(rec, 0);
+  assert.equal(fetches, 1);
+  assert.equal(F.segCache.size, 1);
+});

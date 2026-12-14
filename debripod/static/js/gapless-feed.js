@@ -9,6 +9,12 @@
   // audio SourceBuffer is small), so the room goes to data ahead of the play position.
   const KEEP_BEHIND_BYTES=3000000;
   const MIN_AHEAD_SECONDS=8;
+  // Downloaded segments are kept in memory (all tracks together up to CACHE_BUDGET bytes), so the whole track
+  // fills in while it plays, seeks inside it are instant, and the next track's first segments are ready for a skip.
+  // The browser's SourceBuffer still only holds a window around the play position.
+  const CACHE_BUDGET=160000000;
+  const NEXT_PREFETCH_SEGMENTS=3;
+  const segCache=new Map();
   const TICK_MS=100;
   const AAC_PRIMING_SAMPLES=1024;
   const BOUNDARY_EPSILON=0.0005;
@@ -244,6 +250,83 @@
     if(!r.ok)throw new Error("request failed: "+url);
     return r.arrayBuffer();
   }
+  function cacheKey(rec){return keyFor(rec.item)+"|"+rec.variant;}
+  function cacheFor(rec){
+    const k=cacheKey(rec);let c=segCache.get(k);
+    if(!c){c={key:k,bufs:new Map(),inflight:new Map(),bytes:0,used:0};segCache.set(k,c);}
+    c.used=Date.now();return c;
+  }
+  function cacheTotal(){let t=0;for(const c of segCache.values())t+=c.bytes;return t;}
+  function cacheRoom(){return cacheTotal()<CACHE_BUDGET*0.95;}
+  function protectedKeys(){
+    const s=state.session,out=new Set();
+    if(s)for(const r of [s.cur,s.next])if(r)out.add(cacheKey(r));
+    return out;
+  }
+  // Over budget: drop whole tracks other than the current and next (least recently used first), then the
+  // current track's segments furthest behind the play position. Trims to 90% so filling doesn't thrash.
+  function trimCache(){
+    let total=cacheTotal();
+    const goal=CACHE_BUDGET*0.9;
+    if(total<=CACHE_BUDGET)return;
+    const keep=protectedKeys();
+    const others=[...segCache.values()].filter(c=>!keep.has(c.key)&&!c.inflight.size).sort((a,b)=>a.used-b.used);
+    for(const c of others){if(total<=goal)break;total-=c.bytes;segCache.delete(c.key);}
+    const s=state.session;
+    if(total<=goal||!s||!s.cur)return;
+    const c=segCache.get(cacheKey(s.cur));if(!c)return;
+    const here=segmentAt(s.cur,Math.max(0,feedAbs(s)-s.cur.startAbs));
+    for(const i of [...c.bufs.keys()].filter(i=>i<here-2).sort((a,b)=>a-b)){
+      if(total<=goal)break;
+      const b=c.bufs.get(i);c.bufs.delete(i);c.bytes-=b.byteLength;total-=b.byteLength;
+    }
+  }
+  // One download per segment however many callers want it (player, background fill, next-track prefetch).
+  function segmentBytes(rec,idx){
+    const c=cacheFor(rec);
+    const have=c.bufs.get(idx);if(have)return Promise.resolve(have);
+    let p=c.inflight.get(idx);
+    if(!p){
+      const t0=Date.now();
+      p=fetchBytes(rec.segments[idx].url).then(buf=>{
+        c.inflight.delete(idx);
+        noteThroughput(buf.byteLength,Date.now()-t0);
+        if(!c.bufs.has(idx)&&segCache.get(c.key)===c){c.bufs.set(idx,buf);c.bytes+=buf.byteLength;trimCache();}
+        return buf;
+      },e=>{c.inflight.delete(idx);throw e;});
+      c.inflight.set(idx,p);
+    }
+    return p;
+  }
+  function prefetchStart(plan){
+    for(let i=0;i<Math.min(NEXT_PREFETCH_SEGMENTS,plan.segments.length);i++)segmentBytes(plan,i).catch(()=>{});
+  }
+  // What the background fill downloads next: the current track from the play position to its end, then the
+  // next track's first segments, then the current track before the play position.
+  function nextFillJob(s){
+    const rec=s.cur;if(!rec)return null;
+    const c=cacheFor(rec),n=rec.segments.length;
+    const here=s.anchor!=null?s.anchor-rec.startAbs:feedAbs(s)-rec.startAbs;
+    const from=segmentAt(rec,Math.max(0,here));
+    for(let i=from;i<n;i++)if(!c.bufs.has(i)){
+      if(!cacheRoom())trimCache();
+      return cacheRoom()?{rec,idx:i}:null;
+    }
+    if(!cacheRoom())return null;
+    if(s.next&&!s.next.rebuild){
+      const cn=cacheFor(s.next);
+      for(let i=0;i<Math.min(NEXT_PREFETCH_SEGMENTS,s.next.segments.length);i++)if(!cn.bufs.has(i))return {rec:s.next,idx:i};
+    }
+    for(let i=0;i<from;i++)if(!c.bufs.has(i))return {rec,idx:i};
+    return null;
+  }
+  async function fill(s){
+    for(;;){
+      if(!isCurrent(s))return;
+      const job=nextFillJob(s);if(!job)return;
+      try{await segmentBytes(job.rec,job.idx);}catch(e){s.fillRetryAt=Date.now()+2000;return;}
+    }
+  }
   async function fetchText(url,signal){
     const r=await root.fetch(url,signal?{signal}:undefined);
     if(!r.ok)throw new Error("request failed: "+url);
@@ -272,8 +355,10 @@
     const dur=exact?{seconds:Number(plan.samples)/Number(plan.sample_rate),source:"samples"}:exactDuration(timing,item.duration,list.duration);
     let t=0;
     const segments=list.segments.map(seg=>{const out={url:seg.url,start:t,duration:seg.duration};t+=seg.duration;return out;});
-    return {__feedPlan:true,item,mime:mimeFor(variant.codecs),codecs:variant.codecs,variant:variant.name,rate,primingSamples,
+    const out={__feedPlan:true,item,mime:mimeFor(variant.codecs),codecs:variant.codecs,variant:variant.name,rate,primingSamples,
       durationSec:dur.seconds,durationSource:dur.source,exact,initBuf,segments,levels,level};
+    prefetchStart(out);
+    return out;
   }
   // Move a song's not-yet-fetched segments to another quality level. All levels share the server's segment
   // grid, so only URLs, init, codec timing and MIME change; the new init is appended before its next segment.
@@ -413,9 +498,7 @@
       const idx=rec.nextSeg;
       // A segment the full buffer turned away is kept and appended once there is room, never fetched again.
       const held=rec.held&&rec.held.idx===idx?rec.held.buf:null;
-      const t0=Date.now();
-      const buf=held||await fetchBytes(seg.url,s.abort.signal);
-      if(!held)noteThroughput(buf.byteLength,Date.now()-t0);
+      const buf=held||await segmentBytes(rec,idx);
       rec.held=null;
       if(!held&&seg.duration>0){const bps=buf.byteLength/seg.duration;rec.bps=rec.bps?rec.bps*0.7+bps*0.3:bps;}
       if(!isCurrent(s)||pending(s)!==rec||rec.nextSeg!==idx)continue;
@@ -500,6 +583,7 @@
     }
     trimBehind(s,false);
     if(Date.now()>=(s.retryAt||0))kick(s);
+    if(!s.filling&&Date.now()>=(s.fillRetryAt||0))s.filling=fill(s).catch(()=>{}).then(()=>{s.filling=null;});
     emit("timeupdate");
   }
   function startTicker(s){
@@ -612,6 +696,8 @@
     // currentTime earlier lands it outside the buffered range, where WebKit snaps to the buffered end.
     rec.nextSeg=segmentAt(rec,t);rec.complete=false;rec.held=null;s.retryAt=0;s.failures=0;
     s.anchor=rec.startAbs+t;s.seeking={position:t};
+    // Room in the SourceBuffer for the target: drop what is more than 1 s before it.
+    sbOp(s,sb=>{try{const r=sb.buffered;if(r.length&&r.start(0)<at-1){sb.remove(r.start(0),at-1);return true;}}catch(e){}return false;}).catch(()=>{});
     kick(s);emit("seeking");emit("timeupdate");
     (async()=>{
       const deadline=Date.now()+20000;
@@ -656,7 +742,15 @@
     get buffered(){
       const s=state.session;
       if(!s||!s.cur)return {length:0,start:()=>0,end:()=>0};
-      const start=s.cur.startAbs-s.base,end=Math.max(0,Math.min(s.cur.durationSec,bufferedEnd(s,feedAbs(s)-s.base)-start));
+      const start=s.cur.startAbs-s.base;
+      let end=Math.max(0,Math.min(s.cur.durationSec,bufferedEnd(s,feedAbs(s)-s.base)-start));
+      // Downloaded counts as buffered: the cached run of segments from the play position on.
+      const c=segCache.get(cacheKey(s.cur));
+      if(c){
+        const n=s.cur.segments.length;let i=segmentAt(s.cur,Math.max(0,feedAbs(s)-s.cur.startAbs));
+        while(i<n&&c.bufs.has(i))i++;
+        end=Math.max(end,i>=n?s.cur.durationSec:s.cur.segments[i].start);
+      }
       return {length:1,start:()=>0,end:()=>end};
     },
     play(){if(!state.session)return Promise.resolve(false);return resumeContext().then(()=>{resume();return true;});},
@@ -669,7 +763,7 @@
 
   const testing={resolveUrl,mimeFor,parseMaster,chooseVariant,parseMedia,readBoxes,parseTiming,
     primingFor,exactDuration,songTiming,fragmentTicks,segmentAt,keyFor,AAC_PRIMING_SAMPLES,KEEP_BEHIND_SECONDS,AHEAD_SECONDS,
-    aheadSeconds,behindSeconds,KEEP_BEHIND_BYTES,MIN_AHEAD_SECONDS,pickLevel,
+    aheadSeconds,behindSeconds,KEEP_BEHIND_BYTES,MIN_AHEAD_SECONDS,pickLevel,segmentBytes,segCache,CACHE_BUDGET,
     session:()=>state.session,chain:()=>state.chain};
 
   const api={streams:true,supported,decode,start,scheduleNext,cancelNext,setGap,pause,resume,resumeContext,seek,stop,snapshot,
