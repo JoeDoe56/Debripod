@@ -4,7 +4,22 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 globalThis.DebriPod = {};
-const {searchTotalCount, searchResultGroups} = require("../../debripod/static/js/search-results-model.js");
+const {searchTotalCount, searchResultGroups, searchProviderRows} = require("../../debripod/static/js/search-results-model.js");
+
+test("provider rows: one row per source, count or error text, no results", () => {
+  const status = [
+    {provider_group: "library", result_count: 2, error: ""},
+    {provider_group: "soulseek", result_count: 0, error: "login timeout"},
+  ];
+  const rows = searchProviderRows(status, [{provider_group: "library", result_id: "a"}], false);
+  assert.deepEqual(rows.map(r => r.label), ["Library", "Torrents", "Soulseek", "YouTube"]);
+  assert.equal(rows[0].pills[0].text, "1");
+  const soulseek = rows.find(r => r.label === "Soulseek");
+  assert.equal(soulseek.sub_label, "login timeout");
+  assert.equal(soulseek.pills[0].tone, "warn");
+  assert.ok(rows.every(r => r.kind === "libsearch_group_header"));
+  assert.ok(rows.every(r => !("results" in r)));
+});
 
 test("live total sums reported counts while running", () => {
   const status = [{provider_group: "library", result_count: 3}, {provider_group: "soulseek", result_count: 4}];

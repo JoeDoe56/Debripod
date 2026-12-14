@@ -1088,11 +1088,13 @@
       const activeCount=Object.values(state.libSearch.filters||{}).reduce((n,set)=>n+(set instanceof Set?set.size:0),0);
       items.push({kind:"libsearch_filter",row_layout_key:"search-filter-fixed",label:"Enter filters",pills:activeCount?[{text:String(activeCount)+" active"}]:[]});
       items.push({kind:"libsearch_action",label:"Clear"});
-      items.push({kind:"libsearch_status",row_layout_key:"search-sources",label:"",pills:sourcePills});
-      // One summary row instead of the result rows. Tapping it opens the
-      // per-source page. The spinner shows while any source is still searching.
+      // "Search results: N" sits right under Clear and opens the per-provider
+      // submenu. The spinner shows while any source is still searching.
       const total = DebriPod.searchTotalCount(state.libSearch.providerStatus, state.libSearch.allResults, state.libSearch.running);
       items.push({kind:"libsearch_results_summary", label:"Search results: " + String(total), loading:!!state.libSearch.running, sub_label:""});
+      items.push({kind:"libsearch_status",row_layout_key:"search-sources",label:"",pills:sourcePills});
+      // Results are listed directly in the search menu, after the rows above.
+      model.resultRows().forEach((row)=>items.push(row));
       return items;
     }
     const q = state.libSearch.q || "";

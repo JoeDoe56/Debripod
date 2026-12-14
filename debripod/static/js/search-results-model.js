@@ -228,6 +228,16 @@
   DebriPod.SearchResultsModel = SearchResultsModel;
   DebriPod.createSearchResultsState = createState;
   DebriPod.searchTotalCount = searchTotalCount;
+  DebriPod.searchProviderRows = searchProviderRows;
   DebriPod.searchResultGroups = searchResultGroups;
-  if(typeof module !== "undefined" && module.exports) module.exports={SearchResultsModel:SearchResultsModel,createState:createState,searchTotalCount:searchTotalCount,searchResultGroups:searchResultGroups};
+  // Rows of the provider submenu opened from "Search results: N": one row per
+  // source with its count, or its error text when the source failed.
+  function searchProviderRows(providerStatus, results, running){
+    return searchResultGroups(providerStatus, results, running).map(g=>{
+      const pill = g.error ? {text:"Error", tone:"warn"} : (g.loading ? {text:"…", tone:""} : {text:String(g.count), tone:""});
+      const sub = g.error ? String(g.error) : (g.loading ? "Searching" : (g.count ? "" : "No results"));
+      return {kind:"libsearch_group_header", label:g.label, sub_label:sub, forceTwoLine:!!sub, pills:[pill], source_group:g.id};
+    });
+  }
+  if(typeof module !== "undefined" && module.exports) module.exports={SearchResultsModel:SearchResultsModel,createState:createState,searchTotalCount:searchTotalCount,searchResultGroups:searchResultGroups,searchProviderRows:searchProviderRows};
 })(typeof window !== "undefined" ? window : globalThis);
