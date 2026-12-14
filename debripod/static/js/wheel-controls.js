@@ -87,12 +87,13 @@
     cancelSelectionStepQueue();
     if(delta) dispatchControl("wheel_step",delta>0?"scroll_forward":"scroll_back",{steps:Math.abs(delta)}).catch(()=>{});
   }
-  function queueSelectionStep(control){
+  function queueSelectionStep(control, steps){
+    const count=Math.max(1,Number(steps)||1);
     if(control!=="scroll_forward" && control!=="scroll_back") return dispatchControl("wheel_step",control);
-    if(nowPlaying && nowPlaying.style.display==="block") return dispatchControl("wheel_step",control);
+    if(nowPlaying && nowPlaying.style.display==="block") return dispatchControl("wheel_step",control,{steps:count});
     const direction=control==="scroll_forward"?1:-1;
     if(selectionStepDelta && Math.sign(selectionStepDelta)!==direction) selectionStepDelta=0;
-    selectionStepDelta+=direction;
+    selectionStepDelta+=direction*count;
     if(!selectionStepFrame) selectionStepFrame=requestAnimationFrame(flushSelectionStepQueue);
     return Promise.resolve();
   }
@@ -182,6 +183,8 @@
     }, {passive:false});
     el.addEventListener("pointermove", (ev)=>{
       if(!active || active.id !== ev.pointerId) return;
+      // No button held (trackpad hover after a missed pointerup): never turn the wheel.
+      if(ev.pointerType === "mouse" && !ev.buttons) return;
       const dist = Math.hypot((ev.clientX || 0) - active.x, (ev.clientY || 0) - active.y);
       // Same 8 px slop as wheel rotation (dragPx) and the centre-hold check in wheel-interaction.js.
       if(dist >= 8){
@@ -415,8 +418,12 @@
   }, {passive:false});
 
   wheel.addEventListener("pointermove", (ev)=>{
-    // A mouse with no button held is only hovering; it must not turn the wheel.
-    if(ev.pointerType === "mouse" && !ev.buttons) return;
+    // A mouse with no button held is only hovering; it must not turn the wheel. If a drag is still
+    // marked as down here, its pointerup was lost (Safari tap-to-click): end it instead of rotating.
+    if(ev.pointerType === "mouse" && !ev.buttons){
+      if(wheelPointerDown) wheelPointerEnd(ev);
+      return;
+    }
     moveWheelRotationPointer(ev);
   }, {passive:false});
 
@@ -458,6 +465,13 @@
     try{
       const overList = !!(libList && tgt && tgt.closest && tgt.closest("#libList"));
       if(overList && nowPlaying.style.display !== "block") return;
+    }catch(e){}
+
+    // Now Playing: scroll events over the click wheel (a Magic Mouse or trackpad surface being brushed)
+    // must not change the volume; only click-and-drag turns the wheel there.
+    try{
+      const overWheel = !!(tgt && tgt.closest && tgt.closest("#wheel, #wheelZone"));
+      if(overWheel && nowPlaying.style.display === "block"){ ev.preventDefault(); return; }
     }catch(e){}
 
     ev.preventDefault();
@@ -504,7 +518,7 @@
     const control = binding.type === "tap" ? binding.control : "";
     if(!control) return;
     if(control === "center") pulseWheelCenter();
-    if(control === "scroll_forward" || control === "scroll_back") queueSelectionStep(control).catch(()=>{});
+    if(control === "scroll_forward" || control === "scroll_back") queueSelectionStep(control, binding.steps).catch(()=>{});
     else dispatchControl("keyboard", control).catch(()=>{});
   });
 

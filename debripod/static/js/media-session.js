@@ -110,16 +110,43 @@
     try{ navigator.mediaSession.setActionHandler(name, handler); }catch(e){}
   }
 
-  function syncMediaSessionControls(){
+  // Transport intent, not the element's paused flag: a pause ramp keeps the element playing for 260 ms,
+  // and a resume leaves it paused until play() settles. Without a transport, the element decides.
+  function mediaSessionIntentPaused(media){
+    try{
+      const transport = window.DebriPod && DebriPod.playbackTransport;
+      if(transport && typeof transport.isPaused === "function" && media) return !!transport.isPaused(media);
+    }catch(e){}
+    return !media || !!media.paused;
+  }
+
+  // The gapless feed emits play/pause only to its own listeners, so the OS state must subscribe once per feed element.
+  const gaplessSyncBound = new WeakSet();
+  function bindGaplessPlaybackEvents(target){
+    if(!target || !target.__gapless || typeof target.addEventListener !== "function" || gaplessSyncBound.has(target)) return;
+    gaplessSyncBound.add(target);
+    try{
+      target.addEventListener("play", ()=>syncMediaSessionPlaybackState());
+      target.addEventListener("pause", ()=>syncMediaSessionPlaybackState());
+    }catch(e){}
+  }
+
+  function syncMediaSessionPlaybackState(){
     if(!canMediaSession()) return;
     const ms = navigator.mediaSession;
-    // Runs at load, before library-browser.js defines isVideoActive.
     const target = (typeof isVideoActive === "function" && isVideoActive()) ? npVideo : activeAudio;
     try{
-      const state = (target && !target.paused) ? "playing" : "paused";
-      // Compare with the live value: other code (library-browser.js) also sets it.
+      const state = mediaSessionIntentPaused(target) ? "paused" : "playing";
       if(ms.playbackState !== state) ms.playbackState = state;
     }catch(e){}
+  }
+
+  function syncMediaSessionControls(){
+    if(!canMediaSession()) return;
+    // Runs at load, before library-browser.js defines isVideoActive.
+    const target = (typeof isVideoActive === "function" && isVideoActive()) ? npVideo : activeAudio;
+    syncMediaSessionPlaybackState();
+    bindGaplessPlaybackEvents(target);
     if(handlersRegistered && target === lastHandlerTarget) return;
     handlersRegistered = true;
     lastHandlerTarget = target;
@@ -135,7 +162,7 @@
       }catch(e){}
       const transport = window.DebriPod && DebriPod.playbackTransport;
       const currentMedia = mediaSessionCurrentMedia();
-      if(transport && transport.resume(currentMedia)) return;
+      if(transport && transport.resume(currentMedia)){ syncMediaSessionPlaybackState(); return; }
       if(isVideoActive()){
         try{ preparePlaybackMediaAudio(npVideo); }catch(e){}
         try{ unlockPlaybackMediaAudio(); }catch(e){}
@@ -153,7 +180,7 @@
         const m = isVideoActive() ? npVideo : activeAudio;
         if(typeof cancelVisualizerTrackTransition === "function") cancelVisualizerTrackTransition();
         const transport = window.DebriPod && DebriPod.playbackTransport;
-        if(transport && transport.pause(m)) return;
+        if(transport && transport.pause(m)){ syncMediaSessionPlaybackState(); return; }
         if(m) m.pause();
       }catch(e){}
     });
@@ -162,7 +189,7 @@
         const m = isVideoActive() ? npVideo : activeAudio;
         if(typeof cancelVisualizerTrackTransition === "function") cancelVisualizerTrackTransition();
         const transport = window.DebriPod && DebriPod.playbackTransport;
-        if(transport && transport.pause(m)) return;
+        if(transport && transport.pause(m)){ syncMediaSessionPlaybackState(); return; }
         if(m) m.pause();
       }catch(e){}
     });

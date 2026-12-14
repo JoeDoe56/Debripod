@@ -1,4 +1,4 @@
-// Info-pill stream label: "SOURCE → PLAYING", also when nothing is converted (then PLAYING is the source format).
+// Info-pill stream label: "SOURCE → PLAYING", only while the stream is transcoded (PLAYING differs from SOURCE).
 // hls.js reports its level via setLevel(); native HLS (Safari) is polled from /api/playback/stream_info.
 (function(){
   "use strict";
@@ -31,11 +31,18 @@
   }
   function codecWord(label){ return String(label || "").trim().split(/\s+/)[0] || ""; }
   function playingLabel(){ return infoState.playing || infoState.source; }
+  function norm(s){ return String(s || "").trim().toLowerCase().replace(/\s+/g, " "); }
+  // Transcoded = a playing format is known and it is not the source (nor just the source's codec, e.g. "FLAC" for "FLAC 24/96").
+  function transcoded(){
+    const p = norm(infoState.playing);
+    if(!p || !infoState.source) return false;
+    return p !== norm(infoState.source) && p !== norm(codecWord(infoState.source));
+  }
   function text(){
-    if(!infoState.source) return "";
+    if(!transcoded()) return "";
     return infoState.source + " → " + playingLabel();
   }
-  // Appends " → PLAYING" right after the existing quality/format label (PLAYING = source when not converted).
+  // Appends " → PLAYING" right after the existing quality/format label, only when transcoded.
   // The base label is the file's quality ("FLAC 24/96khz 3103.5kbps"); it already names the source,
   // so only the codec is checked and the source's own "FLAC 24/96" is not repeated.
   function compose(base){

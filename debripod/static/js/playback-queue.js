@@ -71,6 +71,28 @@
     return normalized;
   }
 
+  // Rows a track can start from: tracks, and files that are audio or video.
+  function isPlayableItem(item){
+    const kind = text(item && item.kind);
+    if(kind === "track") return true;
+    return kind === "file" && (item.media === "audio" || item.media === "video");
+  }
+
+  function playableIndexes(items){
+    const indexes = [];
+    (Array.isArray(items) ? items : []).forEach((item, index)=>{
+      if(item && !item.disabled && isPlayableItem(item)) indexes.push(index);
+    });
+    return indexes;
+  }
+
+  // A list is playable when it has random-eligible rows and every one of them is a playable track.
+  function isPlayableList(items){
+    const list = Array.isArray(items) ? items : [];
+    const eligible = randomEligibleIndexes(list).filter(index=>!list[index].disabled && list[index].kind !== "loading");
+    return eligible.length > 0 && eligible.every(index=>isPlayableItem(list[index]));
+  }
+
   function randomEligibleIndexes(items){
     const excluded = new Set(["info", "up", "random", "liked_category", "playlist_create", "smart_playlist_create", "playlist_edit_entry"]);
     const indexes = [];
@@ -455,6 +477,8 @@
     queueIdentity,
     normalizeQueueItem,
     randomEligibleIndexes,
+    playableIndexes,
+    isPlayableList,
     createPlaybackQueueController,
     createBrowserPlaybackQueueController,
   };

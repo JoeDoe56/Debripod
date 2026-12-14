@@ -325,9 +325,13 @@ async function goBack(){
 
   let randomSelectionPending = false;
   async function randomFromCurrentList(){
-    if(randomSelectionPending || (nowPlaying && nowPlaying.style.display === "block") || !_shouldAddRandom(state.items)) return false;
+    if(randomSelectionPending || (nowPlaying && nowPlaying.style.display === "block")) return false;
     const queueApi = window.DebriPod && DebriPod.playbackQueueApi;
-    const eligible = queueApi.randomEligibleIndexes(state.items).filter(index=>!state.items[index].disabled && state.items[index].kind !== "loading");
+    // A list of playable tracks (album, playlist, songs) picks a track from itself; other lists keep the Random row rules.
+    const playableList = !!(queueApi.isPlayableList && queueApi.isPlayableList(state.items));
+    if(!playableList && !_shouldAddRandom(state.items)) return false;
+    const pool = playableList ? queueApi.playableIndexes(state.items) : queueApi.randomEligibleIndexes(state.items);
+    const eligible = pool.filter(index=>!state.items[index].disabled && state.items[index].kind !== "loading");
     if(!eligible.length) return false;
     const index = eligible[Math.floor(Math.random() * eligible.length)];
     const item = state.items[index];
@@ -751,7 +755,7 @@ async function goBack(){
     lastfmOnTrack(meta);
 
     try{ ensurePlaybackAudioSession(); }catch(e){}
-    if(canMediaSession()) navigator.mediaSession.playbackState = activeAudio.paused ? "paused" : "playing";
+    try{ syncMediaSessionPlaybackState(); }catch(e){}
 
     try{ armNextTrackPreload(); }catch(e){}
   }
@@ -770,7 +774,7 @@ async function goBack(){
     const transport = window.DebriPod && DebriPod.playbackTransport;
     if(transport){
       try{ transport.toggle(m); }catch(e){}
-      if(!isVideoActive() && canMediaSession()) navigator.mediaSession.playbackState = transport.isPaused(m) ? "paused" : "playing";
+      try{ syncMediaSessionPlaybackState(); }catch(e){}
       try{ syncMediaSessionControls(); }catch(e){}
       return;
     }
@@ -1017,7 +1021,7 @@ async function goBack(){
       if(el !== activeAudio) return;
       try{ preparePlaybackMediaAudio(el); }catch(e){}
       updateVisualizerState();
-      if(canMediaSession()) navigator.mediaSession.playbackState = "playing";
+      try{ syncMediaSessionPlaybackState(); }catch(e){}
       try{ syncMediaSessionControls(); }catch(e){}
       try{ syncMediaSessionPosition(); }catch(e){}
       playbackPillActivity(false, "audio play");
@@ -1026,7 +1030,7 @@ async function goBack(){
     el.addEventListener("pause", ()=>{
       if(el !== activeAudio) return;
       updateVisualizerState();
-      if(canMediaSession()) navigator.mediaSession.playbackState = "paused";
+      try{ syncMediaSessionPlaybackState(); }catch(e){}
       try{ syncMediaSessionControls(); }catch(e){}
       try{ syncMediaSessionPosition(); }catch(e){}
       showPlaybackPills(true, "audio pause");

@@ -71,21 +71,22 @@ test("ticks run every second and clear on track change", async () => {
   assert.equal(fetches.length, 2, "new track fetches again");
 });
 
-test("pill text: arrow only when playing differs from source, appended after the existing label", async () => {
+test("pill text: arrow only when transcoded, appended after the existing label", async () => {
   const {api, context} = load({
     fetch: async () => ({ok: true, json: async () => ({ok: true, source: "FLAC", playing: null})}),
   });
   context.state = {now: {rootId: "r", rel: "a.flac"}};
   api.sync();
   await api.refresh();
-  assert.equal(api.text(), "FLAC → FLAC");
+  assert.equal(api.text(), "", "not transcoded: no arrow");
+  assert.equal(api.compose("FLAC 24/96"), "FLAC ²⁴⁄₉₆");
   api.setLevel(null, {name: "lossless"});
   assert.equal(api.text(), "FLAC → ALAC");
   assert.equal(api.compose("FLAC 24/96"), "FLAC ²⁴⁄₉₆ → ALAC");
   assert.equal(api.compose(""), "FLAC → ALAC");
   api.setLevel(null, {name: "src"});
-  assert.equal(api.text(), "FLAC → FLAC");
-  assert.equal(api.compose("FLAC 24/96"), "FLAC ²⁴⁄₉₆ → FLAC");
+  assert.equal(api.text(), "", "source level: no arrow");
+  assert.equal(api.compose("FLAC 24/96"), "FLAC ²⁴⁄₉₆");
 });
 
 test("compose adds the source codec only when the base label lacks it", async () => {
@@ -126,4 +127,15 @@ test("conversion label does not repeat the source and shows bits/rate as a fract
   assert.equal(api.compose("FLAC 24/96khz 3103.5kbps"), "FLAC ²⁴⁄₉₆ 3103.5kbps → AAC 256");
   assert.equal(api.compose(""), "FLAC ²⁴⁄₉₆ → AAC 256");
   assert.equal(api._labels.prettyQuality("FLAC 16/44.1khz 900kbps"), "FLAC ¹⁶⁄₄₄.₁ 900kbps");
+});
+
+test("same format reported by the server shows no arrow", async () => {
+  const {api, context} = load({
+    fetch: async () => ({ok: true, json: async () => ({ok: true, source: "FLAC 24/96", playing: "FLAC"})}),
+  });
+  context.state = {now: {rootId: "r", rel: "e.flac"}};
+  api.sync();
+  await api.refresh();
+  assert.equal(api.text(), "");
+  assert.equal(api.compose("FLAC 24/96khz 3047.1kbps"), "FLAC ²⁴⁄₉₆ 3047.1kbps");
 });

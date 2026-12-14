@@ -18,6 +18,19 @@ test("a mouse drag (button held) and touch or pen moves still turn the wheel", (
 test("the wheel pointermove handler returns early for mouse hover before rotating", () => {
   const src = require("node:fs").readFileSync("debripod/static/js/wheel-controls.js", "utf8");
   const handler = src.slice(src.indexOf('wheel.addEventListener("pointermove"'), src.indexOf("function wheelPointerEnd"));
-  assert.match(handler, /pointerType === "mouse" && !ev\.buttons\) return;/);
+  assert.match(handler, /pointerType === "mouse" && !ev\.buttons\)/);
   assert.ok(handler.indexOf("return;") < handler.indexOf("moveWheelRotationPointer(ev)"));
+});
+
+test("a hover move ends a wheel drag whose pointerup was lost (trackpad tap-to-click)", () => {
+  const src = require("node:fs").readFileSync("debripod/static/js/wheel-controls.js", "utf8");
+  const handler = src.slice(src.indexOf('wheel.addEventListener("pointermove"'), src.indexOf("function wheelPointerEnd"));
+  assert.match(handler, /if\(wheelPointerDown\) wheelPointerEnd\(ev\);\s*return;/);
+});
+
+test("the wheel button pointermove handler ignores mouse hover", () => {
+  const src = require("node:fs").readFileSync("debripod/static/js/wheel-controls.js", "utf8");
+  const start = src.indexOf('el.addEventListener("pointermove"');
+  const handler = src.slice(start, src.indexOf("moveWheelRotationPointer(ev)", start));
+  assert.match(handler, /pointerType === "mouse" && !ev\.buttons\) return;/);
 });

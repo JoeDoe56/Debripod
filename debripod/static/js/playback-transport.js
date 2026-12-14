@@ -46,7 +46,9 @@
   // One line per pause/play to the server log (Performance overlay), to see why the tape is silent on WebKit.
   function reportTape(media, state){
     try{
-      const api = graph(), post = root.apiClient && root.apiClient.apiPost;
+      // api-client.js puts apiClient on window.DebriPod, not on window.
+      const client = (root.DebriPod && root.DebriPod.apiClient) || root.apiClient;
+      const api = graph(), post = client && client.apiPost;
       if(!post) return;
       const info = (api && api.audioInfo && api.audioInfo(media)) || {};
       const p = post("/api/logs/client", {events:[{level:"info", source:"tape",
@@ -82,6 +84,8 @@
     try{ if(typeof root.scheduleVisualizerFrame === "function") root.scheduleVisualizerFrame(0); }catch(error){}
     // The play/pause icon reads isPaused(): repaint it when the intent changes and when a ramp ends.
     try{ if(typeof root.updateWheelLabels === "function") root.updateWheelLabels(); }catch(error){}
+    // The OS playbackState follows the same intent: resync at intent change and ramp end.
+    try{ if(typeof root.syncMediaSessionPlaybackState === "function") root.syncMediaSessionPlaybackState(); }catch(error){}
   }
 
   function restorePitch(media, state){

@@ -120,6 +120,16 @@ function infoPillLabelValues(mode, volume, progress){
   return {left: values.left || "0:00", center: values.center || "", right: values.right || "0:00"};
 }
 
+// Info pill centre label: mode switches (progress <-> volume) blur the label as one piece
+// (data-sf-transition-whole in shell.html); volume steps within volume mode update instantly,
+// since restarting a blur on every wheel step dropped frames and blurred digits unevenly.
+var infoPillRenderedMode = "";
+function setInfoPillLabelInstant(instant){
+  if(!npTech) return;
+  if(instant) npTech.setAttribute("data-sf-transition-exempt", "");
+  else npTech.removeAttribute("data-sf-transition-exempt");
+}
+
 function renderInfoPillLabels(){
   if(typeof activeRangeEditor === "function" && activeRangeEditor()) return syncRangeFeedback(activeRangeEditor());
   try{
@@ -133,6 +143,8 @@ function renderInfoPillLabels(){
     var labels = infoPillLabelValues(npControlMode, userVol, progress);
     if(npControlMode === "progress" && window.DebriPod && DebriPod.streamInfo) labels.center = DebriPod.streamInfo.compose(labels.center);
     if(npCur) npCur.textContent = labels.left;
+    setInfoPillLabelInstant(npControlMode === "volume" && infoPillRenderedMode === "volume");
+    infoPillRenderedMode = npControlMode;
     if(npTech && npTech.textContent !== labels.center) npTech.textContent = labels.center;
     if(npDur) npDur.textContent = labels.right;
   }catch(e){}

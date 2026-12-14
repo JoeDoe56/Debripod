@@ -58,6 +58,8 @@
   // key2 while key1 is still held, runs the swipe-in action from key1's side
   // toward key2's (SHIFT_CHORDS). Plain keys keep their taps.
   const SHIFT_HOLD_KEYS = Object.freeze({w: "top", a: "left", d: "right", " ": "bottom"});
+  // Shift + Q/E repeats the scroll step this many times per key repeat.
+  const SHIFT_STEP_MULTIPLIER = 3;
   const SHIFT_CHORDS = Object.freeze({
     "a>s": {type: "toggle", name: "lyrics"},
     "d>s": {type: "toggle", name: "info_panel"},
@@ -101,7 +103,9 @@
     }
     if(k === "Escape") return f.actionOpen ? {type: "action_cancel"} : null;
     const control = ownValue(PLAIN_TAP_KEYS, k);
-    return control ? {type: "tap", control} : null;
+    if(!control) return null;
+    if(f.shift && (control === "scroll_forward" || control === "scroll_back")) return {type: "tap", control, steps: SHIFT_STEP_MULTIPLIER};
+    return {type: "tap", control};
   }
 
   // Tracks the one held Shift+direction key. The caller runs its hold action
@@ -158,6 +162,14 @@
       return "list";
     }
 
+    // Calls a step function once per requested step (Shift+Q/E pass steps:3).
+    function callRepeated(name, dir, details){
+      const count = Math.max(1, Number(details && details.steps) || 1);
+      let result;
+      for(let i = 0; i < count; i++) result = callMaybe(name, dir);
+      return result;
+    }
+
     function callMaybe(name, ...args){
       const fn = win[name];
       if(typeof fn !== "function") return undefined;
@@ -203,13 +215,13 @@
           callMaybe("toggleShuffle");
           return callMaybe("resetSeekIdle");
         case "volume_up":
-          return callMaybe("adjustVolumeStep", 1);
+          return callRepeated("adjustVolumeStep", 1, details);
         case "volume_down":
-          return callMaybe("adjustVolumeStep", -1);
+          return callRepeated("adjustVolumeStep", -1, details);
         case "seek_forward":
-          return callMaybe("adjustSeekPreview", 1);
+          return callRepeated("adjustSeekPreview", 1, details);
         case "seek_back":
-          return callMaybe("adjustSeekPreview", -1);
+          return callRepeated("adjustSeekPreview", -1, details);
         case "scroll_forward":
           if(callMaybe("rangeEditorWheelActive")) return callMaybe("adjustRangeEditor", Math.max(1,Number(details && details.steps)||1));
           return callMaybe("scrollSel", Math.max(1,Number(details && details.steps)||1));
