@@ -17,7 +17,7 @@ test("provider rows: one row per source, count or error text, no results", () =>
   const soulseek = rows.find(r => r.label === "Soulseek");
   assert.equal(soulseek.sub_label, "login timeout");
   assert.equal(soulseek.pills[0].tone, "warn");
-  assert.ok(rows.every(r => r.kind === "libsearch_group_header"));
+  assert.ok(rows.every(r => r.kind === "info"));
   assert.ok(rows.every(r => !("results" in r)));
 });
 

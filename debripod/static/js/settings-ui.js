@@ -1058,31 +1058,6 @@
     if(DebriPod.SearchResultsModel){
       const model = libUnifiedSearchModel();
       const items = [];
-      const status = Array.isArray(state.libSearch.providerStatus) ? state.libSearch.providerStatus : [];
-      // Same grouping as the results page: known sources first, then any
-      // other provider_group the backend reports, under its own label.
-      const labelOf = name => name === "library" ? "Library" : (name === "torrents" || name === "torrent") ? "Torrents" : name === "soulseek" ? "Soulseek" : (name === "ytdlp" || name === "youtube") ? "YouTube" : name.charAt(0).toUpperCase() + name.slice(1);
-      const sourceRows = {Library:{done:false,count:0,error:""},Torrents:{done:false,count:0,error:""},Soulseek:{done:false,count:0,error:""},YouTube:{done:false,count:0,error:""}};
-      status.forEach(group=>{
-        const name = String(group.provider_group || "");
-        if(!name) return;
-        const label = labelOf(name);
-        if(!sourceRows[label]) sourceRows[label] = {done:false,count:0,error:""};
-        const target = sourceRows[label];
-        target.done = true;
-        target.count += Number(group.result_count || 0);
-        if(group.error) target.error = String(group.error);
-      });
-      const selectedSources = state.libSearch.filters && state.libSearch.filters.sources instanceof Set ? state.libSearch.filters.sources : new Set();
-      const sourcePills = Object.keys(sourceRows).map(name=>{
-        const row = sourceRows[name];
-        return {
-          text:name + (row.error ? " ×" : (row.done ? " " + row.count : (state.libSearch.running ? " …" : ""))),
-          filter_kind:"sources",
-          filter_value:name,
-          tone:row.error ? "warn" : (selectedSources.has(name) ? "ok" : "")
-        };
-      });
       items.push({kind:"libsearch_query",row_layout_key:"search-query",label:"Enter query or link",pills:[]});
       items.push({kind:"libsearch_action",label:"Search history"});
       const activeCount=Object.values(state.libSearch.filters||{}).reduce((n,set)=>n+(set instanceof Set?set.size:0),0);
@@ -1092,7 +1067,6 @@
       // submenu. The spinner shows while any source is still searching.
       const total = DebriPod.searchTotalCount(state.libSearch.providerStatus, state.libSearch.allResults, state.libSearch.running);
       items.push({kind:"libsearch_results_summary", label:"Search results: " + String(total), loading:!!state.libSearch.running, sub_label:""});
-      items.push({kind:"libsearch_status",row_layout_key:"search-sources",label:"",pills:sourcePills});
       // Results are listed directly in the search menu, after the rows above.
       model.resultRows().forEach((row)=>items.push(row));
       return items;
