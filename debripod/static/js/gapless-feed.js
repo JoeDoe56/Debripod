@@ -237,6 +237,7 @@
   // Song N+1 is placed at the exact end of song N: from the source's sample count when the server knows it
   // (lossless sources), else the edit list, else the fragments' own sample counts.
   const AHEAD_SECONDS=30;
+  const BRIDGE_PAUSE_DELAY_MS=500;
   const state={session:null,listeners:new Map(),tick:null,el:null,chain:null,volume:1,level:1,unlocked:false,bw:0,
     waBroken:false,bridge:null,rate:1};
   // Throughput from segment downloads big enough to measure (small ones are mostly latency).
@@ -321,11 +322,21 @@
     try{c.gain.connect(target);c.outTo=target;}catch(e){try{c.gain.connect(c.ctx.destination);c.outTo=c.ctx.destination;}catch(_e){}}
   }
   function playBridge(){
+    cancelBridgePause();
     const b=ensureBridge();if(!b)return;
     routeOut(true);
-    try{const p=b.el.play();if(p&&p.catch)p.catch(()=>routeOut(false));}catch(e){routeOut(false);}
+    // A play() cut short by a pause rejects with AbortError: that is not a broken bridge, keep the route.
+    try{const p=b.el.play();if(p&&p.catch)p.catch(err=>{if(!(err&&err.name==="AbortError"))routeOut(false);});}catch(e){routeOut(false);}
   }
-  function pauseBridge(){try{if(state.bridge)state.bridge.el.pause();}catch(e){}}
+  function cancelBridgePause(){if(state.bridgePause){clearTimeout(state.bridgePause);state.bridgePause=null;}}
+  function pauseBridge(){cancelBridgePause();try{if(state.bridge)state.bridge.el.pause();}catch(e){}}
+  // iOS: the bridge element buffers a moment of the stream. Paused right away, that buffer (the faded tail of
+  // the tape slowdown) can play again as a short quiet blip. Let silence flow through it first, then pause.
+  function pauseBridgeLater(){
+    cancelBridgePause();
+    if(!state.bridge)return;
+    state.bridgePause=setTimeout(()=>{state.bridgePause=null;const s=state.session;if(!s||!s.want)pauseBridge();},BRIDGE_PAUSE_DELAY_MS);
+  }
   // Called from supported(), which runs inside the user's gesture: create and start the context and bridge then.
   function unlockWa(){
     const c=ensureChain();if(!c)return;
@@ -1009,7 +1020,7 @@
   function pause(){
     const s=state.session;if(!s)return false;
     if(s.wa){
-      if(s.want){s.pausedAt=clockAbs(s);s.want=false;s.stalled=false;stopNodes(s);pauseBridge();}
+      if(s.want){s.pausedAt=clockAbs(s);s.want=false;s.stalled=false;stopNodes(s);pauseBridgeLater();}
       emit("pause");return true;
     }
     s.el.pause();emit("pause");return true;
