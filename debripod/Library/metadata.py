@@ -137,6 +137,7 @@ def file_meta_cached(abs_path: str) -> dict:
         album = pick(["album", "ALBUM"])
         genre = pick(["genre", "GENRE"])
         track = pick(["track", "TRACK"])
+        disc = pick(["disc", "DISC", "discnumber", "DISCNUMBER", "disk", "DISK"])
 
         # Technical display for audio (codec, bit depth, sample rate, bitrate)
         codec = ""
@@ -202,6 +203,7 @@ def file_meta_cached(abs_path: str) -> dict:
             "album": album,
             "genre": genre,
             "track": track,
+            "disc": disc,
             "duration": duration,
             "tech": tech,
             "codec": codec,
@@ -222,6 +224,7 @@ def file_meta_cached(abs_path: str) -> dict:
             "album": "",
             "genre": "",
             "track": "",
+            "disc": "",
             "duration": None,
             "tech": "",
             "codec": "",

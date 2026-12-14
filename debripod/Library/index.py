@@ -338,6 +338,7 @@ def build_index_for_root(
             album = ((meta.get("album") if isinstance(meta, dict) else "") or "").strip()
             genre = ((meta.get("genre") if isinstance(meta, dict) else "") or "").strip()
             track = ((meta.get("track") if isinstance(meta, dict) else "") or "").strip()
+            disc = ((meta.get("disc") if isinstance(meta, dict) else "") or "").strip()
             tracks.append(
                 {
                     "root_id": root_id_for_items,
@@ -350,6 +351,7 @@ def build_index_for_root(
                     "genre": genre,
                     "folder": ("/" + os.path.dirname(rel).replace("\\", "/").strip("/")) if os.path.dirname(rel).strip() else "/",
                     "track": track,
+                    "disc": disc,
                     "duration": duration,
                     "codec": meta.get("codec") if isinstance(meta, dict) else "",
                     "bit_depth": meta.get("bit_depth") if isinstance(meta, dict) else None,

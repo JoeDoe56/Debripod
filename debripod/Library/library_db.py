@@ -239,12 +239,33 @@ def track_sort_key(track_s: str) -> tuple[int, str]:
     return (int(m.group(1)), s)
 
 
+_DISC_FOLDER_RE = re.compile(r"(?i)(?:^|[\s._-])(?:cd|disc|disk)[\s._-]*(\d{1,2})(?!\d)")
+
+
+def disc_from_folder(folder):
+    """Disc number from a folder name such as "CD1", "Disc 2" or "Disk_02"; None when there is none."""
+    for part in reversed(str(folder or "").replace("\\", "/").split("/")):
+        m = _DISC_FOLDER_RE.search(part)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _disc_of(track: dict[str, Any]) -> int:
+    """Disc tag like "2" or "2/3" first; else a disc folder name; else disc 1."""
+    m = re.match(r"\s*(\d+)", str(track.get("disc") or ""))
+    if m:
+        return int(m.group(1))
+    return disc_from_folder(track.get("folder")) or 1
+
+
 def _track_item(track: dict[str, Any]) -> dict[str, Any]:
     return {
         "kind": "track",
         "label": str(track.get("title") or track.get("name") or "Track"),
         "rel": track.get("rel"),
         "badge": str(track.get("track") or ""),
+        "disc": _disc_of(track),
     }
 
 
@@ -333,7 +354,7 @@ def _build_metadata_facets(data: dict) -> dict[str, Any]:
             ] + items
 
     for key, items in tracks_by_key.items():
-        items.sort(key=lambda x: track_sort_key(str(x.get("badge") or "")) + (str(x.get("label") or ""),))
+        items.sort(key=lambda x: (int(x.get("disc") or 1),) + track_sort_key(str(x.get("badge") or "")) + (str(x.get("label") or ""),))
 
     return {
         "format": METADATA_FACETS_FORMAT,
