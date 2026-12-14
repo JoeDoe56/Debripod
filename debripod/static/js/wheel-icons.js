@@ -85,7 +85,7 @@
   }
   if(root.Image){
     const seen=new Set(Object.keys(SF).map((name)=>assetFor(name,false)).concat([assetFor("heart",true),assetFor("play",true)]));
-    for(const src of seen){ if(!src) continue; const image=new root.Image(); image.src=src; }
+    for(const src of seen){ if(!src) continue; const image=new root.Image(); image.src=src; try{ const d=image.decode&&image.decode(); if(d&&d.catch)d.catch(()=>{}); }catch(e){} }
   }
   const namespace=root.DebriPod=root.DebriPod||{};
   // ui-primitives exposes an immutable semantic registry; keep wheel aliases

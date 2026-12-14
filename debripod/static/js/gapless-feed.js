@@ -763,7 +763,7 @@
     // Ready unless the context is closed: a suspended/interrupted context (WebKit after a pause or a lock) is
     // resumed here, so the tape ramp still runs in Web Audio instead of falling back to playbackRate.
     varispeedReady(){const c=state.chain;if(!(c&&c.delay&&c.ctx.state!=="closed"))return false;if(c.ctx.state!=="running")resumeContext();return true;},
-    audioInfo(){const c=state.chain;return {engine:"feed",state:c?c.ctx.state:(c===false?"nochain":"none"),delay:!!(c&&c.delay)};},
+    audioInfo(){const c=state.chain,el=state.el;return {engine:"feed",state:c?c.ctx.state:(c===false?"nochain":"none"),delay:!!(c&&c.delay),elPaused:el?!!el.paused:null,elTime:el?Number(el.currentTime||0).toFixed(2):"",ready:el?el.readyState:-1,gain:c?Number(c.gain.gain.value).toFixed(2):"",session:!!state.session};},
     varispeed(makeCurve,seconds){
       const c=state.chain;if(!c||!c.delay)return false;
       try{const p=c.delay.delayTime,now=c.ctx.currentTime,d0=Number(p.value)||0;p.cancelScheduledValues(now);p.setValueCurveAtTime(makeCurve(d0),now,seconds);return true;}

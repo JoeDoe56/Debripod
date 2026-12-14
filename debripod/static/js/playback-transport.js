@@ -59,6 +59,19 @@
         fields:{vari:!!state.vari, engine:info.engine || "", ctx:info.state || "", routed:info.routed, delay:info.delay, rate:number(media && media.playbackRate, 1)}}]},
         {networkOnly:true, skipMirror:true});
       if(p && p.catch) p.catch(()=>{});
+      // Second line 400 ms later: is sound flowing through Web Audio once the element runs? (rms>0 = routed)
+      setTimeout(()=>{
+        try{
+          const later = (api && api.audioInfo && api.audioInfo(media)) || {};
+          let rms2 = "?";
+          try{ if(api && api.getRms) rms2 = Number(api.getRms(media) || 0).toFixed(4); }catch(error){}
+          const audible = (()=>{ try{ return Array.from(document.querySelectorAll("audio,video")).filter(e=>!e.paused).length; }catch(error){ return "?"; } })();
+          const q = post("/api/logs/client", {events:[{level:"info", source:"tape",
+            message:"tape +400ms rms=" + rms2 + " elPaused=" + later.elPaused + " t=" + later.elTime + " ready=" + later.ready + " gain=" + later.gain + " ctx=" + (later.state || "?") + " otherPlaying=" + audible,
+            fields:later}]}, {networkOnly:true, skipMirror:true});
+          if(q && q.catch) q.catch(()=>{});
+        }catch(error){}
+      }, 400);
     }catch(error){}
   }
   function rampVarispeed(media, state){

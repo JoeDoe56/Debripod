@@ -40,6 +40,21 @@
   window.LiquidGlassOverlays = transitions;
   if(document.readyState === "loading") document.addEventListener("DOMContentLoaded", ()=> transitions.start(), {once:true});
   else transitions.start();
+  // WebKit pays a long frame the first time it animates a blur filter: run one invisible blur once the page is idle,
+  // so the first real swap (a wheel icon, a label) does not stall.
+  const warmBlur = ()=>{
+    try{
+      const d = document.createElement("div");
+      d.setAttribute("aria-hidden", "true");
+      d.setAttribute("data-sf-transition-exempt", "");
+      d.style.cssText = "position:fixed;left:0;top:0;width:4px;height:4px;opacity:.01;pointer-events:none;background:#000;z-index:-1";
+      document.body.appendChild(d);
+      const a = d.animate([{filter:"blur(0px)", opacity:.01, scale:"1"}, {filter:"blur(2px)", opacity:.02, scale:"1.04"}], {duration:120});
+      a.finished.then(()=>d.remove(), ()=>d.remove());
+    }catch(e){}
+  };
+  const idle = window.requestIdleCallback ? (fn)=>window.requestIdleCallback(fn, {timeout:2000}) : (fn)=>setTimeout(fn, 800);
+  if(document.readyState === "complete") idle(warmBlur); else window.addEventListener("load", ()=>idle(warmBlur), {once:true});
 
   root.rowRefraction = SF.createTextUnderlay({
     container: ()=> document.getElementById("libList"),
