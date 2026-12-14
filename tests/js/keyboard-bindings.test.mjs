@@ -40,8 +40,14 @@ test("while action mode is open, Shift+W/A/D/Space pick and Escape cancels", () 
   assert.equal(resolveKeyboardBinding("Escape", {actionOpen: false}), null);
 });
 
-test("Z, C, X and F are no longer standalone bindings", () => {
-  for (const key of ["z", "C", "x", "F", "f"]) assert.equal(resolveKeyboardBinding(key, {}), null);
+test("Z, X and F are no standalone bindings; C toggles the playback pills", () => {
+  for (const key of ["z", "x", "F", "f"]) assert.equal(resolveKeyboardBinding(key, {}), null);
+  assert.deepEqual(resolveKeyboardBinding("c", {}), {type: "toggle", name: "pills"});
+  assert.deepEqual(resolveKeyboardBinding("C", {}), {type: "toggle", name: "pills"});
+  assert.equal(resolveKeyboardBinding("c", {repeat: true}), null);
+  assert.equal(resolveKeyboardBinding("C", {shift: true}), null);
+  assert.equal(resolveKeyboardBinding("c", {ctrl: true}), null);
+  assert.equal(resolveKeyboardBinding("c", {meta: true}), null);
 });
 
 test("keyboard action mode picks the action in the chosen direction exactly once", () => {

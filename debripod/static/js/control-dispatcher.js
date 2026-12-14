@@ -102,6 +102,8 @@
       }
     }
     if(k === "Escape") return f.actionOpen ? {type: "action_cancel"} : null;
+    // C shows or hides the playback pills, like double-clicking the album cover.
+    if(lower === "c" && !f.shift) return f.repeat ? null : {type: "toggle", name: "pills"};
     const control = ownValue(PLAIN_TAP_KEYS, k);
     if(!control) return null;
     if(f.shift && (control === "scroll_forward" || control === "scroll_back")) return {type: "tap", control, steps: SHIFT_STEP_MULTIPLIER};

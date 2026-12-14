@@ -59,6 +59,8 @@
       if(dispatcher) Promise.resolve(dispatcher.execute(open ? "close_info_panel" : "open_info_panel")).catch(()=>{});
     }else if(name === "random"){
       if(kbWheel) Promise.resolve(kbWheel.triggerRandom()).catch(()=>{});
+    }else if(name === "pills"){
+      if(typeof root.togglePlaybackPillsFromArt === "function") root.togglePlaybackPillsFromArt();
     }else if(name === "fullscreen"){
       if(kbWheel) Promise.resolve(kbWheel.requestFullscreen()).catch(()=>{});
     }

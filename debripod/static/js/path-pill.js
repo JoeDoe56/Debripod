@@ -764,6 +764,9 @@
   }
   bindPlaybackPillCoverToggle(npArt);
   bindPlaybackPillCoverToggle(npArtStill);
+  // The C key runs this same toggle (control-dispatcher "pills").
+  window.DebriPod = window.DebriPod || {};
+  window.DebriPod.togglePlaybackPillsFromArt = togglePlaybackPillsFromArt;
   window.addEventListener("resize", ()=>{
     wheelGlassTiltRect = null;
     visualizerArtBounds = null;
