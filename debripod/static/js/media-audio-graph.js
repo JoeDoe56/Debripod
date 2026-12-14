@@ -148,7 +148,15 @@
     const t = element || activeElement;
     if(t && t.__gapless) return !!(t.varispeedReady && t.varispeedReady());
     const record = records.get(t);
-    return !!(record && record.delay && audioContext && audioContext.state === "running");
+    if(!(record && record.delay && audioContext && audioContext.state !== "closed")) return false;
+    if(audioContext.state !== "running") unlock();
+    return true;
+  }
+  function audioInfo(element){
+    const t = element || activeElement;
+    if(t && t.__gapless) return t.audioInfo ? t.audioInfo() : {engine:"gapless"};
+    const record = records.get(t);
+    return {engine:"element", state:audioContext ? audioContext.state : "none", routed:!!record, delay:!!(record && record.delay)};
   }
   function varispeed(element, makeCurve, seconds){
     const t = element || activeElement;
@@ -244,6 +252,7 @@
     setTransportLevel: setTransportLevel,
     resetTransportLevel: resetTransportLevel,
     varispeedReady: varispeedReady,
+    audioInfo: audioInfo,
     varispeed: varispeed,
     settleVarispeed: settleVarispeed,
     getFrequencyData: getFrequencyData,

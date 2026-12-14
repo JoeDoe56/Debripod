@@ -43,6 +43,19 @@
     const api = graph();
     try{ return !!(api && api.varispeedReady && api.varispeedReady(media)); }catch(error){ return false; }
   }
+  // One line per pause/play to the server log (Performance overlay), to see why the tape is silent on WebKit.
+  function reportTape(media, state){
+    try{
+      const api = graph(), post = root.apiClient && root.apiClient.apiPost;
+      if(!post) return;
+      const info = (api && api.audioInfo && api.audioInfo(media)) || {};
+      const p = post("/api/logs/client", {events:[{level:"info", source:"tape",
+        message:"tape " + (state.targetPaused ? "pause" : "play") + " vari=" + !!state.vari + " engine=" + (info.engine || "?") + " ctx=" + (info.state || "?"),
+        fields:{vari:!!state.vari, engine:info.engine || "", ctx:info.state || "", routed:info.routed, delay:info.delay, rate:number(media && media.playbackRate, 1)}}]},
+        {networkOnly:true, skipMirror:true});
+      if(p && p.catch) p.catch(()=>{});
+    }catch(error){}
+  }
   function rampVarispeed(media, state){
     if(!state || !state.vari) return false;
     const api = graph();
@@ -167,6 +180,7 @@
     state.intendedPaused = !!targetPaused;
     state.vari = varispeedReady(media);
     if(!state.vari) disablePitch(media, state);
+    reportTape(media, state);
     cancelTimer(state);
     if(!targetPaused){
       transportLevel(media, state.startLevel, true);
