@@ -1,4 +1,4 @@
-// Info-pill stream label: "SOURCE → PLAYING" when a stream is converted, nothing otherwise.
+// Info-pill stream label: "SOURCE → PLAYING", also when nothing is converted (then PLAYING is the source format).
 // hls.js reports its level via setLevel(); native HLS (Safari) is polled from /api/playback/stream_info.
 (function(){
   "use strict";
@@ -30,11 +30,12 @@
       (all, pre, bits, khz)=>pre + fraction(bits, khz));
   }
   function codecWord(label){ return String(label || "").trim().split(/\s+/)[0] || ""; }
+  function playingLabel(){ return infoState.playing || infoState.source; }
   function text(){
-    if(!infoState.source || !infoState.playing || infoState.playing === infoState.source) return "";
-    return infoState.source + " → " + infoState.playing;
+    if(!infoState.source) return "";
+    return infoState.source + " → " + playingLabel();
   }
-  // Appends " → PLAYING" right after the existing quality/format label; unchanged when not converted.
+  // Appends " → PLAYING" right after the existing quality/format label (PLAYING = source when not converted).
   // The base label is the file's quality ("FLAC 24/96khz 3103.5kbps"); it already names the source,
   // so only the codec is checked and the source's own "FLAC 24/96" is not repeated.
   function compose(base){
@@ -42,10 +43,11 @@
     const t = text();
     if(!t) return b;
     const source = prettyQuality(infoState.source);
-    if(!b) return source + " → " + infoState.playing;
+    const playing = playingLabel();
+    if(!b) return source + " → " + playing;
     const codec = codecWord(infoState.source);
     const hasSource = !!codec && new RegExp("(^|[^A-Za-z0-9])" + codec.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "($|[^A-Za-z0-9])", "i").test(b);
-    return hasSource ? b + " → " + infoState.playing : b + " " + source + " → " + infoState.playing;
+    return hasSource ? b + " → " + playing : b + " " + source + " → " + playing;
   }
   function shouldPoll(ctx){
     const c = ctx || {};

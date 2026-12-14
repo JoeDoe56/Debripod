@@ -78,14 +78,14 @@ test("pill text: arrow only when playing differs from source, appended after the
   context.state = {now: {rootId: "r", rel: "a.flac"}};
   api.sync();
   await api.refresh();
-  assert.equal(api.text(), "");
+  assert.equal(api.text(), "FLAC → FLAC");
   api.setLevel(null, {name: "lossless"});
   assert.equal(api.text(), "FLAC → ALAC");
   assert.equal(api.compose("FLAC 24/96"), "FLAC ²⁴⁄₉₆ → ALAC");
   assert.equal(api.compose(""), "FLAC → ALAC");
   api.setLevel(null, {name: "src"});
-  assert.equal(api.text(), "");
-  assert.equal(api.compose("FLAC 24/96"), "FLAC ²⁴⁄₉₆");
+  assert.equal(api.text(), "FLAC → FLAC");
+  assert.equal(api.compose("FLAC 24/96"), "FLAC ²⁴⁄₉₆ → FLAC");
 });
 
 test("compose adds the source codec only when the base label lacks it", async () => {
