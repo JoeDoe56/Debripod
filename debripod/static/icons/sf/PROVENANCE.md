@@ -23,8 +23,8 @@ available upstream glyphs explicitly:
 | `gearshape` | `gear` | settings control |
 | `books.vertical` | `rectangle.stack` | library collection |
 | `network` | `antenna.radiowaves.left.and.right` | connected service |
-| `text.line.first.and.arrowtriangle.forward` | `forward.end.fill` | play next |
-| `text.line.last.and.arrowtriangle.forward` | `arrowshape.turn.up.right.fill` | insert after |
+| `text.line.first.and.arrowtriangle.forward` | `text.insert` | play next |
+| `text.line.last.and.arrowtriangle.forward` | `text.append` | add to queue (play after) |
 
 `line.3.horizontal` is intentionally not substituted for the normal wheel
 MENU label; MENU remains text. Shuffle remains DebriPod's existing shuffle
