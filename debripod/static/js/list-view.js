@@ -1690,13 +1690,17 @@ function vibeTick(){
     if(!resetList._dpSwapping && libList && libList.childElementCount && overlays && typeof overlays.replace === "function"){
       let ran = false;
       resetList._dpSwapping = true;
+      // Measure where the selection pill is shown BEFORE hiding it: once hidden, the anchor falls back to the
+      // row's layout position, which differs from the pill while its spring is still catching up (fast
+      // in/out navigation), and the new page then lands above or below where the pill was.
+      try{ resetList._dpLiveAnchorY = selectedRowViewportY(); }catch(e){ resetList._dpLiveAnchorY = null; }
       // The selected-row glass is drawn by the WebGL layer, outside the list's
       // snapshot. Hide it for the swap; it fades back in on the new row as the
       // new page arrives instead of sliding across from the old one.
       try{ if(typeof suspendLibSelectionVisual === "function") suspendLibSelectionVisual(); }catch(e){}
       try{ overlays.replace(libList, ()=>{ ran = true; resetList(items); }, {still:true}); }
       catch(e){}
-      finally{ resetList._dpSwapping = false; }
+      finally{ resetList._dpSwapping = false; resetList._dpLiveAnchorY = undefined; }
       if(ran) return;
     }
     // A previous page's scroll target must never move the newly anchored list.
@@ -1707,7 +1711,7 @@ function vibeTick(){
     // Capture the pill that is actually visible before changing selection or
     // replacing the list. A destination view can carry an older saved anchor
     // from when it was entered, while the live glass may have settled lower.
-    const liveAnchorY = selectedRowViewportY();
+    const liveAnchorY = (resetList._dpLiveAnchorY !== undefined && resetList._dpLiveAnchorY !== null) ? resetList._dpLiveAnchorY : selectedRowViewportY();
     // Random is synthetic; never let a refresh feed an old control row back
     // into the logical dataset and inject another one.
     const arr = (Array.isArray(items) ? items : []).filter((item)=>!(item && item.kind === "random"));
