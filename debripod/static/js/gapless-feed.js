@@ -254,6 +254,42 @@
     }catch(e){return Promise.resolve(false);}
     return Promise.resolve(true);
   }
+  // Safari decode check (one time per page): can Web Audio decode this player's own HLS pieces (init + one
+  // segment) for every quality level? Results go to the server log as a "tape" line ("decode ...").
+  let decodeProbed=false;
+  function safariLike(){try{const ua=String((root.navigator||{}).userAgent||"");return /AppleWebKit/.test(ua)&&!/Chrome|Chromium|CriOS|Edg|Android/.test(ua);}catch(e){return false;}}
+  function logLine(message){
+    try{const D=root.DebriPod||{},c=D.apiClient;if(!c||!c.apiPost)return;
+      const p=c.apiPost("/api/logs/client",{events:[{level:"info",source:"tape",message:String(message).slice(0,290)}]},{networkOnly:true,skipMirror:true});
+      if(p&&p.catch)p.catch(()=>{});}catch(e){}
+  }
+  async function probeDecode(song){
+    if(decodeProbed||!song||!song.levels||!safariLike())return;
+    decodeProbed=true;
+    const C=root.AudioContext||root.webkitAudioContext;
+    const ctx=(state.chain&&state.chain.ctx)||(C?new C():null);
+    if(!ctx||!ctx.decodeAudioData){logLine("decode no-webaudio");return;}
+    const dec=bytes=>new Promise((res,rej)=>{try{const p=ctx.decodeAudioData(bytes,res,rej);if(p&&p.then)p.then(res,rej);}catch(e){rej(e);}});
+    for(const v of song.levels){
+      const out=[];
+      try{
+        const list=parseMedia(await fetchText(v.url),v.url);
+        const init=await fetchBytes(list.init);
+        const timing=parseTiming(init)||{};
+        for(const idx of [0,1]){
+          const seg=list.segments[idx];if(!seg)break;
+          const body=await fetchBytes(seg.url);
+          const joined=new Uint8Array(init.byteLength+body.byteLength);
+          joined.set(new Uint8Array(init),0);joined.set(new Uint8Array(body),init.byteLength);
+          const t0=Date.now();
+          try{const b=await dec(joined.buffer);
+            out.push("s"+idx+" ok "+b.duration.toFixed(3)+"/"+Number(seg.duration).toFixed(3)+"s "+b.sampleRate+"Hz "+b.numberOfChannels+"ch "+(Date.now()-t0)+"ms "+Math.round(body.byteLength/1024)+"KB");}
+          catch(e){out.push("s"+idx+" FAIL "+String(e&&(e.name||e.message)||e).slice(0,40));}
+        }
+        logLine("decode "+v.name+" codecs="+v.codecs+" ts="+(timing.mediaTimescale||"?")+" prime="+primingFor(timing,v.codecs)+" ctx="+ctx.sampleRate+" "+out.join(" | "));
+      }catch(e){logLine("decode "+(v&&v.name)+" ERROR "+String(e&&e.message||e).slice(0,80));}
+    }
+  }
   function isCurrent(s){return state.session===s;}
   function feedAbs(s){return s.base+s.el.currentTime;}
   function keyFor(item){return String(item&&item.root&&item.root.id||"")+"\u0000"+String(item&&item.rel||"");}
@@ -623,6 +659,7 @@
     try{
       const results=await Promise.all([plan&&plan.__feedPlan?plan:loadPlan(item,s.abort.signal),waitOpen(ms)]);
       const song=results[0];
+      setTimeout(()=>{probeDecode(song).catch(()=>{});},3000);
       if(!isCurrent(s))return false;
       s.sb=ms.addSourceBuffer(song.mime);s.mime=song.mime;
       s.cur=record(song,0);
