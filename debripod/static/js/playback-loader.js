@@ -199,27 +199,26 @@ function enforceSingleAudio(){
   }catch(e){}
 }
 
-// Two gapless engines with the same interface: gapless-audio.js (Regular: decoded Web Audio) and
-// gapless-feed.js (HLS: segments into one MediaSource). An engine that is playing stays in charge
-// until it stops; otherwise the Gapless method setting picks.
+// Audio plays through gapless-feed.js (DebriPod's HLS player: segments into one MediaSource) wherever the
+// browser has MediaSource. gapless-audio.js (decoded Web Audio) is kept only for browsers without it.
+// An engine that is playing stays in charge until it stops.
 function gaplessEngineChoice(){
   var D = (window.DebriPod || {}), feed = D.gaplessFeed, audio = D.gaplessAudio;
   try{ if(feed && feed.snapshot && feed.snapshot()) return feed; }catch(e){}
   try{ if(audio && audio.snapshot && audio.snapshot()) return audio; }catch(e){}
   try{
-    var s = (typeof state !== "undefined") ? state : null;
-    if(feed && s && s.gaplessEnabled && s.gaplessMethod === "hls" && feed.supported && feed.supported()) return feed;
+    if(feed && feed.supported && feed.supported()) return feed;
   }catch(e){}
   return audio || null;
 }
 function gaplessAudioApi(){
   try{ return gaplessEngineChoice(); }catch(e){ return null; }
 }
-// The engine a new start should use: the setting alone (a playing engine of the other kind is stopped).
+// The engine a new start should use (a playing engine of the other kind is stopped).
 function gaplessPreferredEngine(){
   var D = (window.DebriPod || {}), feed = D.gaplessFeed, audio = D.gaplessAudio;
   try{
-    if(feed && state && state.gaplessEnabled && state.gaplessMethod === "hls" && feed.supported && feed.supported()) return feed;
+    if(feed && feed.supported && feed.supported()) return feed;
   }catch(e){}
   return audio || null;
 }

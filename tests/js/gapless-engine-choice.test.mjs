@@ -19,25 +19,20 @@ function load(state, engines){
 }
 const engine = (name, playing=false, supported=true)=>({name, supported:()=>supported, snapshot:()=>playing?{key:"k"}:null, stop(){}});
 
-test("Regular method uses the Web Audio engine", ()=>{
-  const c = load({gaplessEnabled:true, gaplessMethod:"regular"}, {gaplessAudio:engine("audio"), gaplessFeed:engine("feed")});
-  assert.equal(c.gaplessAudioApi().name, "audio");
-  assert.equal(c.gaplessPreferredEngine().name, "audio");
-});
-
-test("HLS method uses the HLS feed when gapless is on and the browser supports it", ()=>{
-  const c = load({gaplessEnabled:true, gaplessMethod:"hls"}, {gaplessAudio:engine("audio"), gaplessFeed:engine("feed")});
+test("the HLS feed is the audio engine wherever MediaSource exists, gapless on or off", ()=>{
+  let c = load({gaplessEnabled:true}, {gaplessAudio:engine("audio"), gaplessFeed:engine("feed")});
+  assert.equal(c.gaplessAudioApi().name, "feed");
+  assert.equal(c.gaplessPreferredEngine().name, "feed");
+  c = load({gaplessEnabled:false}, {gaplessAudio:engine("audio"), gaplessFeed:engine("feed")});
   assert.equal(c.gaplessPreferredEngine().name, "feed");
 });
 
-test("HLS method falls back to Web Audio when gapless is off or MediaSource is missing", ()=>{
-  let c = load({gaplessEnabled:false, gaplessMethod:"hls"}, {gaplessAudio:engine("audio"), gaplessFeed:engine("feed")});
-  assert.equal(c.gaplessPreferredEngine().name, "audio");
-  c = load({gaplessEnabled:true, gaplessMethod:"hls"}, {gaplessAudio:engine("audio"), gaplessFeed:engine("feed", false, false)});
+test("Web Audio is only the fallback when MediaSource is missing", ()=>{
+  const c = load({gaplessEnabled:true}, {gaplessAudio:engine("audio"), gaplessFeed:engine("feed", false, false)});
   assert.equal(c.gaplessPreferredEngine().name, "audio");
 });
 
-test("a playing engine stays in charge for seeks and snapshots after the setting changes", ()=>{
-  const c = load({gaplessEnabled:true, gaplessMethod:"regular"}, {gaplessAudio:engine("audio"), gaplessFeed:engine("feed", true)});
-  assert.equal(c.gaplessAudioApi().name, "feed");
+test("a playing engine stays in charge for seeks and snapshots", ()=>{
+  const c = load({gaplessEnabled:true}, {gaplessAudio:engine("audio", true), gaplessFeed:engine("feed", false, false)});
+  assert.equal(c.gaplessAudioApi().name, "audio");
 });

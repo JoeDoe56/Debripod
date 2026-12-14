@@ -1455,7 +1455,6 @@ async def api_library_config(request: web.Request):
     settings = getattr(runtime, "settings", None) or {}
     preload = bool(settings.get("PRELOAD_NEXT_FOR_GAPLESS", PRELOAD_NEXT_FOR_GAPLESS))
     gapless = preload and bool(settings.get("ENABLE_GAPLESS_PLAYBACK", ENABLE_GAPLESS_PLAYBACK))
-    method = str(settings.get("GAPLESS_METHOD") or "regular").lower()
     rts, versions = await asyncio.to_thread(_library_config_roots, _current_user_id(request))
     return json_response(
         {
@@ -1463,7 +1462,6 @@ async def api_library_config(request: web.Request):
             "aggregate_root": {"id": LIBRARY_ALL_ROOT_ID, "name": "Library", "mode": "metadata"},
             "preload_enabled": preload,
             "gapless_enabled": gapless,
-            "gapless_method": method if method in {"regular", "hls"} else "regular",
             "lastfm_enabled": bool(lastfm and lastfm.enabled()),
             "wheel_rotation_max_degrees": float(WHEEL_ROTATION_MAX_DEGREES),
             "library_versions": versions,

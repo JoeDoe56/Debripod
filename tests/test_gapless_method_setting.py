@@ -1,4 +1,4 @@
-"""Gapless settings: method is regular|hls, and /api/library/config reads the user's saved settings."""
+"""Gapless settings: the method setting is gone (HLS player only), and /api/library/config reads the user's saved settings."""
 from __future__ import annotations
 
 import asyncio
@@ -12,11 +12,9 @@ from debripod.runtime_routes import USER_RUNTIME_KEY
 from debripod.settings import DEFAULT_APP_SETTINGS, normalize_settings
 
 
-def test_gapless_method_defaults_to_regular_and_only_accepts_known_values():
-    assert DEFAULT_APP_SETTINGS["GAPLESS_METHOD"] == "regular"
-    assert normalize_settings({"GAPLESS_METHOD": "HLS"})["GAPLESS_METHOD"] == "hls"
-    assert normalize_settings({"GAPLESS_METHOD": "regular"})["GAPLESS_METHOD"] == "regular"
-    assert normalize_settings({"GAPLESS_METHOD": "bogus"})["GAPLESS_METHOD"] == "regular"
+def test_gapless_method_setting_is_gone():
+    assert "GAPLESS_METHOD" not in DEFAULT_APP_SETTINGS
+    assert "GAPLESS_METHOD" not in normalize_settings({"GAPLESS_METHOD": "hls"})
 
 
 def _config_for(monkeypatch, settings):
@@ -42,11 +40,11 @@ def test_config_uses_saved_user_settings_not_startup_globals(monkeypatch):
     body = _config_for(monkeypatch, {"PRELOAD_NEXT_FOR_GAPLESS": True, "ENABLE_GAPLESS_PLAYBACK": True, "GAPLESS_METHOD": "hls"})
     assert body["preload_enabled"] is True
     assert body["gapless_enabled"] is True
-    assert body["gapless_method"] == "hls"
+    assert "gapless_method" not in body
 
 
 def test_config_gapless_requires_preload_and_method_falls_back(monkeypatch):
     body = _config_for(monkeypatch, {"PRELOAD_NEXT_FOR_GAPLESS": False, "ENABLE_GAPLESS_PLAYBACK": True, "GAPLESS_METHOD": "weird"})
     assert body["preload_enabled"] is False
     assert body["gapless_enabled"] is False
-    assert body["gapless_method"] == "regular"
+    assert "gapless_method" not in body

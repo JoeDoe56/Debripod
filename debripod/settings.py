@@ -97,7 +97,6 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {'APP_NAME': 'DebriPod',
  'REPLACE_ORIGINAL': True,
  'PRELOAD_NEXT_FOR_GAPLESS': True,
  'ENABLE_GAPLESS_PLAYBACK': False,
- 'GAPLESS_METHOD': 'regular',
  'HLS_DATA_SAVING': True,
  'REAL_DEBRID_API_KEY': '',
  'RD_BASE': 'https://api.real-debrid.com/rest/1.0',
@@ -266,9 +265,6 @@ def _coerce_setting(key: str, value: Any) -> Any:
         if clean in {"black", "contrast", "engraved"}:
             return "white"
         return clean if clean in {"white", "transparent"} else str(default or "transparent")
-    if key == "GAPLESS_METHOD":
-        clean = str(value or "").strip().lower()
-        return clean if clean in {"regular", "hls"} else "regular"
     if key == "DEBRID_PROVIDER":
         clean = str(value or "").strip().lower()
         return clean if clean in {"", "real_debrid", "alldebrid", "premiumize", "torbox"} else ""

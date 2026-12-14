@@ -25,7 +25,6 @@
     lastfmEnabled: false,
     preloadEnabled: true,
     gaplessEnabled: false,
-    gaplessMethod: "regular",
     shuffleEnabled: false,
     preloadedIndex: null,
     visualizerEnabled: visualizerEnabled,
@@ -585,7 +584,6 @@
     const js = await apiGet("/api/library/config", {localFirst:false});
     state.preloadEnabled = !!js.preload_enabled;
     state.gaplessEnabled = !!js.gapless_enabled && state.preloadEnabled;
-    state.gaplessMethod = js.gapless_method === "hls" ? "hls" : "regular";
     if(typeof gaplessPlaybackActive === "function" && gaplessPlaybackActive()){
       const audio=gaplessAudioApi();if(audio && audio.setGap)audio.setGap(state.gaplessEnabled?0:0.12);
       preloadNextAudio();
