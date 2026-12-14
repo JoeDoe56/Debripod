@@ -148,6 +148,8 @@ class Variant:
     media_args: List[str]          # everything between the input and the output
     accurate_seek: bool = True
     label: str = ""                # what the player shows for this level
+    saving: bool = True            # listed when data saving is on (the full ladder)
+    exact: bool = False            # listed when data saving is off: no quality lost against the source
 
 
 @dataclass
@@ -365,17 +367,23 @@ def build_plan(path: str) -> Optional[Plan]:
         kbps = src_rate // 1000
         variants.append(Variant("src", max(src_rate, 128_000), "mp4a.40.2",
                                 maps + ["-c:a", "copy", "-bsf:a", "aac_adtstoasc"],
-                                label=f"AAC {kbps}" if kbps else "AAC"))
+                                label=f"AAC {kbps}" if kbps else "AAC", exact=True))
     else:
         if ac == "alac" and keep_rate:
             alac = maps + ["-c:a", "copy"]
         else:
             alac = maps + ["-c:a", "alac"] + rate_args
-        variants.append(Variant("alac", alac_bw, "alac", alac, label="ALAC"))
+        variants.append(Variant("alac", alac_bw, "alac", alac, label="ALAC", exact=not lossy_src))
         # A fixed frame size keeps FLAC frames on the 4096-sample grid (variable frames would not).
         flac = maps + ["-c:a", "flac", "-frame_size", "4096"] + rate_args
-        variants.append(Variant("flac", lossless_bw, "fLaC", flac, label="FLAC"))
+        # FLAC stays with ALAC when data saving is off: browsers that can't decode ALAC (Chromium MSE) use it.
+        variants.append(Variant("flac", lossless_bw, "fLaC", flac, label="FLAC", exact=not lossy_src))
         variants.append(Variant("aac256", 280_000, "mp4a.40.2", maps + _aac_args(256, plan_rate), label="AAC 256"))
+    if lossy_src:
+        # Data saving off: a lossy source gets one AAC level at its own bitrate (MP3 320 -> AAC 320), nothing lower.
+        src_k = min(320, max(128, int(math.ceil((src_rate or 320_000) / 32_000.0)) * 32))
+        variants.append(Variant("aacsrc", src_k * 1000 + src_k * 1000 // 10, "mp4a.40.2", maps + _aac_args(src_k, plan_rate),
+                                label=f"AAC {src_k}", saving=False, exact=True))
     if not (ac == "aac" and 0 < src_rate <= 160_000):
         variants.append(Variant("aac128", 140_000, "mp4a.40.2", maps + _aac_args(128, plan_rate), label="AAC 128"))
     starts, seg = _audio_grid(info.duration, plan_rate)
@@ -841,9 +849,18 @@ def media_playlist(plan: Plan, variant: str, url_for: Callable[[str], str]) -> s
     return "\n".join(lines) + "\n"
 
 
-def master_playlist(plan: Plan, url_for: Callable[[str], str]) -> str:
+def listed_variants(plan: Plan, data_saving: bool = True) -> List[Variant]:
+    """The levels a player is offered. Data saving on: the full ladder, so the player may step down on a weak
+    network. Off: only the levels that lose nothing against the source (video always gets its one level)."""
+    if plan.kind != "audio":
+        return list(plan.variants)
+    chosen = [v for v in plan.variants if (v.saving if data_saving else v.exact)]
+    return chosen or [v for v in plan.variants if v.saving]
+
+
+def master_playlist(plan: Plan, url_for: Callable[[str], str], data_saving: bool = True) -> str:
     lines = ["#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-INDEPENDENT-SEGMENTS"]
-    for v in plan.variants:
+    for v in listed_variants(plan, data_saving):
         lines.append(f'#EXT-X-STREAM-INF:BANDWIDTH={v.bandwidth},CODECS="{v.codecs}"')
         lines.append(url_for(f"{v.name}/index.m3u8"))
     return "\n".join(lines) + "\n"

@@ -474,17 +474,34 @@ def _assert_variants_on_grid(s):
 def test_mp3_source_ladder_labels_and_grid(hls_env, tmp_path):
     path = _make(tmp_path, "tone.mp3", TONE + ["-c:a", "libmp3lame", "-b:a", "320k"])
     plan = hls.build_plan(path)
-    assert [v.name for v in plan.variants] == ["alac", "flac", "aac256", "aac128"]
-    assert [v.label for v in plan.variants] == ["ALAC", "FLAC", "AAC 256", "AAC 128"]
-    assert [v.codecs for v in plan.variants] == ["alac", "fLaC", "mp4a.40.2", "mp4a.40.2"]
+    assert [v.name for v in plan.variants] == ["alac", "flac", "aac256", "aacsrc", "aac128"]
+    listed = hls.listed_variants(plan, True)
+    assert [v.name for v in listed] == ["alac", "flac", "aac256", "aac128"]
+    assert [v.label for v in listed] == ["ALAC", "FLAC", "AAC 256", "AAC 128"]
+    assert [v.codecs for v in listed] == ["alac", "fLaC", "mp4a.40.2", "mp4a.40.2"]
     ch = max(1, int(hls.probe_media(path).audio["channels"]))
     assert plan.variant("alac").bandwidth == 1_000_000 * 44100 * ch // 96_000
     assert plan.source_label == "MP3 320"
     master = hls.master_playlist(plan, lambda p: p)
-    assert re.findall(r'CODECS="([^"]+)"', master) == [v.codecs for v in plan.variants]
+    assert re.findall(r'CODECS="([^"]+)"', master) == [v.codecs for v in listed]
+    # Data saving off: an MP3 320 is offered only as AAC 320, never lower and never as a lossless re-wrap.
+    exact = hls.listed_variants(plan, False)
+    assert [(v.name, v.label) for v in exact] == [("aacsrc", "AAC 320")]
+    assert "aacsrc/index.m3u8" in hls.master_playlist(plan, lambda p: p, False)
+    assert "aac128/index.m3u8" not in hls.master_playlist(plan, lambda p: p, False)
     s = hls.session_for(path)
     hls_env.sessions.append(s)
-    assert _assert_variants_on_grid(s) == {"alac": 44100, "flac": 44100, "aac256": 44100, "aac128": 44100}
+    assert _assert_variants_on_grid(s) == {"alac": 44100, "flac": 44100, "aac256": 44100, "aacsrc": 44100, "aac128": 44100}
+
+
+def test_data_saving_off_keeps_lossless_sources_lossless(hls_env, tmp_path):
+    path = _make(tmp_path, "tone.flac", TONE + ["-c:a", "flac"])
+    plan = hls.build_plan(path)
+    assert [v.name for v in hls.listed_variants(plan, False)] == ["alac", "flac"]
+    assert [v.name for v in hls.listed_variants(plan, True)] == ["alac", "flac", "aac256", "aac128"]
+    master = hls.master_playlist(plan, lambda p: p, False)
+    assert "aac" not in master.split("CODECS")[1] if "CODECS" in master else True
+    assert "aac256/" not in master and "aac128/" not in master
 
 
 def test_hires_flac_ladder_labels_and_grid(hls_env, tmp_path):

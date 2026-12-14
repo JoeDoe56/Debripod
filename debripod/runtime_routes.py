@@ -3444,6 +3444,15 @@ def _hls_url_for(key: str, access_token: str):
     return lambda rel: base + quote(rel, safe="/._-") + query
 
 
+def _hls_data_saving(request: web.Request) -> bool:
+    """The user's "Data saving" playback setting (on unless they turned it off)."""
+    try:
+        settings = getattr(user_runtime_for(request), "settings", None) or {}
+    except Exception:
+        settings = {}
+    return bool(settings.get("HLS_DATA_SAVING", True))
+
+
 def _client_wants_hls(request: web.Request) -> bool:
     return str(request.query.get("hls") or "") == "1"
 
@@ -3461,10 +3470,11 @@ async def _hls_master_response(request: web.Request, root_id: str, abs_path: str
     if session is None:
         return None
     plan = session.plan
+    saving = _hls_data_saving(request)
     # Start making the first segments now, so they are ready when the player asks.
-    await asyncio.to_thread(session.start, plan.variants[0].name)
+    await asyncio.to_thread(session.start, hls_play.listed_variants(plan, saving)[0].name)
     token = _new_hls_access_token(_current_user_id(request), root_id, plan.key)
-    text = hls_play.master_playlist(plan, _hls_url_for(plan.key, token))
+    text = hls_play.master_playlist(plan, _hls_url_for(plan.key, token), saving)
     return web.Response(
         text=text,
         content_type="application/vnd.apple.mpegurl",
