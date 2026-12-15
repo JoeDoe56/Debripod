@@ -2443,6 +2443,44 @@ async function libDoSearch(engine, q){
   }
 
 
+  // Shows icons/binds.svg over the list while the Binds page is current, with the same
+  // blurReplace fade as Now Playing (.bindsPicture / .isActive / .isLeaving in debripod.css).
+  // Called from setHeader, which runs on every page change, including Back.
+  let bindsFadeTimer = 0;
+  function syncBindsPicture(){
+    const host = document.querySelector(".ipodScreenContent");
+    if(!host) return;
+    let el = document.getElementById("bindsPicture");
+    const on = !!(state.current && state.current.kind === "libbinds");
+    if(!el){
+      if(!on) return;
+      el = document.createElement("div");
+      el.id = "bindsPicture";
+      el.className = "bindsPicture";
+      el.setAttribute("data-liquid-ignore", "");
+      el.setAttribute("data-sf-transition-exempt", "");
+      const img = document.createElement("img");
+      img.alt = "Touch gestures and their keyboard equivalents";
+      img.src = "/static/icons/binds.svg" + (window.DEBRIPOD_ASSET_VERSION ? "?v=" + encodeURIComponent(window.DEBRIPOD_ASSET_VERSION) : "");
+      el.appendChild(img);
+      host.appendChild(el);
+    }
+    if(bindsFadeTimer){ clearTimeout(bindsFadeTimer); bindsFadeTimer = 0; }
+    if(on){
+      if(el.classList.contains("isActive")) return;
+      el.classList.remove("isLeaving");
+      el.style.display = "block";
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        if(state.current && state.current.kind === "libbinds") el.classList.add("isActive");
+      }));
+    }else if(el.style.display === "block"){
+      el.classList.remove("isActive");
+      el.classList.add("isLeaving");
+      bindsFadeTimer = setTimeout(()=>{ bindsFadeTimer = 0; el.style.display = "none"; el.classList.remove("isLeaving"); }, 340);
+    }
+  }
+  window.syncBindsPicture = syncBindsPicture;
+
   async function viewLibBinds(push){
     showNowPlaying(false);
     await setView({
@@ -2452,15 +2490,8 @@ async function libDoSearch(engine, q){
         libControlsHide();
         const items = [];
 
-        items.push({kind:"info", label:"Navigation", description:"Keys and mouse actions that control DebriPod"});
-        items.push({kind:"info", label:"W", pills:["Back or menu"]});
-        items.push({kind:"info", label:"A", pills:["Previous or left"]});
-        items.push({kind:"info", label:"S", pills:["Select or center"]});
-        items.push({kind:"info", label:"D", pills:["Next or right"]});
-        items.push({kind:"info", label:"Space", pills:["Play or pause"]});
-        items.push({kind:"info", label:"Q", pills:["Scroll up"]});
-        items.push({kind:"info", label:"E", pills:["Scroll down"]});
-        items.push({kind:"info", label:"Mouse wheel", pills:["Scroll lists"]});
+        // The page is one picture (icons/binds.svg), shown over the list like the album cover; see syncBindsPicture.
+        items.push({kind:"info", label:"Binds", description:"Touch gestures and their keyboard equivalents"});
 
         resetList(items);
       }

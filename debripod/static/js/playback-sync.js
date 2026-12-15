@@ -650,6 +650,7 @@
     try{ if(headerTextEl) headerTextEl.scrollLeft = 0; }catch(e){}
     try{ if(typeof updatePathPillMaxWidth === "function") updatePathPillMaxWidth(); }catch(e){}
     try{ pathPillActivity(false); }catch(e){}
+    try{ if(typeof window.syncBindsPicture === "function") window.syncBindsPicture(); }catch(e){}
     try{
       const k = state.current ? state.current.kind : "";
       if(k !== "libsearch" && k !== "libsearch_files"){

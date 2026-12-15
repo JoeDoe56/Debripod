@@ -1920,3 +1920,23 @@
 .wheelGlassRing.liquidGlass,.wheelCenterGlass.liquidGlass{--liquid-corner-power:2;corner-shape:round;}
 .npMeterTrack,.npBufferedFill,.npMeterFill{corner-shape:round;}
 .pathPill,.pathPill.pathPillExpanded,.ipodList{clip-path:none;}
+
+/* Binds page: one picture over the list, filling the screen like the album cover,
+   with the Now Playing blurReplace fade (325 ms). */
+.bindsPicture{
+  display:none;
+  position:absolute;
+  inset:0;
+  z-index:118;
+  border-radius:var(--screenRadius);
+  overflow:hidden;
+  background:#111;
+  opacity:0;
+  filter:blur(6px);
+  transform:scale(.96);
+  transition:opacity .325s linear, filter .325s linear, transform .325s linear;
+  pointer-events:none;
+}
+.bindsPicture.isLeaving{transform:scale(1.04);}
+.bindsPicture.isActive{opacity:1;filter:none;transform:none;}
+.bindsPicture img{display:block;width:100%;height:100%;object-fit:contain;}
