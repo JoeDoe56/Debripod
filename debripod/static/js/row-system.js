@@ -333,7 +333,9 @@
     add("Speed", item.speed);
     add("Seeders", item.seeders);
     add("Leechers", item.leechers);
-    add("Disc", item.disc_number ?? item.disc);
+    // Disc 1 of a single-disc album is the default, so only show a disc that says something.
+    const disc = item.disc_number ?? item.disc;
+    add("Disc", disc != null && String(disc).split("/")[0].trim() !== "1" ? disc : null);
     add("Genre", item.genre);
     add("Album artist", item.album_artist);
     const location = item.path || item.rel;

@@ -140,3 +140,10 @@ test("setting panel with no description, current, options, range or accepts fall
   assert.ok(!entries.some(e=>e[2]==="Setting"));
   assert.equal(Object.fromEntries(entries).Value,"4");
 });
+
+test("disc line hides disc 1 and shows other discs", ()=>{
+  const one=Object.fromEntries(model.panelEntries({label:"Intro",disc_number:"1/2"},{}));
+  assert.equal(one.Disc,undefined);
+  const two=Object.fromEntries(model.panelEntries({label:"Intro",disc_number:"2/3"},{}));
+  assert.equal(two.Disc,"2/3");
+});

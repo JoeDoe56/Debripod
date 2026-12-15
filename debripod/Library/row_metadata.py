@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-PUBLIC_AUDIO_FIELDS = ("title", "artist", "album", "album_artist", "genre", "track", "year",
+PUBLIC_AUDIO_FIELDS = ("title", "artist", "album", "album_artist", "disc", "genre", "track", "year",
                        "duration", "codec", "bit_depth", "sample_rate", "bitrate", "source", "quality", "container", "size", "file_size")
 
 
