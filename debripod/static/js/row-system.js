@@ -281,7 +281,8 @@
     if(!setting && typeof global.settingPanelFor === "function" && (item.settingRow || /^(setting|libui|libinfo|settings_|libbinds|account)/.test(item.kind || ""))){
       try{ const found = global.settingPanelFor(item); if(found && typeof found === "object") setting = found; }catch(e){}
     }
-    if(setting){
+    const settingFields = setting && (setting.description || setting.current || (Array.isArray(setting.options) && setting.options.length) || (setting.range && typeof setting.range === "object") || setting.accepts);
+    if(settingFields){
       push("Description", setting.description, "Setting");
       push("Current", setting.current, "Setting");
       for(const option of Array.isArray(setting.options) ? setting.options : []){
@@ -292,6 +293,7 @@
       if(range && Number.isFinite(Number(range.min)) && Number.isFinite(Number(range.max))){
         push("Range", range.min+" – "+range.max+(range.step != null ? ", step "+range.step : "")+(range.unit ? " "+range.unit : ""), "Setting");
       }
+      push("Accepts", setting.accepts, "Setting");
       push("Note", setting.note, "Setting");
       return pairs;
     }

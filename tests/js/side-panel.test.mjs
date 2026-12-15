@@ -127,3 +127,16 @@ test("updatePanel renders group headings, drops repeats, and marks the current o
     delete globalThis.state;
   }
 });
+
+test("setting panel with accepts shows an Accepts line before Note", ()=>{
+  const entries=model.panelEntries({label:"Library path",panel:{description:"Folder to scan",current:"/music",accepts:"Absolute path",note:"Restart needed"}},{});
+  assert.deepEqual(entries.map(e=>e[0]),["Description","Current","Accepts","Note"]);
+  assert.equal(entries.find(e=>e[0]==="Accepts")[1],"Absolute path");
+  assert.ok(entries.every(e=>e[2]==="Setting"));
+});
+
+test("setting panel with no description, current, options, range or accepts falls back to generic lines", ()=>{
+  const entries=model.panelEntries({label:"Thing",setting_state:"4",panel:{note:"only a note"}},{});
+  assert.ok(!entries.some(e=>e[2]==="Setting"));
+  assert.equal(Object.fromEntries(entries).Value,"4");
+});
