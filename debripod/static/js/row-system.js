@@ -336,7 +336,6 @@
     add("Disc", item.disc_number ?? item.disc);
     add("Genre", item.genre);
     add("Album artist", item.album_artist);
-
     const location = item.path || item.rel;
     if(location && (item.media || item.kind === "track" || item.kind === "album")) add("Filename", String(location).split(/[\\/]/).pop());
     const numeric = typeof global.numericSettingState === "function" ? global.numericSettingState(item, stateFor()?.sel) : null;
