@@ -49,6 +49,8 @@ RESTART_REACH = 3             # wait for the running job if it is at most this m
 CACHE_MAX_AGE_SECONDS = 7 * 24 * 3600
 CACHE_MAX_BYTES = 20 * 1024 ** 3
 CUT_TOLERANCE = 0.2
+# Copied video keeps the source's own timestamps (-copyts), shifted by this much so none go negative.
+COPY_TS_OFFSET = 10.0
 
 LOSSLESS_AUDIO = {"flac", "alac", "wavpack", "ape", "tta", "truehd", "mlp"}
 DIRECT_VIDEO_EXTS = {".mp4", ".m4v", ".mov"}
@@ -164,6 +166,11 @@ class Plan:
     keyframes: Optional[List[float]] = None   # set when video is copied
     frag_seconds: Optional[float] = None      # audio: one fragment per segment, this long
     source_label: str = ""                    # audio: the source, e.g. "FLAC 24/96" or "MP3 320"
+    # Copied video: every job keeps source timestamps, and fragment time = source time + ts_lead. ts_lead moves
+    # the file's first decode time to 0. Without it a restarted job (after a seek) assumed its first fragment
+    # started exactly at the planned segment; when ffmpeg landed on an earlier keyframe, seconds of video and
+    # audio were labelled late and overlapped what the player already had (repeated frames, A/V drift).
+    ts_lead: Optional[float] = None
 
     def segment_duration(self, i: int) -> float:
         end = self.starts[i + 1] if i + 1 < len(self.starts) else self.duration
@@ -312,6 +319,34 @@ def _keyframe_segments(keyframes: List[float], duration: float) -> List[float]:
     return starts
 
 
+def copy_ts_lead(path: str) -> Optional[float]:
+    """How far the copy job's earliest fragment time (with -copyts and COPY_TS_OFFSET) sits above 0, as
+    ts_lead = COPY_TS_OFFSET - earliest tfdt. Measured from ffmpeg's own output for the first seconds, because
+    Matroska has no decode times: ffmpeg makes them up for B-frames (they start below 0), and ffprobe can't see that."""
+    args = [_ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error", "-copyts", "-t", "3", "-i", path,
+            "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-sn", "-dn",
+            "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof+delay_moov+frag_discont",
+            "-use_editlist", "0", "-avoid_negative_ts", "disabled", "-output_ts_offset", "%g" % COPY_TS_OFFSET, "pipe:1"]
+    try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        out = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=60, creationflags=flags).stdout
+    except Exception:
+        return None
+    tracks: Dict[int, Tuple[int, str]] = {}
+    first: List[float] = []
+    for typ, o, size, _h in _boxes(out, 0, len(out)):
+        if typ == b"moov":
+            tracks = init_tracks(out[o:o + size])
+        elif typ == b"moof" and tracks:
+            for tid, _v, _p, val in _tfdts(bytearray(out[o:o + size])):
+                if tid in tracks:
+                    first.append(val / float(tracks[tid][0]))
+    if not first:
+        return None
+    return COPY_TS_OFFSET - min(first)
+
+
 def build_plan(path: str) -> Optional[Plan]:
     """How to stream a file over HLS, or None when it should be served as it is."""
     info = probe_media(path)
@@ -339,10 +374,15 @@ def build_plan(path: str) -> Optional[Plan]:
             found = matroska_keyframes(path)
             if found and len(found[0]) > 1:
                 keyframes = found[0]
+        ts_lead = None
         if copy and keyframes:
             vargs, vcodec = copy
             starts = _keyframe_segments(keyframes, info.duration)
             accurate = False
+            ts_lead = copy_ts_lead(path)
+            if ts_lead is not None:
+                # Segments made the old way are timed differently: don't mix them with new ones.
+                key = hashlib.sha1((key + "|video-copyts-1").encode("utf-8")).hexdigest()
         else:
             vargs, vcodec = _video_encode_args(), "avc1.640028"
             starts = _grid(info.duration, VIDEO_SEGMENT_SECONDS)
@@ -351,7 +391,7 @@ def build_plan(path: str) -> Optional[Plan]:
         codecs = ",".join(c for c in (vcodec, acodec) if c)
         bandwidth = max(info.bit_rate, 2_000_000) if keyframes else 8_000_000
         variant = Variant("v", bandwidth, codecs, maps + vargs + audio_args, accurate_seek=accurate)
-        return Plan(key, path, "video", starts, info.duration, [variant], keyframes)
+        return Plan(key, path, "video", starts, info.duration, [variant], keyframes, ts_lead=ts_lead)
 
     if not info.audio:
         return None
@@ -555,14 +595,19 @@ class _Job:
         plan, variant = state.plan, state.variant
         seek = plan.seek_for(start_index)
         args = [_ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error"]
+        copy_ts = plan.ts_lead is not None
+        if copy_ts:
+            args += ["-copyts"]
         if seek > 0:
             args += ([] if variant.accurate_seek else ["-noaccurate_seek"]) + ["-ss", "%.3f" % seek]
         args += ["-i", plan.path] + variant.media_args + [
             "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
             # delay_moov: AC-3/E-AC-3 copy needs a packet before the init can be written.
-            "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof+delay_moov",
+            "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof+delay_moov" + ("+frag_discont" if copy_ts else ""),
             "-use_editlist", "0",
         ]
+        if copy_ts:
+            args += ["-avoid_negative_ts", "disabled", "-output_ts_offset", "%g" % COPY_TS_OFFSET]
         if plan.kind == "audio":
             # One fragment per segment. Minus 1 us so rounding can't push a cut past the grid point.
             args += ["-frag_duration", str(max(1, int(round(plan.frag_seconds * 1e6)) - 1))]
@@ -634,7 +679,14 @@ class _Job:
                         moof = None
                         continue
                     if delta is None:
-                        delta = plan.starts[self.start_index] - t
+                        if plan.ts_lead is not None:
+                            delta = plan.ts_lead - COPY_TS_OFFSET
+                        else:
+                            delta = plan.starts[self.start_index] - t
+                    if (plan.ts_lead is not None and not pending and idx == self.start_index
+                            and t + delta < plan.starts[idx] - CUT_TOLERANCE):
+                        moof = None   # the seek landed on an earlier keyframe: belongs to segments already made
+                        continue
                     shift_fragment(moof, tracks, delta)
                     t += delta
                     while idx + 1 < len(plan.starts) and t >= plan.starts[idx + 1] - CUT_TOLERANCE:

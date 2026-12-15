@@ -617,3 +617,43 @@ def test_seek_restart_lands_on_grid(hls_env, tmp_path, tone_flac, variant):
     st = s.states[variant]
     assert any(j.start_index == 3 and j.state is st for j in hls_env.jobs), "the variant's own job did not start at 3"
     _assert_on_grid(s, variant, [3, 4, 5])
+
+
+# ------------------------------------------------- 8. copied video keeps source timestamps across restarts
+
+def _first_tfdts(data, tracks):
+    out = {}
+    for typ, o, size, _h in hls._boxes(data, 0, len(data)):
+        if typ == b"moof":
+            for tid, _v, _p, val in hls._tfdts(bytearray(data[o:o + size])):
+                out.setdefault(tid, val / float(tracks[tid][0]))
+    return out
+
+
+def test_copy_restart_segments_match_continuous_run(hls_env, tmp_path):
+    # B-frames (decode times start below 0) and AC-3: the case where a restarted job used to label its first
+    # fragment as the planned segment start, whatever keyframe ffmpeg actually landed on.
+    path = _make(tmp_path, "bf.mkv", SRC + TONE + [
+        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-bf", "2", "-g", "48", "-keyint_min", "48",
+        "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-c:a", "ac3", "-b:a", "192k"])
+    s = hls.session_for(path)
+    hls_env.sessions.append(s)
+    assert s.plan.ts_lead is not None
+    n = len(s.plan.starts)
+    assert n >= 3
+    st = s.states["v"]
+    for i in range(n):
+        assert s.wait_segment("v", i)
+    tracks = hls.init_tracks(_read(s.wait_init("v")))
+    continuous = {i: _first_tfdts(_read(st.segment_path(i)), tracks) for i in range(n)}
+    # Restart from each later segment and compare.
+    for i in range(1, n):
+        os.remove(st.segment_path(i))
+        with st.cond:
+            if st.job:
+                st.job.stop()
+            st.job = hls._Job(st, i)
+        assert s.wait_segment("v", i)
+        again = _first_tfdts(_read(st.segment_path(i)), tracks)
+        for tid, t in continuous[i].items():
+            assert again[tid] == pytest.approx(t, abs=1e-3), (i, tid, again, continuous[i])
