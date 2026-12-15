@@ -248,14 +248,53 @@
     return panel;
   }
 
+  // Panel sections, in display order. Each line belongs to one group; the group heading is drawn once per run.
+  const PANEL_GROUP_ORDER = ["Setting","Track","Album","File","Source","Status","Details"];
+  const PANEL_GROUP_OF = {
+    Track:"Track", Disc:"Track", Episode:"Track", Duration:"Track", "Play count":"Track",
+    Artist:"Album", Album:"Album", "Album artist":"Album", Year:"Album", Genre:"Album", Items:"Album",
+    Quality:"File", Codec:"File", "Audio codec":"File", "Sample rate":"File", "Bit depth":"File", Bitrate:"File", Channels:"File", Resolution:"File", Container:"File", "File size":"File", Files:"File", Filename:"File", Playback:"File",
+    Library:"Source", Provider:"Source", Indexer:"Source", Source:"Source", Category:"Source", Availability:"Source", Folders:"Source",
+    Progress:"Status", Task:"Status", Download:"Status", Status:"Status", State:"Status", Speed:"Status", Seeders:"Status", Leechers:"Status"
+  };
+  const PANEL_MAX_LINES = 10;
+
+  // Entries are [label, text, group, current]. Empty values, values that repeat the title or an earlier line are dropped.
+  // An item.panel (settings contract) replaces the generic lines with a Setting group.
   function panelEntries(item, current){
     item = Object.assign({}, item && item.raw || {}, item && item.queueItem || {}, item || {});
+    const seen = new Set();
+    const titleKey = String(item.label || item.title || "").trim().toLowerCase();
+    if(titleKey) seen.add(titleKey);
     const pairs = [];
-    const add = (label, value)=>{
-      if(value === undefined || value === null || String(value).trim() === "") return;
-      const text = typeof value === "object" ? "" : String(value);
-      if(text) pairs.push([label, text]);
+    const push = (label, value, group, isCurrent)=>{
+      if(value === undefined || value === null || typeof value === "object") return;
+      const text = String(value).trim();
+      if(!text) return;
+      const key = text.toLowerCase();
+      if(seen.has(key)) return;
+      seen.add(key);
+      pairs.push([label, text, group, !!isCurrent]);
     };
+    const add = (label, value)=>push(label, value, PANEL_GROUP_OF[label] || "Details");
+    let setting = item.panel && typeof item.panel === "object" ? item.panel : null;
+    if(!setting && typeof global.settingPanelFor === "function" && (item.settingRow || /^(setting|libui|libinfo|settings_|libbinds|account)/.test(item.kind || ""))){
+      try{ const found = global.settingPanelFor(item); if(found && typeof found === "object") setting = found; }catch(e){}
+    }
+    if(setting){
+      push("Description", setting.description, "Setting");
+      push("Current", setting.current, "Setting");
+      for(const option of Array.isArray(setting.options) ? setting.options : []){
+        const label = option ? String(option.label == null ? "" : option.label).trim() : "";
+        if(label) pairs.push(["", (option.current ? "✓ " : "") + label, "Setting", !!option.current]);
+      }
+      const range = setting.range;
+      if(range && Number.isFinite(Number(range.min)) && Number.isFinite(Number(range.max))){
+        push("Range", range.min+" – "+range.max+(range.step != null ? ", step "+range.step : "")+(range.unit ? " "+range.unit : ""), "Setting");
+      }
+      push("Note", setting.note, "Setting");
+      return pairs;
+    }
     add("Artist", item && (item.artist || item.artist_name));
     add("Album", item && (item.album || item.album_name));
     add("Year", item && (item.year || item.release_year));
@@ -279,7 +318,7 @@
     add("Indexer", item && item.indexer);
     add("Files", item.file_count ?? item.files_count);
     add("Items", item.item_count ?? item.track_count ?? item.episode_count ?? item.count ?? item.child_count);
-    const size = item.file_size ?? item.filesize ?? item.size;
+    const size = item.file_size ?? item.filesize ?? item.size ?? item.total_size;
     add("File size", size != null ? (typeof global.fmtBytes === "function" ? global.fmtBytes(size) : Number(size).toLocaleString()+" bytes") : null);
     add("Category", item && item.category);
     add("Availability", item.availability ?? (item.available != null ? (item.available ? "Available" : "Unavailable") : null));
@@ -288,6 +327,17 @@
     add("Progress", item.progress_text || item.watch_progress_text || (progress != null ? Math.round(progress*100)+"%" : null));
     add("Task", item && (item.task_state || item.task_status));
     add("Download", item && (item.download_state || item.download_status));
+    add("Status", item.status);
+    add("Speed", item.speed_text ?? item.speed);
+    add("Seeders", item.seeders);
+    add("Leechers", item.leechers);
+    add("Disc", item.disc_number ?? item.disc);
+    add("Genre", item.genre);
+    add("Album artist", item.album_artist);
+    add("Channels", item.channels);
+    add("Play count", item.play_count ?? item.plays);
+    const location = item.path || item.rel;
+    if(location && (item.media || item.kind === "track" || item.kind === "album")) add("Filename", String(location).split(/[\\/]/).pop());
     const numeric = typeof global.numericSettingState === "function" ? global.numericSettingState(item, stateFor()?.sel) : null;
     add("Value", numeric ? numeric.value : item.setting_state ?? item.settingValue);
     if(numeric) add("Range", numeric.min+" – "+numeric.max);
@@ -296,10 +346,10 @@
     add("Details", details.join(" · "));
     if(item.disabled) add("State", "Unavailable");
     if(item.kind === "folder_sources") add("Folders", (stateFor()?.roots || []).length);
-    if(current){
-      if(!pairs.length) add("Description", current.description || current.label);
-    }
-    return pairs;
+    if(current && !pairs.length) add("Description", current.description || current.label);
+    const rank = group => {const i = PANEL_GROUP_ORDER.indexOf(group); return i < 0 ? PANEL_GROUP_ORDER.length : i;};
+    pairs.sort((a, b)=>rank(a[2]) - rank(b[2]));
+    return pairs.slice(0, PANEL_MAX_LINES);
   }
 
   function updatePanel(){
@@ -318,16 +368,27 @@
     heading.className = "dpContextPanelHeading";
     setText(heading, title);
     inner.appendChild(heading);
-    for(const [label, value] of entries){
+    let group = "";
+    for(const [label, value, entryGroup, isCurrent] of entries){
+      if(entryGroup && entryGroup !== group){
+        group = entryGroup;
+        const groupEl = document.createElement("div");
+        groupEl.className = "dpContextGroup";
+        setText(groupEl, group);
+        inner.appendChild(groupEl);
+      }
       const entry = document.createElement("div");
-      entry.className = "dpContextEntry";
-      const labelEl = document.createElement("span");
-      labelEl.className = "dpContextLabel";
-      setText(labelEl, label);
+      entry.className = "dpContextEntry" + (isCurrent ? " isCurrent" : "");
+      if(label){
+        const labelEl = document.createElement("span");
+        labelEl.className = "dpContextLabel";
+        setText(labelEl, label);
+        entry.appendChild(labelEl);
+      }
       const valueEl = document.createElement("span");
       valueEl.className = "dpContextValue dpTabularNums";
       setText(valueEl, value);
-      entry.append(labelEl, valueEl);
+      entry.appendChild(valueEl);
       inner.appendChild(entry);
     }
   }
