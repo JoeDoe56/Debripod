@@ -2167,6 +2167,17 @@ async function libDoSearch(engine, q){
     csv_list:"Comma-separated values",
     json:"A JSON object"
   };
+  const SETTING_KEY_ACCEPTS = {
+    STREAM_PROXY_ALLOWED_HOST_SUFFIXES:"Host suffixes, comma-separated (e.g. real-debrid.com)",
+    USER_ALLOWED_FOLDERS:"Folder paths on the server, comma-separated",
+    YTDLP_CMD:"A command on PATH or a full path to yt-dlp",
+    YOUTUBE_WEB_BASE:"A web address (https://…)",
+    RD_BASE:"A web address (https://…)", ALLDEBRID_BASE:"A web address (https://…)", PREMIUMIZE_BASE:"A web address (https://…)", TORBOX_BASE:"A web address (https://…)",
+    LASTFM_CALLBACK_URL:"A web address, or empty", LASTFM_API_ROOT:"A web address (https://…)",
+    MCP_PROTOCOL_VERSION:"A version date, e.g. 2025-03-26",
+    YOUTUBE_STREAM_CACHE_SUBDIR:"A folder name",
+    YOUTUBE_REQUEST_HEADERS:"A JSON object of header names to values"
+  };
   const ACTION_HELP = {
     toggle_visualizer:"Animates blurred album art behind the player in time with the music.",
     upload_test_wallpaper:"Uses a photo as the background to compare glass looks. Turning Visualizer on clears it.",
@@ -2238,7 +2249,7 @@ async function libDoSearch(engine, q){
     }else{
       panel.current = Array.isArray(item.value) ? (item.value.length ? item.value.join(", ") : "None") : settingValueLabel(item.value);
       if(type === "json" && item.value && typeof item.value === "object") panel.current = Object.keys(item.value).length ? Object.keys(item.value).join(", ") : "None";
-      panel.accepts = SETTING_ACCEPTS[type] || SETTING_ACCEPTS.text;
+      panel.accepts = SETTING_KEY_ACCEPTS[key] || SETTING_ACCEPTS[type] || SETTING_ACCEPTS.text;
     }
     if(type === "tool_path"){
       const status = item.toolStatus || {};
@@ -2259,7 +2270,7 @@ async function libDoSearch(engine, q){
     let description = ACTION_HELP[action] || "";
     const panel = {};
     if(kind === "cycle_animation_fps"){
-      description = "Frame-rate cap for " + String(item.label || key).replace(/ FPS$/, "").toLowerCase() + " animations.";
+      description = {selectedRow:"Frame-rate cap for the selected row's movement.", wheelTilt:"Frame-rate cap for the wheel tilt.", libraryList:"Frame-rate cap for scrolling and moving the library list.", infoPill:"Frame-rate cap for info pill animations.", pathPill:"Frame-rate cap for path pill animations.", rowInsertion:"Frame-rate cap for rows sliding in."}[key] || "Frame-rate cap for animations.";
       panel.options = FPS_OPTIONS.map((fps)=>({label:fps + " FPS", current:current === fps + " FPS"}));
     }else if(action === "cycle_visualizer_fps_lock"){
       panel.options = FPS_OPTIONS.map((fps)=>({label:fps + " FPS", current:current === fps + " FPS"}));
