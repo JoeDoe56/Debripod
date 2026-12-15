@@ -84,9 +84,7 @@
       "centerBounceOvershoot": 0.9,
       "wheelClickTiltAmount": 0.5,
       "wheelTiltRampDuration": 90.0,
-      "wheelTiltReleaseDuration": 360.0,
-      "infoPillDarkMultiplier": 1.0,
-      "infoPillLightMultiplier": 1.0
+      "wheelTiltReleaseDuration": 360.0
   };
   Object.assign(DEFAULT_UI_SETTINGS, BOOTSTRAP_UI_DEFAULTS);
   if(BOOTSTRAP_UI_DEFAULTS.textOpacity == null && BOOTSTRAP_UI_DEFAULTS.textTransparency != null) DEFAULT_UI_SETTINGS.textOpacity = Number(BOOTSTRAP_UI_DEFAULTS.textTransparency);
@@ -253,8 +251,6 @@
     if(saved.wheelClickTiltAmount != null) out.wheelClickTiltAmount = clampNumber(saved.wheelClickTiltAmount, out.wheelClickTiltAmount, 0, 1);
     if(saved.wheelTiltRampDuration != null) out.wheelTiltRampDuration = clampNumber(saved.wheelTiltRampDuration, out.wheelTiltRampDuration, 0, 1000);
     if(saved.wheelTiltReleaseDuration != null) out.wheelTiltReleaseDuration = clampNumber(saved.wheelTiltReleaseDuration, out.wheelTiltReleaseDuration, 0, 1200);
-    if(saved.infoPillDarkMultiplier != null) out.infoPillDarkMultiplier = clampNumber(saved.infoPillDarkMultiplier, out.infoPillDarkMultiplier, 0, 4);
-    if(saved.infoPillLightMultiplier != null) out.infoPillLightMultiplier = clampNumber(saved.infoPillLightMultiplier, out.infoPillLightMultiplier, 0, 4);
     return out;
   }
 

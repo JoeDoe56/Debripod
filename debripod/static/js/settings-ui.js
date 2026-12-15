@@ -241,8 +241,7 @@
         {key:"DOWNLOAD_DIR", label:"Debrid folder", type:"directory", value:s.DOWNLOAD_DIR},
         {key:"SOULSEEK_DOWNLOAD_DIR", label:"Soulseek folder", type:"directory", value:s.SOULSEEK_DOWNLOAD_DIR},
         {key:"YOUTUBE_DOWNLOAD_DIR", label:"YouTube folder", type:"directory", value:s.YOUTUBE_DOWNLOAD_DIR},
-        {key:"USER_ALLOWED_FOLDERS", label:"Folders users may use", type:"csv_list", value:s.USER_ALLOWED_FOLDERS, ownerOnly:true, sub_label:"Non-owner users can only add library or download folders inside these paths."},
-        {key:"REPLACE_ORIGINAL", label:"Replace original", type:"bool", value:s.REPLACE_ORIGINAL}
+        {key:"USER_ALLOWED_FOLDERS", label:"Folders users may use", type:"csv_list", value:s.USER_ALLOWED_FOLDERS, ownerOnly:true, sub_label:"Non-owner users can only add library or download folders inside these paths."}
       ],
       services: [
         {key:"SOULSEEK_USERNAME", label:"Soulseek username", type:"secret", value:s.SOULSEEK_USERNAME},
@@ -262,7 +261,6 @@
       advanced: [
       {key:"PORT", label:"Port", type:"startup_number", value:startup.PORT, ownerOnly:true},
       {key:"WHEEL_ROTATION_MAX_DEGREES", label:"Wheel tilt max", type:"number", value:(s.WHEEL_ROTATION_MAX_DEGREES == null ? 10 : s.WHEEL_ROTATION_MAX_DEGREES)},
-      {key:"RESULTS_PER_PAGE", label:"Results per page", type:"number", value:s.RESULTS_PER_PAGE},
       {key:"MAX_FILES_PER_TORRENT", label:"Max files per torrent", type:"number", value:s.MAX_FILES_PER_TORRENT},
       {key:"MAX_TORRENT_WAIT_SECONDS", label:"Max torrent wait", type:"number", value:s.MAX_TORRENT_WAIT_SECONDS},
       {key:"SEARCH_HISTORY_MAX_ITEMS", label:"Search history max", type:"number", value:s.SEARCH_HISTORY_MAX_ITEMS},
@@ -1976,9 +1974,7 @@ async function libDoSearch(engine, q){
       {action:"set_center_bounce_overshoot", label:"Center bounce overshoot", value:uiSettings.centerBounceOvershoot},
       {action:"set_wheel_click_tilt_amount", label:"Tilt on click", value:uiSettings.wheelClickTiltAmount},
       {action:"set_wheel_tilt_ramp_duration", label:"Wheel tilt ramp duration", value:uiSettings.wheelTiltRampDuration},
-      {action:"set_wheel_tilt_release_duration", label:"Wheel tilt release duration", value:uiSettings.wheelTiltReleaseDuration},
-      {action:"set_info_pill_dark_multiplier", label:"Info pill dark multiplier", value:uiSettings.infoPillDarkMultiplier},
-      {action:"set_info_pill_light_multiplier", label:"Info pill light multiplier", value:uiSettings.infoPillLightMultiplier}
+      {action:"set_wheel_tilt_release_duration", label:"Wheel tilt release duration", value:uiSettings.wheelTiltReleaseDuration}
     ];
   }
 
@@ -2090,7 +2086,7 @@ async function libDoSearch(engine, q){
     }
     return settingRowsForCategory("advanced").filter((row)=>{
       const key = String((row && row.key) || "");
-      if(cat === "search") return key === "RESULTS_PER_PAGE" || key === "MAX_FILES_PER_TORRENT" || key === "MAX_TORRENT_WAIT_SECONDS" || key === "SEARCH_HISTORY_MAX_ITEMS" || key === "SEARCH_DISK_CACHE_TTL_SECONDS" || key === "SEARCH_STREAM_SESSION_TTL_SECONDS";
+      if(cat === "search") return key === "MAX_FILES_PER_TORRENT" || key === "MAX_TORRENT_WAIT_SECONDS" || key === "SEARCH_HISTORY_MAX_ITEMS" || key === "SEARCH_DISK_CACHE_TTL_SECONDS" || key === "SEARCH_STREAM_SESSION_TTL_SECONDS";
       if(cat === "service_limits") return key.indexOf("SOULSEEK_") === 0 || key.indexOf("TORRENT_SEARCH_") === 0 || key.indexOf("LASTFM_") === 0 || key.indexOf("YOUTUBE_") === 0 || /^(RD|ALLDEBRID|PREMIUMIZE|TORBOX)_BASE$/.test(key);
       return false;
     }).map(settingRowToListItem);
@@ -2103,7 +2099,6 @@ async function libDoSearch(engine, q){
     SOULSEEK_DOWNLOAD_DIR:"Where Soulseek downloads are saved.",
     YOUTUBE_DOWNLOAD_DIR:"Where YouTube downloads are saved.",
     USER_ALLOWED_FOLDERS:"Paths that non-owner users may use for library and download folders.",
-    REPLACE_ORIGINAL:"Replace the original file after a download is processed.",
     SOULSEEK_USERNAME:"Your Soulseek account name.",
     SOULSEEK_PASSWORD:"Your Soulseek account password.",
     LASTFM_API_KEY:"Last.fm API key, from last.fm/api.",
@@ -2117,7 +2112,6 @@ async function libDoSearch(engine, q){
     HLS_DATA_SAVING:"Lets streams drop to a lower quality when the connection is slow. Off keeps a quality that loses nothing against the file.",
     PORT:"Port the DebriPod server listens on.",
     WHEEL_ROTATION_MAX_DEGREES:"Largest angle the click wheel tilts when pressed.",
-    RESULTS_PER_PAGE:"Search results shown per page.",
     MAX_FILES_PER_TORRENT:"Most files taken from one torrent when downloading.",
     MAX_TORRENT_WAIT_SECONDS:"How long to wait for a debrid service to finish caching a torrent.",
     SEARCH_HISTORY_MAX_ITEMS:"How many past searches are kept.",
@@ -2154,8 +2148,6 @@ async function libDoSearch(engine, q){
     TASKS_POLL_MS:"How often the Tasks page refreshes."
   };
   const SETTING_KEY_NOTES = {
-    REPLACE_ORIGINAL:"Not read by the server in this build, so changing it has no effect.",
-    RESULTS_PER_PAGE:"Not read by the server in this build, so changing it has no effect.",
     ENABLE_GAPLESS_PLAYBACK:"Needs Preload next."
   };
   const SETTING_ACCEPTS = {
@@ -2185,8 +2177,6 @@ async function libDoSearch(engine, q){
     cycle_visualizer_fps_lock:"Frame rate of the visualizer.",
     set_visualizer_rotations:"How many times the artwork turns during one song.",
     toggle_video_ambient:"Lights the screen around a video with the video's colors.",
-    set_info_pill_dark_multiplier:"Strength of the info pill's dark glass tint.",
-    set_info_pill_light_multiplier:"Strength of the info pill's light glass tint.",
     set_center_bounce_amount:"How far the center button bounces when pressed.",
     set_center_bounce_duration:"How long the center button bounce lasts.",
     set_center_bounce_overshoot:"How far the bounce springs past its rest point.",
@@ -2316,7 +2306,6 @@ async function libDoSearch(engine, q){
         }
       }
     }
-    if(action === "set_info_pill_dark_multiplier" || action === "set_info_pill_light_multiplier") panel.note = "Not applied anywhere in this build, so changing it has no visible effect.";
     if(action === "full_reindex" || action === "upload_test_wallpaper") delete panel.range;
     return panel;
   }
@@ -2791,7 +2780,6 @@ async function libDoSearch(engine, q){
       set_center_bounce_amount:["centerBounceAmount",0,.3,.01], set_center_bounce_duration:["centerBounceDuration",0,1000,1],
       set_center_bounce_overshoot:["centerBounceOvershoot",0,1.4,.01], set_wheel_click_tilt_amount:["wheelClickTiltAmount",0,1,.01],
       set_wheel_tilt_ramp_duration:["wheelTiltRampDuration",0,1000,1], set_wheel_tilt_release_duration:["wheelTiltReleaseDuration",0,1200,1],
-      set_info_pill_dark_multiplier:["infoPillDarkMultiplier",0,4,.01], set_info_pill_light_multiplier:["infoPillLightMultiplier",0,4,.01],
       set_visualizer_max_brightness:["visualizerMaxBrightnessPct",0,200,1], set_visualizer_rotations:["visualizerRotationsPerTrack",1,12,1],
       cycle_visualizer_fps_lock:["visualizerFpsLock",30,120,30]
     };
@@ -3309,9 +3297,5 @@ async function libDoSearch(engine, q){
         return await setNumber("wheelTiltRampDuration", "Wheel tilt ramp duration (ms)", 0, 1000);
       case "set_wheel_tilt_release_duration":
         return await setNumber("wheelTiltReleaseDuration", "Wheel tilt release duration (ms)", 0, 1200);
-      case "set_info_pill_dark_multiplier":
-        return await setNumber("infoPillDarkMultiplier", "Info pill dark multiplier", 0, 4);
-      case "set_info_pill_light_multiplier":
-        return await setNumber("infoPillLightMultiplier", "Info pill light multiplier", 0, 4);
     }
   }

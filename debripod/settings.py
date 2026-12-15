@@ -38,7 +38,6 @@ DEFAULT_UI_SETTINGS: dict[str, Any] = {
     "glassRenderScale": 1.5, "glassRenderScaleVersion": 1, "glassFrostSamples": 8, "glassIdleFps": 30, "glassInteractionFps": 60,
     "centerBounceAmount": 0.075, "centerBounceDuration": 240.0, "centerBounceOvershoot": 0.9,
     "wheelClickTiltAmount": 0.5, "wheelTiltRampDuration": 90.0, "wheelTiltReleaseDuration": 360.0,
-    "infoPillDarkMultiplier": 1.0, "infoPillLightMultiplier": 1.0,
 }
 
 DEFAULT_UI_APP_SETTINGS: dict[str, Any] = {
@@ -54,7 +53,6 @@ DEFAULT_UI_APP_SETTINGS: dict[str, Any] = {
 
 DEFAULT_APP_SETTINGS: dict[str, Any] = {'APP_NAME': 'DebriPod',
  'WHEEL_ROTATION_MAX_DEGREES': 15,
- 'RESULTS_PER_PAGE': 50,
  'MAX_FILES_PER_TORRENT': 50,
  'MAX_TORRENT_WAIT_SECONDS': 1800,
  'POLL_INTERVAL_SECONDS': 4,
@@ -94,7 +92,6 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {'APP_NAME': 'DebriPod',
                                            'Gecko) Chrome/122.0 Safari/537.36'},
  'FFMPEG_PATH': 'ffmpeg',
  'FFPROBE_PATH': 'ffprobe',
- 'REPLACE_ORIGINAL': True,
  'PRELOAD_NEXT_FOR_GAPLESS': True,
  'ENABLE_GAPLESS_PLAYBACK': False,
  'HLS_DATA_SAVING': True,

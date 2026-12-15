@@ -2085,8 +2085,6 @@ def _coerce_advanced_ui_defaults(raw: Any, glass: dict[str, Any]) -> dict[str, A
         "wheelClickTiltAmount": clamp_num("wheelClickTiltAmount", 0.5, 0.0, 1.0),
         "wheelTiltRampDuration": clamp_num("wheelTiltRampDuration", 90.0, 0.0, 1000.0),
         "wheelTiltReleaseDuration": clamp_num("wheelTiltReleaseDuration", 360.0, 0.0, 1200.0),
-        "infoPillDarkMultiplier": clamp_num("infoPillDarkMultiplier", 1.0, 0.0, 4.0),
-        "infoPillLightMultiplier": clamp_num("infoPillLightMultiplier", 1.0, 0.0, 4.0),
     }
 
 
