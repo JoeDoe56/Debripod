@@ -2338,10 +2338,9 @@ if(it.kind === "root"){
       // Only a jump inside the queue that is already playing may keep it. A
       // start from another list (same file in another album, search results)
       // must build a new queue, or the next track comes from the old list.
-      const incomingIds = new Set((Array.isArray(candidates) ? candidates : [])
-        .map(c => api.normalizeQueueItem(c)).filter(Boolean).map(c => c.queue_id));
-      const currentIds = new Set((controller.state.items || []).map(c => c.queue_id));
-      const sameList = incomingIds.size === currentIds.size && [...incomingIds].every(id => currentIds.has(id));
+      const incomingOrder = (Array.isArray(candidates) ? candidates : []).map(c => api.normalizeQueueItem(c)).filter(Boolean).map(c => c.queue_id);
+      const currentOrder = (controller.state.items || []).map(c => c.queue_id);
+      const sameList = incomingOrder.length === currentOrder.length && incomingOrder.every((id, i) => id === currentOrder[i]);
       if(forceShow === false && controller.hasItems() && sameList){
         if(normalized && controller.setCurrent(normalized.queue_id)) return;
       }
