@@ -253,7 +253,7 @@
   const PANEL_GROUP_OF = {
     Track:"Track", Disc:"Track", Episode:"Track", Duration:"Track",
     Artist:"Album", Album:"Album", "Album artist":"Album", Year:"Album", Genre:"Album", Items:"Album",
-    Quality:"File", Codec:"File", "Audio codec":"File", "Sample rate":"File", "Bit depth":"File", Bitrate:"File", Channels:"File", Resolution:"File", Container:"File", "File size":"File", Files:"File", Filename:"File", Playback:"File",
+    Quality:"File", Codec:"File", "Audio codec":"File", "Sample rate":"File", "Bit depth":"File", Bitrate:"File", Resolution:"File", Container:"File", "File size":"File", Files:"File", Filename:"File", Playback:"File",
     Library:"Source", Provider:"Source", Indexer:"Source", Source:"Source", Category:"Source", Availability:"Source", Folders:"Source",
     Progress:"Status", Task:"Status", Download:"Status", Status:"Status", State:"Status", Speed:"Status", Seeders:"Status", Leechers:"Status"
   };
@@ -336,7 +336,7 @@
     add("Disc", item.disc_number ?? item.disc);
     add("Genre", item.genre);
     add("Album artist", item.album_artist);
-    add("Channels", item.channels);
+
     const location = item.path || item.rel;
     if(location && (item.media || item.kind === "track" || item.kind === "album")) add("Filename", String(location).split(/[\\/]/).pop());
     const numeric = typeof global.numericSettingState === "function" ? global.numericSettingState(item, stateFor()?.sel) : null;
