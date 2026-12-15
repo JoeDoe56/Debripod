@@ -4,6 +4,7 @@ import logging
 
 from aiohttp import web
 
+from ..Services.lastfm import LastfmError, LastfmSignerError
 from ..factory import json_response
 from ..user_runtime import user_runtime_for
 
@@ -55,31 +56,46 @@ def register_lastfm_routes(app) -> None:
 
     async def api_lastfm_status(request: web.Request):
         client = _client(request)
-        return json_response({"ok": True, "enabled": bool(client and client.enabled()), "username": str(getattr(client, "session_username", "") or "")})
+        return json_response({"ok": True, "available": bool(client and client.available()), "enabled": bool(client and client.enabled()), "username": str(getattr(client, "session_username", "") or "")})
+
+    def _login_error(exc: Exception):
+        if isinstance(exc, LastfmSignerError):
+            return json_response({"ok": False, "error": str(exc)}, status=503)
+        if not isinstance(exc, LastfmError):
+            logging.warning("Last.fm sign-in failed: %s", exc)
+        return json_response({"ok": False, "error": "Last.fm sign-in failed. Try again."}, status=400)
 
     async def api_lastfm_auth_start(request: web.Request):
         client = _client(request)
-        if not client or not client.has_api_credentials():
-            return json_response({"ok": False, "error": "Last.fm API key/secret not configured"}, status=400)
+        if not client or not client.available():
+            return json_response({"ok": False, "error": "Last.fm is not set up on this server"}, status=503)
         try:
             out = await client.auth_start()
-            return json_response({"ok": True, "auth_url": out.get("auth_url"), "token": out.get("token")})
-        except Exception:
-            return json_response({"ok": False, "error": "Last.fm auth failed"}, status=400)
+        except Exception as exc:
+            return _login_error(exc)
+        return json_response({"ok": True, "auth_url": out.get("auth_url"), "token": out.get("token")})
 
     async def api_lastfm_auth_finish(request: web.Request):
         client = _client(request)
-        if not client or not client.has_api_credentials():
-            return json_response({"ok": False, "error": "Last.fm API key/secret not configured"}, status=400)
+        if not client or not client.available():
+            return json_response({"ok": False, "error": "Last.fm is not set up on this server"}, status=503)
         js = await request.json()
         token = str(js.get("token") or "").strip()
         if not token:
             return json_response({"ok": False, "error": "missing token"}, status=400)
         try:
             out = await client.auth_finish(token)
-            return json_response({"ok": True, "username": out.get("username")})
-        except Exception:
-            return json_response({"ok": False, "error": "Last.fm auth failed"}, status=400)
+        except Exception as exc:
+            return _login_error(exc)
+        if out.get("pending"):
+            return json_response({"ok": True, "pending": True})
+        return json_response({"ok": True, "username": out.get("username")})
+
+    async def api_lastfm_disconnect(request: web.Request):
+        client = _client(request)
+        if client:
+            client.disconnect()
+        return json_response({"ok": True})
 
     async def api_lastfm_loved(request: web.Request):
         artist = str(request.query.get("artist") or "").strip()
@@ -136,5 +152,6 @@ def register_lastfm_routes(app) -> None:
     app.router.add_get("/api/lastfm/status", api_lastfm_status)
     app.router.add_get("/api/lastfm/auth/start", api_lastfm_auth_start)
     app.router.add_post("/api/lastfm/auth/finish", api_lastfm_auth_finish)
+    app.router.add_post("/api/lastfm/disconnect", api_lastfm_disconnect)
     app.router.add_get("/api/lastfm/loved", api_lastfm_loved)
     app.router.add_post("/api/lastfm/toggle_loved", api_lastfm_toggle_loved)

@@ -132,6 +132,7 @@
     settings_advanced:["gearshape","Display, motion, text, and advanced behavior"],
     ui_settings_menu:["waveform","Artwork visualization and ambient lighting"],
     lastfm_login:["network","Connect Last.fm to synchronize listening activity"],
+    lastfm_disconnect:["network","Disconnect this Last.fm account"],
     enable_task_notifications:["bell","Notify you when downloads finish"],
     disable_task_notifications:["bell","Manage download notifications"]
   };

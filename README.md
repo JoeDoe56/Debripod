@@ -56,7 +56,7 @@ http://127.0.0.1:8083
 
 On first run, DebriPod asks you to create the first local admin account. After login, the setup wizard guides the current user through a required library folder step, optional playback and YouTube tools, Soulseek and Last.fm, and Debrid. The required step is adding at least one library folder. Optional services can be skipped and configured later from Settings.
 
-The optional tools page checks ffmpeg, ffprobe, and yt-dlp and lets you set the YouTube download folder. The Soulseek and Last.fm page covers Soulseek username, password, download folder, Last.fm API key, Last.fm API secret, and Last.fm authorization. The Debrid page supports Real Debrid, AllDebrid, Premiumize, and TorBox, with one active provider per user and one neutral Debrid download folder.
+The optional tools page checks ffmpeg, ffprobe, and yt-dlp and lets you set the YouTube download folder. The Soulseek and Last.fm page covers Soulseek username, password, download folder, and the Last.fm sign-in. The Debrid page supports Real Debrid, AllDebrid, Premiumize, and TorBox, with one active provider per user and one neutral Debrid download folder.
 
 DebriPod binds to `127.0.0.1` by default. For access from phones, tablets, laptops, or devices outside the host computer, use a private tunnel or service layer instead of exposing the local server directly. Tailscale setup is documented in [remote_access.md](install/remote_access.md).
 
@@ -131,7 +131,9 @@ The frontend is split into smaller modules for API access, client sync, library 
 
 ### Last.fm
 
-Last.fm support can send now playing updates, scrobble tracks, read loved track status, and love or unlove tracks from the UI. Set `LASTFM_API_KEY` and `LASTFM_API_SECRET`, then use the Last.fm connect flow in the UI. After authentication, DebriPod can cache the session locally.
+Last.fm support can send now playing updates, scrobble tracks, read loved track status, and love or unlove tracks from the UI. Select Connect Last.fm in Settings > Services, approve DebriPod on Last.fm, and it finishes by itself. Users do not need an API key. The session is stored in the operating-system keyring.
+
+Last.fm requires every request to be signed with a secret that cannot ship in a public repository, so a small signing server holds it. DebriPod sends it the parameters of a request and gets back the API key and signature, then calls Last.fm directly. The built-in address is `DEFAULT_LASTFM_SIGNER_URL` in `debripod/Services/lastfm.py`. The owner can use a different server under Services > Limits and ports > Last.fm signing server; it must accept `POST /sign` with `{"params": {...}}` and return `{"api_key": "...", "api_sig": "..."}` over HTTPS. Loved tracks only sync while the account that owns the API key has Last.fm Pro.
 
 ### Accounts, passkeys, settings, and MCP
 

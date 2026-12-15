@@ -6,6 +6,7 @@ Commits use Conventional Commits.
 ## [Unreleased]
 
 ### Added
+- One-click Last.fm sign-in. Connect Last.fm opens the approval page and finishes by itself, and the same row disconnects. Requests are signed by a signing server, so users no longer need an API key.
 - Glass quality setting (Auto, Superfluid, Glass, Lite, Frost, Solid). Auto adapts render scale and tier to the device. Frost and Solid draw with CSS only, and a lost WebGL context falls back to Frost.
 - Glass performance harness (`tests/perf/glass-perf.cjs`) and deterministic snapshot tool (`tests/perf/glass-snapshot.cjs`).
 - Inward top/bottom wheel pulls enter fullscreen or choose a random eligible item, with gesture cancellation and stable directional controls.
@@ -17,6 +18,7 @@ Commits use Conventional Commits.
 - Tests for gestures, collection actions, metadata, numeric normalization, and iPhone 15 Pro Max browser dimensions.
 
 ### Changed
+- The Last.fm API key, secret, session key and callback URL settings are gone, along with the separate authorize page in setup. Personal Last.fm keys saved by older versions are removed from the keyring once a signing server is set, and those users connect again.
 - The glass engine moved to the sfgl repository, with its history, and is vendored in `static/vendor/sfgl`. One surface now draws every lens. The wheel's tilt is projected in the shader instead of on a second canvas. The backdrop is prepared at most once per frame and only when it changes. Idle, still-tilt and playback frames do far less GPU and main-thread work.
 - Mouse movement moves the glass light on devices without tilt sensors.
 - Native list scrolling owns touch and momentum, hides the selected glass until settling, and selects the row beneath its previous screen position.

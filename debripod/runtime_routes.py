@@ -65,7 +65,7 @@ from .user_runtime import USER_RUNTIME_KEY, UserRuntime, UserRuntimeRegistry, us
 from .runtime_state import *
 from .runtime_downloads import *
 from .settings import APP_SETTING_KEYS, DEFAULT_APP_SETTINGS, DEFAULT_UI_SETTINGS, DEVICE_SETTING_KEYS, SECRET_SETTING_KEYS, SERVER_SETTING_KEYS, SETTING_DESCRIPTORS, default_app_settings, executable_status, ensure_app_settings, masked_settings, migrate_owner_server_settings, migrate_user_secrets, pick_system_path, save_app_settings, save_server_settings, settings_fingerprint
-from .settings import adopt_global_secrets_for_owner, load_server_settings
+from .settings import adopt_global_secrets_for_owner, load_server_settings, retire_user_lastfm_credentials
 from .playback.state import load_playback_runtime
 from .playback import hls as hls_play
 
@@ -389,6 +389,9 @@ async def _create_user_runtime(services: AppServices, user: Any) -> UserRuntime:
     if str(getattr(user, "role", "") or "") == "owner":
         migrate_owner_server_settings(user_id, _default_app_overrides())
         adopt_global_secrets_for_owner(user_id)
+    # Only once the signing server can take over, so nothing is lost before then.
+    if lastfm_module.signer_endpoint(load_server_settings(_default_app_overrides()).get("LASTFM_SIGNER_URL") or ""):
+        retire_user_lastfm_credentials(user_id)
     settings = ensure_app_settings(
         user_id=user_id,
         legacy_username=username,
@@ -1570,9 +1573,7 @@ async def api_settings_get(request: web.Request):
             "warning": str(soulseek_status.get("warning") or ""),
             "startup_status": soulseek_status,
         },
-        "LASTFM_API_KEY": {"set": bool(str(settings.get("LASTFM_API_KEY") or "").strip())},
-        "LASTFM_API_SECRET": {"set": bool(str(settings.get("LASTFM_API_SECRET") or "").strip())},
-        "LASTFM_SESSION": {"set": bool(runtime.lastfm and runtime.lastfm.session_key), "username": str(getattr(runtime.lastfm, "session_username", "") or "")},
+        "LASTFM_SESSION": {"available": bool(runtime.lastfm and runtime.lastfm.available()), "set": bool(runtime.lastfm and runtime.lastfm.enabled()), "username": str(getattr(runtime.lastfm, "session_username", "") or "")},
     }
     return json_response({
         "ok": True,
@@ -1628,6 +1629,8 @@ def _service_status_payload(settings: dict[str, Any], soulseek_service: Any = No
     soulseek_status = soulseek_service.startup_status() if soulseek_service and hasattr(soulseek_service, "startup_status") else {}
     skipped = _setup_skipped_services(settings)
     debrid_status = debrid_provider_status(settings)
+    lastfm_available = bool(lastfm_client and lastfm_client.available())
+    lastfm_connected = bool(lastfm_client and lastfm_client.enabled())
     return {
         "skipped": skipped,
         "debrid": {
@@ -1647,9 +1650,10 @@ def _service_status_payload(settings: dict[str, Any], soulseek_service: Any = No
             "status": skipped.get("soulseek") or ("connected" if soulseek_service and soulseek_service.is_ready() else ("not_connected" if str(settings.get("SOULSEEK_USERNAME") or "").strip() and str(settings.get("SOULSEEK_PASSWORD") or "").strip() else "not_configured")),
         },
         "lastfm": {
-            "api_configured": bool(str(settings.get("LASTFM_API_KEY") or "").strip() and str(settings.get("LASTFM_API_SECRET") or "").strip()),
-            "session_user": str(getattr(lastfm_client, "session_username", settings.get("LASTFM_USERNAME") or "") or ""),
-            "status": skipped.get("lastfm") or ("logged_in" if str(getattr(lastfm_client, "session_username", settings.get("LASTFM_USERNAME") or "") or "") else ("configured" if str(settings.get("LASTFM_API_KEY") or "").strip() and str(settings.get("LASTFM_API_SECRET") or "").strip() else "not_configured")),
+            "available": lastfm_available,
+            "connected": lastfm_connected,
+            "session_user": str(getattr(lastfm_client, "session_username", "") or "") if lastfm_connected else "",
+            "status": "connected" if lastfm_connected else (skipped.get("lastfm") or ("not_connected" if lastfm_available else "not_configured")),
         },
         "torrent_search": {
             "enabled_sources": list(settings.get("TORRENT_SEARCH_ENABLED_SOURCES") or []),
@@ -1679,8 +1683,6 @@ def _setup_status_for_user(username: str, settings: dict[str, Any], lastfm_clien
             "TORBOX_API_KEY",
             "SOULSEEK_USERNAME",
             "SOULSEEK_PASSWORD",
-            "LASTFM_API_KEY",
-            "LASTFM_API_SECRET",
             "LASTFM_SESSION_KEY",
             "FFMPEG_PATH",
             "FFPROBE_PATH",
@@ -1703,9 +1705,8 @@ def _setup_status_for_user(username: str, settings: dict[str, Any], lastfm_clien
         "soulseek_username_configured": bool(str(settings.get("SOULSEEK_USERNAME") or "").strip()),
         "soulseek_password_configured": bool(str(settings.get("SOULSEEK_PASSWORD") or "").strip()),
         "soulseek_download_folder_configured": bool(str(settings.get("SOULSEEK_DOWNLOAD_DIR") or "").strip()),
-        "lastfm_api_key_configured": bool(str(settings.get("LASTFM_API_KEY") or "").strip()),
-        "lastfm_secret_configured": bool(str(settings.get("LASTFM_API_SECRET") or "").strip()),
-        "lastfm_session_configured": bool(getattr(lastfm_client, "session_key", settings.get("LASTFM_SESSION_KEY") or "")),
+        "lastfm_available": bool(services["lastfm"]["available"]),
+        "lastfm_session_configured": bool(services["lastfm"]["connected"]),
     }
     debrid_status = debrid_provider_status(settings)
     setup["debrid_provider"] = debrid_status["active_provider"]
@@ -1717,9 +1718,7 @@ def _setup_status_for_user(username: str, settings: dict[str, Any], lastfm_clien
         setup["soulseek_username_configured"]
         and setup["soulseek_password_configured"]
         and setup["soulseek_download_folder_configured"]
-        and setup["lastfm_api_key_configured"]
-        and setup["lastfm_secret_configured"]
-        and setup["lastfm_session_configured"]
+        and (setup["lastfm_session_configured"] or not setup["lastfm_available"])
     )
     return {
         "ok": True,
@@ -2910,7 +2909,7 @@ async def api_library_metadata(request: web.Request):
         genre = (sel.get("genre") or "").strip()
         liked_only = bool(sel.get("liked") or sel.get("loved") or sel.get("liked_only"))
         if liked_only and not (lastfm and lastfm.enabled()):
-            return metadata_response({"items": [{"kind": "info", "label": "Last.fm is not configured. Add API credentials or skip Last.fm features."}], **response_meta})
+            return metadata_response({"items": [{"kind": "info", "label": "Connect Last.fm in Services to see liked tracks here."}], **response_meta})
         if not liked_only and isinstance(facets.get("tracks_by_key"), dict):
             payload = facets.get("tracks_by_key", {}).get(track_facet_key(artist=artist, album=album, genre=genre))
             if isinstance(payload, list):

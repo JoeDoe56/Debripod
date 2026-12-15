@@ -186,10 +186,6 @@
         const slsk = connections.SOULSEEK || {};
         if(slsk.set) pills.push({text: slsk.connected ? "Connected" : "Not connected", tone: slsk.connected ? "ok" : "warn"});
       }
-      if(key === "LASTFM_API_KEY" || key === "LASTFM_API_SECRET" || key === "LASTFM_SESSION_KEY"){
-        const lf = connections.LASTFM_SESSION || {};
-        if(lf.set) pills.push({text: lf.username ? ("Session: " + String(lf.username)) : "Session set", tone:"ok"});
-      }
       return pills;
     }
     if(type === "mcp_token"){
@@ -235,7 +231,6 @@
     const connections = state.connectionStatus || {};
     const slsk = connections.SOULSEEK || {};
     const slskStatus = slsk.startup_status || {};
-    const lf = connections.LASTFM_SESSION || {};
     const tools = state.toolStatus || {};
     const ffmpeg = tools.ffmpeg || {};
     const ffprobe = tools.ffprobe || {};
@@ -253,9 +248,6 @@
       services: [
         {key:"SOULSEEK_USERNAME", label:"Soulseek username", type:"secret", value:s.SOULSEEK_USERNAME},
         {key:"SOULSEEK_PASSWORD", label:"Soulseek password", type:"secret", value:s.SOULSEEK_PASSWORD, sub_label: slsk.set ? (slsk.connected ? "Soulseek is connected for this account." : "Soulseek is configured but not connected. Check username, password, and listening port in Services.") : "Set username and password to connect Soulseek for this account."},
-        {key:"LASTFM_API_KEY", label:"Last.fm API key", type:"secret", value:s.LASTFM_API_KEY},
-        {key:"LASTFM_API_SECRET", label:"Last.fm secret", type:"secret", value:s.LASTFM_API_SECRET},
-        {key:"LASTFM_SESSION_KEY", label:"Last.fm session key", type:"secret", value:s.LASTFM_SESSION_KEY, sub_label: lf.set ? ("Last.fm session is set for this account" + (lf.username ? (": " + lf.username) : ".")) : "Last.fm is not configured. Add API credentials or skip Last.fm features."},
         {key:"YTDLP_CMD", label:"yt-dlp command", type:"text", value:s.YTDLP_CMD},
         {key:"FFMPEG_PATH", label:"ffmpeg", type:"tool_path", value:s.FFMPEG_PATH, tool:"ffmpeg", toolStatus:ffmpeg, sub_label: ffmpeg.ok ? ("Detected: " + (ffmpeg.found || "ffmpeg")) : "ffmpeg was not found."},
         {key:"FFPROBE_PATH", label:"ffprobe", type:"tool_path", value:s.FFPROBE_PATH, tool:"ffprobe", toolStatus:ffprobe, sub_label: ffprobe.ok ? ("Detected: " + (ffprobe.found || "ffprobe")) : (ffprobe.install_hint || "Install ffprobe or set a path.")}
@@ -290,7 +282,7 @@
       {key:"ALLDEBRID_BASE", label:"AllDebrid API base", type:"text", value:s.ALLDEBRID_BASE, ownerOnly:true},
       {key:"PREMIUMIZE_BASE", label:"Premiumize API base", type:"text", value:s.PREMIUMIZE_BASE, ownerOnly:true},
       {key:"TORBOX_BASE", label:"TorBox API base", type:"text", value:s.TORBOX_BASE, ownerOnly:true},
-      {key:"LASTFM_CALLBACK_URL", label:"Last.fm callback URL", type:"text", value:s.LASTFM_CALLBACK_URL, ownerOnly:true},
+      {key:"LASTFM_SIGNER_URL", label:"Last.fm signing server", type:"text", value:s.LASTFM_SIGNER_URL, ownerOnly:true},
       {key:"LASTFM_API_ROOT", label:"Last.fm API root", type:"text", value:s.LASTFM_API_ROOT, ownerOnly:true},
       {key:"LASTFM_REQUEST_TIMEOUT_SECONDS", label:"Last.fm timeout", type:"number", value:s.LASTFM_REQUEST_TIMEOUT_SECONDS},
       {key:"ENABLE_MCP", label:"MCP enabled", type:"startup_bool", value:startup.ENABLE_MCP, ownerOnly:true},
@@ -534,12 +526,10 @@
             panel:{description:"API token from your debrid service. DebriPod detects which service it belongs to.", current:activeProvider ? ("Connected to " + connectedLabel) : "Not connected", accepts:"A Real Debrid, AllDebrid, TorBox or Premiumize token"},
             pills:[activeProvider ? {text:"Connected to " + connectedLabel, tone:"ok"} : {text:"Not connected", tone:"warn"}]
           });
-          rows.push(lastfmAuthorizeRow());
+          rows.push(lastfmAccountRow(await lastfmConnection()));
           rows.push({kind:"libui_action", label:"Limits and ports", sub_label:"Soulseek, YouTube, Last.fm and debrid connection limits", action:"advanced_category:service_limits", pills:[String(advancedRowsForCategory("service_limits").length)], forceTwoLine:true});
           const slsk = services.soulseek || {};
           rows.push({kind:"info", label:"Soulseek status", sub_label:[slsk.connected ? "Connected" : "Not connected", slsk.listening_port != null ? ("Listening port " + slsk.listening_port) : "", slsk.obfuscated_port != null ? ("Obfuscated port " + slsk.obfuscated_port) : "", slsk.warning || "", slsk.error || ""].filter(Boolean).join("  "), forceTwoLine:true});
-          const lastfm = services.lastfm || {};
-          rows.push({kind:"info", label:"Last.fm status", sub_label:lastfm.session_user ? ("Session user: " + lastfm.session_user) : (lastfm.api_configured ? "API configured" : "Not configured"), forceTwoLine:true});
           const youtube = services.youtube || {};
           rows.push({kind:"info", label:"YouTube status", sub_label:(youtube.tool && youtube.tool.ok) ? ("yt-dlp detected: " + String(youtube.tool.found || "yt-dlp")) : "yt-dlp was not found.", forceTwoLine:true});
         }
@@ -668,64 +658,6 @@
         ]);
       }
     }, !!push);
-  }
-
-  async function viewSetupLastfmAuthPage(push){
-    await setView({
-      kind:"setupwizard_lastfm_auth",
-      setupPage:"lastfm_auth",
-      label:"Last.fm authorize",
-      load: async function(){
-        const auth = state.setupLastfmAuth || {};
-        const rows = [
-          {kind:"info", label:"Last.fm authorize", sub_label:"DebriPod will open Last.fm for approval. After approving DebriPod in the browser window, return here and select Finish authorization.", pills:[auth.token ? "Opened" : "Authorize"], forceTwoLine:true},
-          {kind:"libinfo_action", label:"Open approval page", action:"setup_lastfm_auth_open", pills:[auth.token ? "Reopen" : "Authorize"]},
-          {kind:"libinfo_action", label:"Finish authorization", action:"setup_lastfm_auth_finish", pills:[auth.token ? "Ready" : {text:"Open first", tone:"warn"}]},
-          {kind:"libinfo_action", label:"Go back", action:"setup_page:soulseek_lastfm"}
-        ];
-        if(auth.message) rows.unshift({kind:"info", label:"Last.fm status", sub_label:String(auth.message || ""), pills:[auth.error ? {text:"Error", tone:"warn"} : "Status"], forceTwoLine:true});
-        resetList(rows);
-      }
-    }, !!push);
-  }
-
-  async function setupLastfmAuthOpen(){
-    state.setupLastfmAuth = {message:"Starting Last.fm authorization...", error:false};
-    try{
-      const r = await fetch("/api/lastfm/auth/start", {method:"GET"});
-      const j = await r.json();
-      if(!j || !j.ok) throw new Error((j && j.error) ? j.error : "Last.fm auth start failed");
-      state.setupLastfmAuth = {token:String(j.token || ""), authUrl:String(j.auth_url || ""), message:"Approval page opened. Approve DebriPod, then finish authorization here.", error:false};
-      try{ if(j.auth_url) window.open(j.auth_url, "_blank", "noopener"); }catch(e){}
-    }catch(e){
-      state.setupLastfmAuth = {message:"Last.fm login failed: " + String(e && e.message ? e.message : e), error:true};
-    }
-    await viewSetupLastfmAuthPage(false);
-    return true;
-  }
-
-  async function setupLastfmAuthFinish(){
-    const auth = state.setupLastfmAuth || {};
-    if(!auth.token){
-      state.setupLastfmAuth = {message:"Open the approval page before finishing authorization.", error:true};
-      await viewSetupLastfmAuthPage(false);
-      return true;
-    }
-    try{
-      const r = await fetch("/api/lastfm/auth/finish", {
-        method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({token:auth.token})
-      });
-      const j = await r.json();
-      if(!j || !j.ok) throw new Error((j && j.error) ? j.error : "Last.fm auth finish failed");
-      state.setupLastfmAuth = {message:"Last.fm login complete.", error:false};
-      await viewSetupWizardPage("soulseek_lastfm", false);
-    }catch(e){
-      state.setupLastfmAuth = {token:auth.token, authUrl:auth.authUrl, message:"Last.fm login failed: " + String(e && e.message ? e.message : e), error:true};
-      await viewSetupLastfmAuthPage(false);
-    }
-    return true;
   }
 
   async function settingsPickPath(kind){
@@ -1705,11 +1637,22 @@ async function libDoSearch(engine, q){
     return {kind:"libinfo_action", label:notificationStatus === "enabled" ? "Disable task notifications" : "Enable task notifications", action:notificationStatus === "enabled" ? "disable_task_notifications" : "enable_task_notifications", notificationStatus:notificationStatus, pills:[notificationStatus.charAt(0).toUpperCase() + notificationStatus.slice(1)]};
   }
 
-  function lastfmAuthorizeRow(){
-    const lastfmPending = state.lastfmLoginAuth && state.lastfmLoginAuth.token;
-    return {kind:"libinfo_action", label:lastfmPending ? "Finish Last.fm authorization" : "Authorize Last.fm", sub_label:lastfmPending ? "Approve DebriPod in the opened Last.fm tab, then finish here." : "Open Last.fm approval after configuring its API credentials.", action:"lastfm_login", pills:[lastfmPending ? "Finish" : "Authorize"], forceTwoLine:true};
+  // Settings pages draw from the client cache first, which would show the old
+  // state right after connecting. This request always goes to the server.
+  async function lastfmConnection(){
+    try{ return await apiGet("/api/lastfm/status", {networkOnly:true, skipMirror:true}); }catch(e){}
+    const saved = (state.connectionStatus || {}).LASTFM_SESSION || {};
+    return {available:!!saved.available, enabled:!!saved.set, username:saved.username};
   }
 
+  // One row for the whole Last.fm connection: connect, waiting, or disconnect.
+  function lastfmAccountRow(connection){
+    const lf = connection || {};
+    if(lf.enabled) return {kind:"libinfo_action", label:"Disconnect Last.fm", sub_label:"Connected" + (lf.username ? " as " + lf.username : ""), action:"lastfm_disconnect", active:true, forceTwoLine:true};
+    if(!lf.available) return {kind:"libinfo_action", label:"Connect Last.fm", sub_label:"Not set up on this server yet", action:"lastfm_login", disabled:true, forceTwoLine:true};
+    if(state.lastfmLogin) return {kind:"libinfo_action", label:"Waiting for Last.fm", sub_label:"Approve it there, or select to reopen", action:"lastfm_login", forceTwoLine:true};
+    return {kind:"libinfo_action", label:"Connect Last.fm", sub_label:"Sign in to scrobble what you play", action:"lastfm_login", forceTwoLine:true};
+  }
 
   function glassElementLabel(key){
     const settings = cloneGlassElementSettings(uiSettings.liquidGlassElements);
@@ -1792,16 +1735,14 @@ async function libDoSearch(engine, q){
         const slUser = setupConfigured(status, "setup.soulseek_username_configured", false);
         const slPass = setupConfigured(status, "setup.soulseek_password_configured", false);
         const slDir = setupConfigured(status, "setup.soulseek_download_folder_configured", !!settings.SOULSEEK_DOWNLOAD_DIR);
-        const lfKey = setupConfigured(status, "setup.lastfm_api_key_configured", false);
-        const lfSecret = setupConfigured(status, "setup.lastfm_secret_configured", false);
-        const lfSession = setupConfigured(status, "setup.lastfm_session_configured", false);
+        const lastfm = setupPage === "soulseek_lastfm" ? await lastfmConnection() : {};
         const debrid = (status && status.debrid) || ((status && status.services) ? status.services.debrid : {}) || {};
         const activeProvider = String(debrid.active_provider || setup.debrid_provider || "");
         const providerRows = debrid.providers || {};
         const anyProviderConfigured = !!activeProvider || DEBRID_PROVIDER_ROWS.some(p=>providerRows[p.id] && providerRows[p.id].configured);
         const debridDir = setupConfigured(status, "setup.debrid_download_folder_configured", !!settings.DOWNLOAD_DIR);
         const toolsDone = !!ffmpeg.ok && !!ffprobe.ok && !!ytdlp.ok && youtubeFolderSet;
-        const soulLastDone = slUser && slPass && slDir && lfKey && lfSecret && lfSession;
+        const soulLastDone = slUser && slPass && slDir && (lastfm.enabled || !lastfm.available);
         if(setupPage === "library"){
           items.push({kind:"info", label:"Why this is required", sub_label:"DebriPod needs at least one local folder for initial library indexing. This enables local browsing, artwork palettes, playback history, and precomputed local audio analysis. You can add more folders later from Library settings.", pills:[setupRequiredPill(status, skipped)], forceTwoLine:true});
           if(!canEditLibraryFolders()) items.push({kind:"info", label:"Library folders are read-only on this device", sub_label:libraryFolderDesktopMessage(), forceTwoLine:true});
@@ -1820,15 +1761,12 @@ async function libDoSearch(engine, q){
           items.push({kind:"libinfo_action", label:"yt-dlp download folder", sub_label:setupDisplayPath(settings.YOUTUBE_DOWNLOAD_DIR), action:"setup_dir:YOUTUBE_DOWNLOAD_DIR:yt-dlp download folder:tools", pills:[youtubeFolderSet ? "Configured" : {text:"Missing", tone:"warn"}], forceTwoLine:true});
           items.push({kind:"libinfo_action", label:toolsDone ? "Finish tools" : "Skip tools", sub_label:toolsDone ? "Continue to Soulseek and Last.fm." : "Missing tools may limit thumbnails, metadata extraction, transcoding, compatibility conversion, downloads, and precompute.", action:toolsDone ? "setup_page:soulseek_lastfm" : "setup_page:skip_tools_confirm", pills:[toolsDone ? "Finish" : "Optional"], forceTwoLine:true});
         }else if(setupPage === "soulseek_lastfm"){
-          items.push({kind:"info", label:"Soulseek and Last.fm", sub_label:"Soulseek enables Soulseek search and downloads when credentials are configured. Last.fm enables scrobbling, loved track sync, and metadata actions after API credentials and authorization. Both are optional and can be configured later from Services settings.", pills:["Optional"], forceTwoLine:true});
+          items.push({kind:"info", label:"Soulseek and Last.fm", sub_label:"Soulseek enables Soulseek search and downloads when credentials are configured. Last.fm scrobbles what you play and syncs loved tracks once you sign in. Both are optional and can be configured later from Services settings.", pills:["Optional"], forceTwoLine:true});
           items.push({kind:"libinfo_action", label:"Soulseek username", sub_label:slUser ? "Configured" : "Missing", action:"setup_edit:SOULSEEK_USERNAME:Soulseek username:soulseek_lastfm", pills:[slUser ? "Configured" : {text:"Missing", tone:"warn"}]});
           items.push({kind:"libinfo_action", label:"Soulseek password", sub_label:slPass ? "Configured" : "Missing", action:"setup_secret:SOULSEEK_PASSWORD:Soulseek password:soulseek_lastfm", pills:[slPass ? "Configured" : {text:"Missing", tone:"warn"}]});
           items.push({kind:"libinfo_action", label:"Soulseek download folder", sub_label:setupDisplayPath(settings.SOULSEEK_DOWNLOAD_DIR), action:"setup_dir:SOULSEEK_DOWNLOAD_DIR:Soulseek download folder:soulseek_lastfm", pills:[slDir ? "Configured" : {text:"Missing", tone:"warn"}], forceTwoLine:true});
-          items.push({kind:"info", label:"Last.fm setup help", sub_label:"To use Last.fm, create or sign in to a Last.fm account, create an API application, then copy the API key and shared secret into DebriPod. After saving them, use the authorize row to create a session for scrobbling and loved track sync.", pills:["Help"], forceTwoLine:true});
-          items.push({kind:"libinfo_action", label:"Last.fm API key", sub_label:lfKey ? "Configured" : "Missing", action:"setup_secret:LASTFM_API_KEY:Last.fm API key:soulseek_lastfm", pills:[lfKey ? "Configured" : {text:"Missing", tone:"warn"}]});
-          items.push({kind:"libinfo_action", label:"Last.fm secret", sub_label:lfSecret ? "Configured" : "Missing", action:"setup_secret:LASTFM_API_SECRET:Last.fm secret:soulseek_lastfm", pills:[lfSecret ? "Configured" : {text:"Missing", tone:"warn"}]});
-          items.push({kind:"libinfo_action", label:"Last.fm session / authorize", sub_label:lfSession ? "Last.fm session is configured." : "Authorize after saving API key and secret.", action:"setup_lastfm_authorize", pills:[lfSession ? "Authorized" : "Authorize"], forceTwoLine:true});
-          items.push({kind:"libinfo_action", label:soulLastDone ? "Finish Soulseek and Last.fm" : "Skip Soulseek and Last.fm", sub_label:soulLastDone ? "Continue to Debrid." : "Skipping keeps these features unavailable until credentials, folders, and authorization are configured.", action:soulLastDone ? "setup_page:debrid" : "setup_page:skip_soulseek_lastfm_confirm", pills:[soulLastDone ? "Finish" : "Optional"], forceTwoLine:true});
+          items.push(lastfmAccountRow(lastfm));
+          items.push({kind:"libinfo_action", label:soulLastDone ? "Finish Soulseek and Last.fm" : "Skip Soulseek and Last.fm", sub_label:soulLastDone ? "Continue to Debrid." : "Skipping keeps these features unavailable until you set them up in Services settings.", action:soulLastDone ? "setup_page:debrid" : "setup_page:skip_soulseek_lastfm_confirm", pills:[soulLastDone ? "Finish" : "Optional"], forceTwoLine:true});
         }else if(setupPage === "debrid"){
           items.push({kind:"info", label:"Debrid", sub_label:"Choose one debrid provider for streaming and downloads. Only one provider can be active at a time.", forceTwoLine:true});
           const activeLabel = String(((providerRows[activeProvider] || {}).label) || activeProvider);
@@ -1846,7 +1784,7 @@ async function libDoSearch(engine, q){
           items.push({kind:"libinfo_action", label:"Skip and continue", action:"setup_skip_tools_confirmed", pills:["Skipped"]});
           items.push({kind:"libinfo_action", label:"Go back", action:"setup_page:tools"});
         }else if(setupPage === "skip_soulseek_lastfm_confirm"){
-          items.push({kind:"info", label:"Skip Soulseek and Last.fm?", sub_label:"Soulseek search/downloads remain unavailable until credentials and folders are configured. Scrobbling, loved track sync, and Last.fm metadata actions remain unavailable until credentials and authorization are configured.", pills:["Optional"], forceTwoLine:true});
+          items.push({kind:"info", label:"Skip Soulseek and Last.fm?", sub_label:"Soulseek search/downloads remain unavailable until credentials and folders are configured. Scrobbling and loved track sync remain unavailable until you connect Last.fm.", pills:["Optional"], forceTwoLine:true});
           items.push({kind:"libinfo_action", label:"Skip and continue", action:"setup_skip_soulseek_lastfm_confirmed", pills:["Skipped"]});
           items.push({kind:"libinfo_action", label:"Go back", action:"setup_page:soulseek_lastfm"});
         }else if(setupPage === "skip_debrid_confirm"){
@@ -2108,9 +2046,6 @@ async function libDoSearch(engine, q){
     USER_ALLOWED_FOLDERS:"Paths that non-owner users may use for library and download folders.",
     SOULSEEK_USERNAME:"Your Soulseek account name.",
     SOULSEEK_PASSWORD:"Your Soulseek account password.",
-    LASTFM_API_KEY:"Last.fm API key, from last.fm/api.",
-    LASTFM_API_SECRET:"Last.fm API secret, from last.fm/api.",
-    LASTFM_SESSION_KEY:"Last.fm session created by Authorize Last.fm. Plays are scrobbled to this account.",
     YTDLP_CMD:"Command used to run yt-dlp for YouTube search, streaming and downloads.",
     FFMPEG_PATH:"ffmpeg converts and streams audio and video.",
     FFPROBE_PATH:"ffprobe reads codec, duration and bitrate from media files.",
@@ -2141,7 +2076,7 @@ async function libDoSearch(engine, q){
     ALLDEBRID_BASE:"AllDebrid API address. Change only for a proxy or mirror.",
     PREMIUMIZE_BASE:"Premiumize API address. Change only for a proxy or mirror.",
     TORBOX_BASE:"TorBox API address. Change only for a proxy or mirror.",
-    LASTFM_CALLBACK_URL:"Address Last.fm returns to after you approve DebriPod. Empty uses Last.fm's default.",
+    LASTFM_SIGNER_URL:"Server that signs Last.fm requests, so users can connect without an API key. Empty uses DebriPod's own.",
     LASTFM_API_ROOT:"Last.fm API address.",
     LASTFM_REQUEST_TIMEOUT_SECONDS:"How long to wait for Last.fm before giving up.",
     ENABLE_MCP:"Turns on the MCP server so AI clients can search and control DebriPod.",
@@ -2172,7 +2107,7 @@ async function libDoSearch(engine, q){
     YTDLP_CMD:"A command on PATH or a full path to yt-dlp",
     YOUTUBE_WEB_BASE:"A web address (https://…)",
     RD_BASE:"A web address (https://…)", ALLDEBRID_BASE:"A web address (https://…)", PREMIUMIZE_BASE:"A web address (https://…)", TORBOX_BASE:"A web address (https://…)",
-    LASTFM_CALLBACK_URL:"A web address, or empty", LASTFM_API_ROOT:"A web address (https://…)",
+    LASTFM_SIGNER_URL:"A web address (https://…), or empty", LASTFM_API_ROOT:"A web address (https://…)",
     MCP_PROTOCOL_VERSION:"A version date, e.g. 2025-03-26",
     YOUTUBE_STREAM_CACHE_SUBDIR:"A folder name",
     YOUTUBE_REQUEST_HEADERS:"A JSON object of header names to values"
@@ -2195,6 +2130,7 @@ async function libDoSearch(engine, q){
     set_text_opacity:"Base opacity for text and symbols.",
     full_reindex:"Rebuilds every library folder, artwork palette, audio analysis and client sync data. Can take a long time.",
     lastfm_login:"Connects your Last.fm account so your plays are scrobbled.",
+    lastfm_disconnect:"Stops scrobbling and signs DebriPod out of your Last.fm account. Your scrobbles stay on Last.fm.",
     enable_task_notifications:"Sends a notification when a download finishes.",
     disable_task_notifications:"Sends a notification when a download finishes."
   };
@@ -2283,10 +2219,9 @@ async function libDoSearch(engine, q){
       panel.options = panelOptions(["Enabled", "Disabled"], status === "enabled" ? "Enabled" : "Disabled");
       if(status === "blocked") panel.note = "Notifications are blocked in this browser's settings.";
       if(status === "unavailable") panel.note = "This browser can't show notifications. On iPhone, add DebriPod to the Home Screen first.";
-    }else if(action === "lastfm_login"){
-      const lf = (state.connectionStatus || {}).LASTFM_SESSION || {};
-      panel.current = lf.set ? ("Connected" + (lf.username ? " as " + lf.username : "")) : "Not connected";
-      panel.note = "Needs the Last.fm API key and secret first.";
+    }else if(action === "lastfm_login" || action === "lastfm_disconnect"){
+      panel.current = action === "lastfm_disconnect" ? String(item.sub_label || "Connected") : "Not connected";
+      if(item.disabled) panel.note = state.serverControlsOwner ? "Add a signing server under Limits and ports first." : "The owner of this server has to set it up first.";
       return Object.assign(panel, {description:description});
     }else if(kind === "set_visualizer_response"){
       description = "How strongly the visualizer's " + field + " follows the music's " + key + ".";
@@ -2595,8 +2530,12 @@ async function libDoSearch(engine, q){
     }
     switch(action){
       case "lastfm_login":
-        await startLastfmLoginFlow();
-        await viewSettingsCategory("services", false);
+        await startLastfmLogin();
+        await refreshLastfmRow();
+        return true;
+      case "lastfm_disconnect":
+        await disconnectLastfm();
+        await refreshLastfmRow();
         return true;
       case "about_menu":
         await viewLibAbout(true);
@@ -2664,14 +2603,6 @@ async function libDoSearch(engine, q){
       }
       case "setup_remove_library_folder_cancel":
         await viewSetupWizardPage((state.current && state.current.setupReturnPage) || "library", false);
-        return true;
-      case "setup_lastfm_authorize":
-        await viewSetupLastfmAuthPage(true);
-        return true;
-      case "setup_lastfm_auth_open":
-        return await setupLastfmAuthOpen();
-      case "setup_lastfm_auth_finish":
-        return await setupLastfmAuthFinish();
         return true;
       case "setup_skip_tools_confirmed":
         return await setupSkipMany(["ffmpeg", "ffprobe", "ytdlp", "youtube"], "soulseek_lastfm");

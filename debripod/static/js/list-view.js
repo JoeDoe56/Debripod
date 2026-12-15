@@ -1570,45 +1570,111 @@ function vibeTick(){
 // ===== library actions (reindex, last.fm auth, forced fullscreen) =====
 
 
-  async function startLastfmLoginFlow(){
-    const pending = state.lastfmLoginAuth || null;
-    if(pending && pending.token){
-      try{
-        const r2 = await fetch("/api/lastfm/auth/finish", {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({token: pending.token})
-        });
-        const j2 = await r2.json();
-        if(!j2 || !j2.ok) throw new Error((j2 && j2.error) ? j2.error : "Last.fm auth finish failed");
-        state.lastfmLoginAuth = null;
-        reportUiStatus("Last.fm login complete.", "ok");
-        return true;
-      }catch(e){
-        reportUiStatus("Last.fm login failed: " + (e && e.message ? e.message : String(e)), "warn");
-        return false;
-      }
-    }
+  const LASTFM_POLL_MS = 3000;
+  const LASTFM_POLL_WINDOW_MS = 10 * 60 * 1000;
 
-    try{
-      const r = await fetch("/api/lastfm/auth/start", {method: "GET"});
-      const j = await r.json();
-      if(!j || !j.ok){
-        throw new Error((j && j.error) ? j.error : "Last.fm auth start failed");
-      }
-      state.lastfmLoginAuth = {token:j.token, authUrl:j.auth_url};
-    }catch(e){
-      reportUiStatus("Last.fm login failed: " + (e && e.message ? e.message : String(e)), "warn");
-      return false;
-    }
+  // Redraw the page that shows the Last.fm row, if it is still open.
+  async function refreshLastfmRow(){
+    const cur = state.current || {};
+    if(cur.kind === "settings_category" && cur.category === "services") await viewSettingsCategory("services", false);
+    else if(cur.kind === "setupwizard" && cur.setupPage === "soulseek_lastfm") await viewSetupWizardPage("soulseek_lastfm", false);
+  }
 
+  function stopLastfmLogin(){
+    const login = state.lastfmLogin;
+    state.lastfmLogin = null;
+    if(login) clearTimeout(login.timer || 0);
+  }
+
+  // Asks whether the login was approved yet. Repeats until it is approved,
+  // fails, times out, or a newer login replaces it.
+  async function pollLastfmLogin(login){
+    if(state.lastfmLogin !== login || login.busy) return;
+    clearTimeout(login.timer || 0);
+    if(Date.now() >= login.expires){
+      stopLastfmLogin();
+      reportUiStatus("Last.fm sign-in timed out. Select Connect Last.fm to try again.", "warn");
+      await refreshLastfmRow();
+      return;
+    }
+    login.busy = true;
+    let reply = null;
     try{
-      if(state.lastfmLoginAuth.authUrl){
-        window.open(state.lastfmLoginAuth.authUrl, "_blank", "noopener");
-      }
+      const r = await fetch("/api/lastfm/auth/finish", {
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({token:login.token})
+      });
+      reply = await r.json();
     }catch(e){}
-    reportUiStatus("Approve DebriPod in the Last.fm tab, then select Finish Last.fm authorization here.", "ok");
-    return false;
+    login.busy = false;
+    if(state.lastfmLogin !== login) return;
+    // A dropped connection is not an answer; only a real reply ends the login.
+    if(!reply || reply.pending){
+      login.timer = setTimeout(()=>{ pollLastfmLogin(login); }, LASTFM_POLL_MS);
+      return;
+    }
+    stopLastfmLogin();
+    if(reply.ok){
+      state.lastfmEnabled = true;
+      reportUiStatus("Connected to Last.fm" + (reply.username ? " as " + reply.username : "") + ".", "ok");
+    }else{
+      reportUiStatus(String(reply.error || "Last.fm sign-in failed."), "warn");
+    }
+    await refreshLastfmRow();
+  }
+
+  // Timers pause while a phone shows the Last.fm page, so check on return.
+  document.addEventListener("visibilitychange", ()=>{
+    if(!document.hidden && state.lastfmLogin) pollLastfmLogin(state.lastfmLogin);
+  });
+
+  let lastfmLoginTappedAt = 0;
+  async function startLastfmLogin(){
+    // One tap on a list row can arrive twice (row and list both handle it), and
+    // a second run would open another window with a different token.
+    const now = Date.now();
+    if(now - lastfmLoginTappedAt < 700) return;
+    lastfmLoginTappedAt = now;
+    const waiting = state.lastfmLogin;
+    if(waiting && Date.now() < waiting.expires){
+      window.open(waiting.url, "_blank", "noopener");
+      pollLastfmLogin(waiting);
+      return;
+    }
+    stopLastfmLogin();
+    // Browsers only allow a popup straight from the tap, so open it before
+    // asking the server for the address. An installed iPhone app would show a
+    // blank page that way, so there it opens once the address is known.
+    const installed = !!(navigator.standalone || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches));
+    const popup = installed ? null : window.open("about:blank", "_blank");
+    try{ if(popup) popup.opener = null; }catch(e){}
+    let reply = null;
+    try{ reply = await (await fetch("/api/lastfm/auth/start")).json(); }catch(e){}
+    if(!reply || !reply.ok || !reply.auth_url){
+      try{ if(popup) popup.close(); }catch(e){}
+      reportUiStatus(String((reply && reply.error) || "Could not start the Last.fm sign-in."), "warn");
+      return;
+    }
+    const login = state.lastfmLogin = {token:String(reply.token || ""), url:String(reply.auth_url), expires:Date.now() + LASTFM_POLL_WINDOW_MS, timer:0, busy:false};
+    let opened = popup;
+    if(popup) popup.location.replace(login.url);
+    else opened = window.open(login.url, "_blank");
+    try{ if(opened && !popup) opened.opener = null; }catch(e){}
+    login.timer = setTimeout(()=>{ pollLastfmLogin(login); }, LASTFM_POLL_MS);
+    reportUiStatus(opened ? "Approve DebriPod in the Last.fm window." : "The Last.fm window was blocked. Select the row again to open it.", opened ? "ok" : "warn");
+  }
+
+  async function disconnectLastfm(){
+    stopLastfmLogin();
+    let reply = null;
+    try{ reply = await (await fetch("/api/lastfm/disconnect", {method:"POST"})).json(); }catch(e){}
+    if(!reply || !reply.ok){
+      reportUiStatus("Could not disconnect Last.fm.", "warn");
+      return;
+    }
+    state.lastfmEnabled = false;
+    reportUiStatus("Disconnected from Last.fm.", "ok");
   }
 
   async function forceFullscreenOn(){

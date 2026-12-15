@@ -115,12 +115,10 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {'APP_NAME': 'DebriPod',
  'SOULSEEK_SEARCH_IDLE_STOP_SEC': 2.5,
  'SOULSEEK_SEARCH_HARD_MAX_SEC': 60,
  'AIOSLSK_LOGGING_ENABLED': False,
- 'LASTFM_API_KEY': '',
- 'LASTFM_API_SECRET': '',
  'LASTFM_SESSION_KEY': '',
  'LASTFM_USERNAME': '',
  'LASTFM_SESSION_UPDATED': 0,
- 'LASTFM_CALLBACK_URL': '',
+ 'LASTFM_SIGNER_URL': '',
  'LASTFM_API_ROOT': 'https://ws.audioscrobbler.com/2.0/',
  'LASTFM_REQUEST_TIMEOUT_SECONDS': 12,
  'LIBRARY_FOLDERS': [],
@@ -136,8 +134,6 @@ SECRET_SETTING_KEYS = {
     "TORBOX_API_KEY",
     "SOULSEEK_USERNAME",
     "SOULSEEK_PASSWORD",
-    "LASTFM_API_KEY",
-    "LASTFM_API_SECRET",
     "LASTFM_SESSION_KEY",
 }
 
@@ -146,7 +142,7 @@ SECRET_SETTING_KEYS = {
 # the owner; all other known application settings are per-user.
 SERVER_SETTING_KEYS = frozenset({
     "RD_BASE", "ALLDEBRID_BASE", "PREMIUMIZE_BASE", "TORBOX_BASE",
-    "YOUTUBE_WEB_BASE", "LASTFM_API_ROOT", "LASTFM_CALLBACK_URL",
+    "YOUTUBE_WEB_BASE", "LASTFM_API_ROOT", "LASTFM_SIGNER_URL",
     "FFMPEG_PATH", "FFPROBE_PATH", "YTDLP_CMD", "USER_ALLOWED_FOLDERS",
 })
 DEVICE_SETTING_KEYS = frozenset(DEFAULT_UI_APP_SETTINGS)
@@ -423,6 +419,33 @@ def adopt_global_secrets_for_owner(user_id: str) -> list[str]:
         except Exception:
             continue
     return adopted
+
+
+def retire_user_lastfm_credentials(user_id: str) -> bool:
+    """Remove a personal Last.fm API key and secret saved by older releases.
+
+    Requests are now signed by the signing server with DebriPod's own key. A
+    Last.fm session only works with the key that created it, so the session
+    made with the old key goes too and the user connects again.
+    """
+    scope = str(user_id or "").strip()
+    if not scope:
+        return False
+    try:
+        saved = saved_status(scope)
+        old = [key for key in ("LASTFM_API_KEY", "LASTFM_API_SECRET") if (saved.get(key) or {}).get("saved")]
+        if not old:
+            return False
+        # The session goes first: if the keyring fails partway, the old key is
+        # still marked as saved and the next start tries again.
+        for key in ("LASTFM_SESSION_KEY", *old):
+            set_secret(scope, key, "")
+    except Exception:
+        return False
+    stored = settings_repository.load(scope)
+    stored.update({"LASTFM_USERNAME": "", "LASTFM_SESSION_UPDATED": 0})
+    settings_repository.save(stored, scope)
+    return True
 
 
 def ensure_app_settings(
