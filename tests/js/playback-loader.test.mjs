@@ -173,7 +173,7 @@ test("cold first playback starts before the following decode completes",async()=
   };
   c.apiGet=async()=>({title:"one"});c.currentPlaybackNavContext=()=>({kind:"metalist"});
   for(const name of ["wireAudio","buildPlaybackSessionUpdate","loadVisualizerAnalysisForTrack","finishVisualizerTrackTransition","updateNowPlayingDisplay","updateMediaSession","syncMediaSessionControls","lastfmOnTrack","syncMediaSessionPosition","renderInfoPillLabels"])c[name]=()=>{};
-  c.playbackMaybePost=()=>{};c.setInterval=()=>1;c.clearInterval=()=>{};
+  c.openNowPlayingExplicit=()=>{};c.playbackMaybePost=()=>{};c.setInterval=()=>1;c.clearInterval=()=>{};
   const started=await c.startGaplessAudioFromItem(item,[item,next],0,false,0,0);
   assert.equal(started,true);
   assert.deepEqual(events,["start:one"]);
@@ -220,4 +220,36 @@ test("a superseded slow decode cannot start a stale native fallback",async()=>{
   const started=await c.startGaplessAudioFromItem(item,[item,next],0,false,0,{onSlowStart:async()=>{callbackCount++;return true;}});
   assert.equal(started,true);
   assert.equal(callbackCount,0);
+});
+
+test("starting from another list cancels the playing engine's queued next track", async () => {
+  const c = loadLoader();
+  c.AbortController = AbortController;
+  const cancelled = [];
+  const scheduled = [];
+  let snap = null;
+  const media = {__gapless:true,paused:false,currentTime:0,duration:5,setTransportLevel(){},addEventListener(){},tick(){}};
+  const a1 = {root:{id:"r"},rel:"a1",media:"audio"}, a2 = {root:{id:"r"},rel:"a2",media:"audio"};
+  const b1 = {root:{id:"r"},rel:"b1",media:"audio"}, b2 = {root:{id:"r"},rel:"b2",media:"audio"};
+  c.state = {preloadEnabled:true,gaplessEnabled:true,playlist:[b1,b2],playIndex:0,playbackSession:{}};
+  c.audioMain = c.activeAudio = {pause(){},removeAttribute(){},load(){},play(){}};
+  c.window.DebriPod.gaplessAudio = {supported:()=>true,decode:async()=>({duration:5}),resumeContext:async()=>true,
+    takePrestarted:()=>false,media,
+    start:(it)=>{snap={key:c.gaplessItemKey(it),item:it,position:0,duration:5,playing:true};return true;},
+    snapshot:()=>snap,scheduleNext(it){scheduled.push(it.rel);},stop(){snap=null;},cancelNext(){cancelled.push("cancel");}};
+  c.apiGet = async()=>({title:"x"});
+  c.currentPlaybackNavContext = ()=>({kind:"metalist"});
+  for(const name of ["wireAudio","buildPlaybackSessionUpdate","loadVisualizerAnalysisForTrack","finishVisualizerTrackTransition","updateNowPlayingDisplay","updateMediaSession","syncMediaSessionControls","lastfmOnTrack","syncMediaSessionPosition","renderInfoPillLabels"])c[name]=()=>{};
+  c.openNowPlayingExplicit=()=>{};c.playbackMaybePost=()=>{};c.setInterval=()=>1;c.clearInterval=()=>{};
+  c.updateGaplessUi=()=>{};c.startGaplessUiTimer=()=>{};c.npSeek=null;c.npSeekDragging=false;c.seekMode=false;
+  // Album A is playing with a next track (a2) prepared.
+  snap={key:c.gaplessItemKey(a1),item:a1,position:0,duration:5,playing:true};
+  c.state.playlist=[a1,a2];c.state.playIndex=0;
+  const preNonce = c.preloadRequestNonce;
+  // Start b1 from album B: the queued next of A must be cancelled and the in-flight preload invalidated.
+  c.state.playlist=[b1,b2];c.state.playIndex=0;
+  assert.equal(await c.startGaplessAudioFromItem(b1,[b1,b2],0,true,0,{}),true);
+  assert.ok(cancelled.length >= 1, "playing engine next must be cancelled");
+  assert.ok(c.preloadRequestNonce > preNonce, "in-flight next preload must be invalidated");
+  assert.ok(!scheduled.includes("a2"), "album A's next must not be scheduled after the switch");
 });

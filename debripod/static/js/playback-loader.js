@@ -346,6 +346,10 @@ async function startGaplessAudioFromItem(item, playlist, index, forceShow, resum
   try{
     const prestarted=api.takePrestarted(item);
     if(!prestarted){
+      // A start from another list (or a new item) owns the next slot: drop the
+      // queued next of the engine that was playing, and any in-flight preload.
+      preloadRequestNonce++;
+      try{ if(playing && playing.cancelNext) playing.cancelNext(); }catch(e){}
       retainGaplessBuffers([item,next]);
       const slowStart = origin && typeof origin.onSlowStart === "function" ? origin.onSlowStart : null;
       // Native-first (iPhone/iPad/Mac): the element starts the track at once.
