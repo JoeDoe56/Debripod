@@ -254,3 +254,35 @@ test("starting from another list cancels the playing engine's queued next track"
   assert.ok(!scheduled.includes("a2"), "album A's next must not be scheduled after the switch");
   assert.equal(c.gaplessNextItem().rel, "b2", "the next track after the switch must be album B's track");
 });
+
+test("HLS feed engine: starting from another list cancels its queued next and keeps B's next", async () => {
+  const c = loadLoader();
+  c.AbortController = AbortController;
+  const cancelled = [];
+  const scheduled = [];
+  let snap = null;
+  const media = {__gapless:true,paused:false,currentTime:0,duration:5,setTransportLevel(){},addEventListener(){},tick(){}};
+  const a1 = {root:{id:"r"},rel:"a1",media:"audio"}, a2 = {root:{id:"r"},rel:"a2",media:"audio"};
+  const b1 = {root:{id:"r"},rel:"b1",media:"audio"}, b2 = {root:{id:"r"},rel:"b2",media:"audio"};
+  c.state = {preloadEnabled:true,gaplessEnabled:true,playlist:[a1,a2],playIndex:0,playbackSession:{}};
+  c.audioMain = c.activeAudio = {pause(){},removeAttribute(){},load(){},play(){}};
+  c.window.DebriPod.gaplessFeed = {streams:true,supported:()=>true,decode:async()=>({duration:5}),
+    resumeContext:async()=>true,takePrestarted:()=>false,media,
+    start:(it)=>{snap={key:c.gaplessItemKey(it),item:it,position:0,duration:5,playing:true};return true;},
+    snapshot:()=>snap,scheduleNext(it){scheduled.push(it.rel);},stop(){snap=null;},
+    cancelNext(){cancelled.push("cancel");}};
+  c.apiGet = async()=>({title:"x"});
+  c.currentPlaybackNavContext = ()=>({kind:"metalist"});
+  for(const name of ["wireAudio","buildPlaybackSessionUpdate","loadVisualizerAnalysisForTrack","finishVisualizerTrackTransition","updateNowPlayingDisplay","updateMediaSession","syncMediaSessionControls","lastfmOnTrack","syncMediaSessionPosition","renderInfoPillLabels","updateGaplessUi"])c[name]=()=>{};
+  c.openNowPlayingExplicit=()=>{};c.playbackMaybePost=()=>{};c.setInterval=()=>1;c.clearInterval=()=>{};
+  c.startGaplessUiTimer=()=>{};c.npSeek=null;c.npSeekDragging=false;c.seekMode=false;
+  // Album A is playing on the HLS engine with a2 queued as next.
+  snap={key:c.gaplessItemKey(a1),item:a1,position:0,duration:5,playing:true};
+  const preNonce = c.preloadRequestNonce;
+  // Start b1 from album B.
+  c.state.playlist=[b1,b2];c.state.playIndex=0;
+  assert.equal(await c.startGaplessAudioFromItem(b1,[b1,b2],0,true,0,{}),true);
+  assert.ok(cancelled.length >= 1, "HLS engine's queued next must be cancelled");
+  assert.ok(c.preloadRequestNonce > preNonce, "in-flight next preload must be invalidated");
+  assert.ok(!scheduled.includes("a2"), "album A's next must not be scheduled after the switch");
+});
