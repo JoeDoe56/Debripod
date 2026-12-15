@@ -249,7 +249,7 @@
         {key:"SOULSEEK_PASSWORD", label:"Soulseek password", type:"secret", value:s.SOULSEEK_PASSWORD, sub_label: slsk.set ? (slsk.connected ? "Soulseek is connected for this account." : "Soulseek is configured but not connected. Check username, password, and listening port in Services.") : "Set username and password to connect Soulseek for this account."},
         {key:"LASTFM_API_KEY", label:"Last.fm API key", type:"secret", value:s.LASTFM_API_KEY},
         {key:"LASTFM_API_SECRET", label:"Last.fm secret", type:"secret", value:s.LASTFM_API_SECRET},
-        {key:"LASTFM_SESSION_KEY", label:"Last.fm session key", type:"secret", value:s.LASTFM_SESSION_KEY, sub_label: lf.set ? ("Last.fm session is set for this account" + (lf.username ? (": " + lf.username) : ".")) : "Last.fm is not configured. Add API credentials or skip Last.fm features.", advanced:true},
+        {key:"LASTFM_SESSION_KEY", label:"Last.fm session key", type:"secret", value:s.LASTFM_SESSION_KEY, sub_label: lf.set ? ("Last.fm session is set for this account" + (lf.username ? (": " + lf.username) : ".")) : "Last.fm is not configured. Add API credentials or skip Last.fm features."},
         {key:"YTDLP_CMD", label:"yt-dlp command", type:"text", value:s.YTDLP_CMD},
         {key:"FFMPEG_PATH", label:"ffmpeg", type:"tool_path", value:s.FFMPEG_PATH, tool:"ffmpeg", toolStatus:ffmpeg, sub_label: ffmpeg.ok ? ("Detected: " + (ffmpeg.found || "ffmpeg")) : "ffmpeg was not found."},
         {key:"FFPROBE_PATH", label:"ffprobe", type:"tool_path", value:s.FFPROBE_PATH, tool:"ffprobe", toolStatus:ffprobe, sub_label: ffprobe.ok ? ("Detected: " + (ffprobe.found || "ffprobe")) : (ffprobe.install_hint || "Install ffprobe or set a path.")}
@@ -2299,6 +2299,10 @@ async function libDoSearch(engine, q){
         if(kind === "set_video_ambient" && key === "sampleFps") unit = "FPS";
         if(kind === "set_glass_quality" && key === "glassInteractionFps") unit = "FPS";
         panel.range = panelRange(numeric.rangeMeta, unit);
+        // Rows that show a percentage get their range in percent too.
+        if(panel.range && /%$/.test(current) && !unit && Math.abs(panel.range.max) <= 4){
+          panel.range = {min:Math.round(panel.range.min * 100), max:Math.round(panel.range.max * 100), step:Math.max(1, Math.round(panel.range.step * 100)), unit:"%"};
+        }
       }
     }
     if(action === "set_info_pill_dark_multiplier" || action === "set_info_pill_light_multiplier") panel.note = "Not applied anywhere in this build, so changing it has no visible effect.";
