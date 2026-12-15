@@ -1213,7 +1213,9 @@
       updateListItemsInPlace(nextItems, {animate:true, selectionIndex:state.sel, reason:"search results"});
       return;
     }
-    replaceListItems(nextItems, {animate:true, preserveSelection:false, preserveScroll:true, selectionIndex:state.sel, reason:"search results"});
+    const pageSwap = !!(state.current && !state.current._dpFilled);
+    if(state.current) state.current._dpFilled = true;
+    replaceListItems(nextItems, {animate:true, preserveSelection:false, preserveScroll:true, selectionIndex:state.sel, reason:"search results", pageSwap:pageSwap});
 
     if(!preserveSel && restoreScroll != null && libList){
       const top = Math.max(0, restoreScroll);
@@ -1242,6 +1244,7 @@
       kind:"libsearch",
       label:"Search",
       load: async function(){
+        if(state.current) state.current._dpFilled = false; // each entry (also Back) gets the page swap
         libControlsHide();
         // keep existing query/filter text; list rows handle editing/focus
         state.libSearch.engine = state.libSearch.engine || "";
@@ -1257,6 +1260,7 @@ async function viewLibTasks(push){
     kind:"libtasks",
     label:"Tasks",
     load: async function(){
+      if(state.current) state.current._dpFilled = false; // each entry (also Back) gets the page swap
       libControlsHide();
       try{
         const js = await apiGet("/api/tasks");
@@ -1335,7 +1339,9 @@ function libTasksRefreshList(preserveSel){
     updateListItemsInPlace(nextItems, {animate:true, selectionIndex:state.sel, reason:"task list"});
     return;
   }
-  replaceListItems(nextItems, {animate:true, preserveSelection:false, preserveScroll:true, selectionIndex:state.sel, reason:"task list"});
+  const pageSwap = !!(state.current && !state.current._dpFilled);
+  if(state.current) state.current._dpFilled = true;
+  replaceListItems(nextItems, {animate:true, preserveSelection:false, preserveScroll:true, selectionIndex:state.sel, reason:"task list", pageSwap:pageSwap});
 
   if(!preserveSel && restoreScroll != null && libList){
     const top = Math.max(0, restoreScroll);

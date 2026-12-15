@@ -298,6 +298,18 @@
 
   function replaceListItems(nextItems, options){
     const opts = Object.assign({preserveSelection:true, preserveScroll:true, reason:"list update"}, options || {});
+    // A page's first fill (search, tasks) swaps the whole list like resetList does, so entering
+    // those pages gets the same page transition as every other page instead of a row mutation.
+    const overlays = window.LiquidGlassOverlays;
+    if(opts.pageSwap && !replaceListItems._dpSwapping && libList && libList.childElementCount && overlays && typeof overlays.replace === "function"){
+      let ran = false, result;
+      replaceListItems._dpSwapping = true;
+      try{ if(typeof suspendLibSelectionVisual === "function") suspendLibSelectionVisual(); }catch(e){}
+      try{ replaceListAnimated(overlays, ()=>{ ran = true; result = replaceListItems(nextItems, Object.assign({}, opts, {pageSwap:false})); }, {still:true}); }
+      catch(e){}
+      finally{ replaceListItems._dpSwapping = false; }
+      if(ran) return result;
+    }
     const previous = Array.isArray(state.items) ? state.items : [];
     const next = Array.isArray(nextItems) ? nextItems.slice() : [];
     let changedRows = Math.abs(previous.length - next.length);
