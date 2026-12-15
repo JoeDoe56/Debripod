@@ -252,4 +252,5 @@ test("starting from another list cancels the playing engine's queued next track"
   assert.ok(cancelled.length >= 1, "playing engine next must be cancelled");
   assert.ok(c.preloadRequestNonce > preNonce, "in-flight next preload must be invalidated");
   assert.ok(!scheduled.includes("a2"), "album A's next must not be scheduled after the switch");
+  assert.equal(c.gaplessNextItem().rel, "b2", "the next track after the switch must be album B's track");
 });
