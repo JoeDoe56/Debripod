@@ -242,17 +242,15 @@
         {key:"SOULSEEK_DOWNLOAD_DIR", label:"Soulseek folder", type:"directory", value:s.SOULSEEK_DOWNLOAD_DIR},
         {key:"YOUTUBE_DOWNLOAD_DIR", label:"YouTube folder", type:"directory", value:s.YOUTUBE_DOWNLOAD_DIR},
         {key:"USER_ALLOWED_FOLDERS", label:"Folders users may use", type:"csv_list", value:s.USER_ALLOWED_FOLDERS, ownerOnly:true, sub_label:"Non-owner users can only add library or download folders inside these paths."},
-        {key:"REPLACE_ORIGINAL", label:"Replace original", type:"bool", value:s.REPLACE_ORIGINAL, advanced:true}
+        {key:"REPLACE_ORIGINAL", label:"Replace original", type:"bool", value:s.REPLACE_ORIGINAL}
       ],
       services: [
-        {key:"DOWNLOAD_DIR", label:"Debrid folder", type:"directory", value:s.DOWNLOAD_DIR},
         {key:"SOULSEEK_USERNAME", label:"Soulseek username", type:"secret", value:s.SOULSEEK_USERNAME},
         {key:"SOULSEEK_PASSWORD", label:"Soulseek password", type:"secret", value:s.SOULSEEK_PASSWORD, sub_label: slsk.set ? (slsk.connected ? "Soulseek is connected for this account." : "Soulseek is configured but not connected. Check username, password, and listening port in Services.") : "Set username and password to connect Soulseek for this account."},
         {key:"LASTFM_API_KEY", label:"Last.fm API key", type:"secret", value:s.LASTFM_API_KEY},
         {key:"LASTFM_API_SECRET", label:"Last.fm secret", type:"secret", value:s.LASTFM_API_SECRET},
         {key:"LASTFM_SESSION_KEY", label:"Last.fm session key", type:"secret", value:s.LASTFM_SESSION_KEY, sub_label: lf.set ? ("Last.fm session is set for this account" + (lf.username ? (": " + lf.username) : ".")) : "Last.fm is not configured. Add API credentials or skip Last.fm features.", advanced:true},
         {key:"YTDLP_CMD", label:"yt-dlp command", type:"text", value:s.YTDLP_CMD},
-        {key:"YOUTUBE_DOWNLOAD_DIR", label:"YouTube folder", type:"directory", value:s.YOUTUBE_DOWNLOAD_DIR},
         {key:"FFMPEG_PATH", label:"ffmpeg", type:"tool_path", value:s.FFMPEG_PATH, tool:"ffmpeg", toolStatus:ffmpeg, sub_label: ffmpeg.ok ? ("Detected: " + (ffmpeg.found || "ffmpeg")) : "ffmpeg was not found."},
         {key:"FFPROBE_PATH", label:"ffprobe", type:"tool_path", value:s.FFPROBE_PATH, tool:"ffprobe", toolStatus:ffprobe, sub_label: ffprobe.ok ? ("Detected: " + (ffprobe.found || "ffprobe")) : (ffprobe.install_hint || "Install ffprobe or set a path.")}
       ],
@@ -260,12 +258,10 @@
         {key:"PRELOAD_NEXT_FOR_GAPLESS", label:"Preload next", type:"bool", value:s.PRELOAD_NEXT_FOR_GAPLESS},
         {key:"ENABLE_GAPLESS_PLAYBACK", label:"Enable gapless playback", type:"bool", value:s.ENABLE_GAPLESS_PLAYBACK, disabled:!s.PRELOAD_NEXT_FOR_GAPLESS, sub_label:s.PRELOAD_NEXT_FOR_GAPLESS ? "Plays the next track with no gap between them." : "Requires Preload next."},
         {key:"HLS_DATA_SAVING", label:"Data saving", type:"bool", value:(s.HLS_DATA_SAVING !== false), sub_label:(s.HLS_DATA_SAVING !== false) ? "Streams may drop to a lower quality when the connection is slow." : "Streams stay at a quality that loses nothing against the file (FLAC and WAV as ALAC, MP3 320 as AAC 320)."},
-        {key:"FFMPEG_PATH", label:"ffmpeg", type:"tool_path", value:s.FFMPEG_PATH, tool:"ffmpeg", toolStatus:ffmpeg, sub_label: ffmpeg.ok ? ("Detected: " + (ffmpeg.found || "ffmpeg")) : "ffmpeg was not found. Set the ffmpeg path in Playback settings.", advanced:true},
-        {key:"FFPROBE_PATH", label:"ffprobe", type:"tool_path", value:s.FFPROBE_PATH, tool:"ffprobe", toolStatus:ffprobe, sub_label: ffprobe.ok ? ("Detected: " + (ffprobe.found || "ffprobe")) : (ffprobe.install_hint || "Install ffprobe or set a path."), advanced:true}
       ],
       advanced: [
       {key:"PORT", label:"Port", type:"startup_number", value:startup.PORT, ownerOnly:true},
-      {key:"WHEEL_ROTATION_MAX_DEGREES", label:"Max wheel tilt", type:"number", value:(s.WHEEL_ROTATION_MAX_DEGREES == null ? 10 : s.WHEEL_ROTATION_MAX_DEGREES)},
+      {key:"WHEEL_ROTATION_MAX_DEGREES", label:"Wheel tilt max", type:"number", value:(s.WHEEL_ROTATION_MAX_DEGREES == null ? 10 : s.WHEEL_ROTATION_MAX_DEGREES)},
       {key:"RESULTS_PER_PAGE", label:"Results per page", type:"number", value:s.RESULTS_PER_PAGE},
       {key:"MAX_FILES_PER_TORRENT", label:"Max files per torrent", type:"number", value:s.MAX_FILES_PER_TORRENT},
       {key:"MAX_TORRENT_WAIT_SECONDS", label:"Max torrent wait", type:"number", value:s.MAX_TORRENT_WAIT_SECONDS},
@@ -306,25 +302,6 @@
       return groups.advanced.concat(groups.ui, groups.downloads, groups.services, groups.playback).filter(r => r && (!r.ownerOnly || canManageServer) && (r.advanced || groups.advanced.indexOf(r) >= 0));
     }
     return (groups[cat] || []).filter(r => r && !r.advanced);
-  }
-
-  async function viewSettings(push){
-    const view = {
-      kind:"settings",
-      label:"Settings",
-      load: async function(){
-        await settingsLoad();
-        resetList([
-          {kind:"settings_category", category:"ui", label:"Visualizer"},
-          {kind:"settings_library", label:"Library"},
-          {kind:"settings_category", category:"downloads", label:"Downloads"},
-          {kind:"settings_category", category:"services", label:"Services"},
-          {kind:"settings_category", category:"playback", label:"Playback"},
-          {kind:"settings_category", category:"advanced", label:"Advanced"}
-        ]);
-      }
-    };
-    await setView(view, !!push);
   }
 
   function reportUiStatus(message, tone){
@@ -549,8 +526,11 @@
             // visible secondary line.
             sub_label:activeProvider ? ("Connected to " + connectedLabel + " · Select to replace token") : "Not connected · Paste RealDebrid, AllDebrid, Torbox, or Premiumize token",
             active:!!activeProvider,
+            panel:{description:"API token from your debrid service. DebriPod detects which service it belongs to.", current:activeProvider ? ("Connected to " + connectedLabel) : "Not connected", accepts:"A Real Debrid, AllDebrid, TorBox or Premiumize token"},
             pills:[activeProvider ? {text:"Connected to " + connectedLabel, tone:"ok"} : {text:"Not connected", tone:"warn"}]
           });
+          rows.push(lastfmAuthorizeRow());
+          rows.push({kind:"libui_action", label:"Limits and ports", sub_label:"Soulseek, YouTube, Last.fm and debrid connection limits", action:"advanced_category:service_limits", pills:[String(advancedRowsForCategory("service_limits").length)], forceTwoLine:true});
           const slsk = services.soulseek || {};
           rows.push({kind:"info", label:"Soulseek status", sub_label:[slsk.connected ? "Connected" : "Not connected", slsk.listening_port != null ? ("Listening port " + slsk.listening_port) : "", slsk.obfuscated_port != null ? ("Obfuscated port " + slsk.obfuscated_port) : "", slsk.warning || "", slsk.error || ""].filter(Boolean).join("  "), forceTwoLine:true});
           const lastfm = services.lastfm || {};
@@ -558,6 +538,7 @@
           const youtube = services.youtube || {};
           rows.push({kind:"info", label:"YouTube status", sub_label:(youtube.tool && youtube.tool.ok) ? ("yt-dlp detected: " + String(youtube.tool.found || "yt-dlp")) : "yt-dlp was not found.", forceTwoLine:true});
         }
+        if(category === "downloads") rows.push(await taskNotificationRow());
         resetList(rows);
       }
     };
@@ -1658,11 +1639,37 @@ async function libDoSearch(engine, q){
     }, push);
   }
   
+  // Info root. About comes first; settings groups follow in daily-use order.
   async function viewLibInfo(push){
     showNowPlaying(false);
     await setView({
       kind:"libinfo",
       label:"Info",
+      load: async function(){
+        libControlsHide();
+        try{
+          await settingsLoad();
+        }catch(e){}
+        const items = [];
+        items.push({kind:"libinfo_action", label:"About", action:"about_menu"});
+        items.push({kind:"libinfo_action", label:"Playback", action:"settings_playback"});
+        items.push({kind:"libinfo_action", label:"Visualizer", action:"ui_settings_menu"});
+        items.push({kind:"libinfo_action", label:"Library", action:"settings_library"});
+        items.push({kind:"libinfo_action", label:"Downloads", action:"settings_downloads"});
+        items.push({kind:"libinfo_action", label:"Services", action:"settings_services"});
+        items.push({kind:"libinfo_action", label:"Account", action:"account_settings"});
+        items.push({kind:"libinfo_action", label:"Advanced", action:"settings_advanced"});
+        resetList(items);
+      }
+    }, push);
+  }
+
+  // About: version, where the server runs, and the control bindings.
+  async function viewLibAbout(push){
+    showNowPlaying(false);
+    await setView({
+      kind:"libinfo_about",
+      label:"About",
       load: async function(){
         libControlsHide();
         const items = [];
@@ -1680,29 +1687,22 @@ async function libDoSearch(engine, q){
         items.push({kind:"info", label:"Host and port", symbol:"network", pills: hp});
 
         items.push({kind:"libinfo_action", label:"Binds", action:"binds_menu"});
-
-        try{
-          await settingsLoad();
-        }catch(e){}
-
-        items.push({kind:"libinfo_action", label:"Account", action:"account_settings"});
-        let notificationStatus = "unavailable";
-        try{
-          if(window.DebriPod && DebriPod.pwaNotifications) notificationStatus = await DebriPod.pwaNotifications.status();
-        }catch(e){}
-        items.push({kind:"libinfo_action", label:notificationStatus === "enabled" ? "Disable task notifications" : "Enable task notifications", action:notificationStatus === "enabled" ? "disable_task_notifications" : "enable_task_notifications", pills:[notificationStatus.charAt(0).toUpperCase() + notificationStatus.slice(1)]});
-        items.push({kind:"libinfo_action", label:"Visualizer", action:"ui_settings_menu"});
-        items.push({kind:"libinfo_action", label:"Library", action:"settings_library"});
-        items.push({kind:"libinfo_action", label:"Downloads", action:"settings_downloads"});
-        items.push({kind:"libinfo_action", label:"Services", action:"settings_services"});
-        items.push({kind:"libinfo_action", label:"Playback", action:"settings_playback"});
-        items.push({kind:"libinfo_action", label:"Advanced", action:"settings_advanced"});
-        const lastfmPending = state.lastfmLoginAuth && state.lastfmLoginAuth.token;
-        items.push({kind:"libinfo_action", label:lastfmPending ? "Finish Last.fm authorization" : "Authorize Last.fm", sub_label:lastfmPending ? "Approve DebriPod in the opened Last.fm tab, then finish here." : "Open Last.fm approval after configuring its API credentials.", action:"lastfm_login", pills:[lastfmPending ? "Finish" : "Authorize"], forceTwoLine:true});
-
         resetList(items);
       }
     }, push);
+  }
+
+  async function taskNotificationRow(){
+    let notificationStatus = "unavailable";
+    try{
+      if(window.DebriPod && DebriPod.pwaNotifications) notificationStatus = await DebriPod.pwaNotifications.status();
+    }catch(e){}
+    return {kind:"libinfo_action", label:notificationStatus === "enabled" ? "Disable task notifications" : "Enable task notifications", action:notificationStatus === "enabled" ? "disable_task_notifications" : "enable_task_notifications", notificationStatus:notificationStatus, pills:[notificationStatus.charAt(0).toUpperCase() + notificationStatus.slice(1)]};
+  }
+
+  function lastfmAuthorizeRow(){
+    const lastfmPending = state.lastfmLoginAuth && state.lastfmLoginAuth.token;
+    return {kind:"libinfo_action", label:lastfmPending ? "Finish Last.fm authorization" : "Authorize Last.fm", sub_label:lastfmPending ? "Approve DebriPod in the opened Last.fm tab, then finish here." : "Open Last.fm approval after configuring its API credentials.", action:"lastfm_login", pills:[lastfmPending ? "Finish" : "Authorize"], forceTwoLine:true};
   }
 
 
@@ -1907,6 +1907,9 @@ async function libDoSearch(engine, q){
             items.push({kind:"libui_action", label:entry[1] + " " + channel, sub_label:"Direct visualizer response amount", action:"set_visualizer_response:" + entry[0] + ":" + channel, pills:[String(Math.round(Number((entry[2] || {})[channel] || 0) * 100)) + "%"], forceTwoLine:true, settingRow:true});
           });
         });
+        uiTuningRows().slice(6).forEach((row)=>{
+          items.push({kind:"libui_action", label:row.label, sub_label:"Info pill glass strength", action:row.action, pills:[String(row.value)], forceTwoLine:true, settingRow:true});
+        });
         const ambient = uiSettings.videoAmbient || {};
         items.push({kind:"libui_action", label:"Video ambient lighting", action:"toggle_video_ambient", pills:[ambient.enabled ? "On" : "Off"]});
         [["sampleFps", "Video ambient sample FPS", 1, 30, true], ["brightness", "Video ambient brightness", 0, 2], ["saturation", "Video ambient saturation", 0, 2], ["audioEnergyBrightness", "Video ambient audio brightness", 0, 2], ["smoothing", "Video ambient smoothing", 0, 0.99]].forEach((entry)=>{
@@ -1971,7 +1974,7 @@ async function libDoSearch(engine, q){
       {action:"set_center_bounce_amount", label:"Center bounce amount", value:uiSettings.centerBounceAmount},
       {action:"set_center_bounce_duration", label:"Center bounce duration", value:uiSettings.centerBounceDuration},
       {action:"set_center_bounce_overshoot", label:"Center bounce overshoot", value:uiSettings.centerBounceOvershoot},
-      {action:"set_wheel_click_tilt_amount", label:"Wheel click tilt amount", value:uiSettings.wheelClickTiltAmount},
+      {action:"set_wheel_click_tilt_amount", label:"Tilt on click", value:uiSettings.wheelClickTiltAmount},
       {action:"set_wheel_tilt_ramp_duration", label:"Wheel tilt ramp duration", value:uiSettings.wheelTiltRampDuration},
       {action:"set_wheel_tilt_release_duration", label:"Wheel tilt release duration", value:uiSettings.wheelTiltReleaseDuration},
       {action:"set_info_pill_dark_multiplier", label:"Info pill dark multiplier", value:uiSettings.infoPillDarkMultiplier},
@@ -1996,12 +1999,12 @@ async function libDoSearch(engine, q){
   function animationRows(){
     const fps = cloneAnimationFps(uiSettings.animationFps);
     const rows = [
-      {key:"selectedRow", label:"Selected row animations"},
-      {key:"wheelTilt", label:"Wheel tilt animations"},
-      {key:"libraryList", label:"Library list moving animation"},
-      {key:"infoPill", label:"Info pill animations"},
-      {key:"pathPill", label:"Path pill animations"},
-      {key:"rowInsertion", label:"Row insertion animations"}
+      {key:"selectedRow", label:"Selected row FPS"},
+      {key:"wheelTilt", label:"Wheel tilt FPS"},
+      {key:"libraryList", label:"Library list FPS"},
+      {key:"infoPill", label:"Info pill FPS"},
+      {key:"pathPill", label:"Path pill FPS"},
+      {key:"rowInsertion", label:"Row insertion FPS"}
     ].map((row)=>({
       kind:"libui_action",
       label:row.label,
@@ -2011,20 +2014,21 @@ async function libDoSearch(engine, q){
       forceTwoLine:true,
       settingRow:true
     }));
-    return rows.concat(uiTuningRows().slice(0, 6).map((row)=>({kind:"libui_action", label:row.label, sub_label:"Motion and timing", action:row.action, pills:[String(row.value)], forceTwoLine:true, settingRow:true})));
+    const motion = uiTuningRows().slice(0, 6).map((row)=>({kind:"libui_action", label:row.label, sub_label:"Motion and timing", action:row.action, pills:[String(row.value)], forceTwoLine:true, settingRow:true}));
+    const tiltMax = settingRowsForCategory("advanced").filter((row)=> row && row.key === "WHEEL_ROTATION_MAX_DEGREES").map(settingRowToListItem);
+    motion.splice(4, 0, ...tiltMax);
+    return rows.concat(motion);
   }
 
   function advancedCategoryLabels(){
     return {
       glass:"Glass",
-      text:"Text",
-      ui:"Visualizer",
       animations:"Animations",
       search:"Search",
-      downloads:"Downloads",
-      services:"Services",
-      playback:"Playback",
-      system:"System"
+      system:"System",
+      developer:"Developer",
+      mcp:"MCP",
+      service_limits:"Limits and ports"
     };
   }
 
@@ -2047,19 +2051,25 @@ async function libDoSearch(engine, q){
         items.push({kind:"libui_action", label:glassElementLabel(key), sub_label:"Dark ↔ transparent ↔ light", action:"set_glass_value:" + key + ":material", pills:glassElementSummary(key), forceTwoLine:true, settingRow:true});
       });
       items.push({kind:"libui_action", label:"Glass quality", sub_label:"Auto picks a level for this device and steps down if frames run slow", action:"cycle_glass_quality", pills:[glassQualitySummary()], forceTwoLine:true, settingRow:true});
-      items.push({kind:"libui_action", label:"Render scale", sub_label:"Glass backing-resolution scale", action:"set_glass_quality:glassRenderScale", pills:[String(Number(uiSettings.glassRenderScale || 1).toFixed(2)) + "x"], forceTwoLine:true, settingRow:true});
-      items.push({kind:"libui_action", label:"Frost samples", sub_label:"Deterministic frost kernel samples", action:"set_glass_quality:glassFrostSamples", pills:[String(Math.round(Number(uiSettings.glassFrostSamples || 8)))], forceTwoLine:true, settingRow:true});
-      items.push({kind:"libui_action", label:"Interaction glass FPS", action:"set_glass_quality:glassInteractionFps", pills:[String(normalizeAnimationFps(uiSettings.glassInteractionFps)) + " FPS"], forceTwoLine:true, settingRow:true});
-      return items;
+      items.push({kind:"libui_action", label:"Glass interaction FPS", action:"set_glass_quality:glassInteractionFps", pills:[String(normalizeAnimationFps(uiSettings.glassInteractionFps)) + " FPS"], forceTwoLine:true, settingRow:true});
+      return items.concat(textModeRows());
     }
-    if(cat === "ui"){
-      return uiTuningRows().slice(6).map((row)=>({kind:"libui_action", label:row.label, sub_label:"Visualizer tuning", action:row.action, pills:[String(row.value)], forceTwoLine:true, settingRow:true}))
-        .concat(settingRowsForCategory("advanced").filter((row)=> row && String(row.key || "").indexOf("TASKS_") === 0).map(settingRowToListItem));
+    if(cat === "developer"){
+      return settingRowsForCategory("advanced").filter((row)=>{
+        const key = String((row && row.key) || "");
+        return key === "AIOSLSK_LOGGING_ENABLED" || key === "POLL_INTERVAL_SECONDS" || key === "TASKS_POLL_MS";
+      }).map(settingRowToListItem).concat([
+        {kind:"libui_action", label:"Render scale", sub_label:"Glass backing-resolution scale", action:"set_glass_quality:glassRenderScale", pills:[String(Number(uiSettings.glassRenderScale || 1).toFixed(2)) + "x"], forceTwoLine:true, settingRow:true},
+        {kind:"libui_action", label:"Frost samples", sub_label:"Deterministic frost kernel samples", action:"set_glass_quality:glassFrostSamples", pills:[String(Math.round(Number(uiSettings.glassFrostSamples || 8)))], forceTwoLine:true, settingRow:true}
+      ]);
     }
-    if(cat === "text") return textModeRows();
+    if(cat === "mcp"){
+      const mcpKeys = new Set(["ENABLE_MCP", "MCP_TOKEN", "MCP_PROTOCOL_VERSION", "MCP_SEARCH_RESULT_LIMIT", "MCP_SSE_KEEPALIVE_SECONDS", "MCP_SESSION_TTL_SECONDS"]);
+      return settingRowsForCategory("advanced").filter((row)=> row && mcpKeys.has(String(row.key || ""))).map(settingRowToListItem);
+    }
     if(cat === "animations") return animationRows();
     if(cat === "system"){
-      const systemKeys = new Set(["PORT", "ENABLE_MCP", "MCP_TOKEN", "MCP_PROTOCOL_VERSION", "MCP_SEARCH_RESULT_LIMIT", "MCP_SSE_KEEPALIVE_SECONDS", "MCP_SESSION_TTL_SECONDS", "STREAM_PROXY_ALLOWED_HOST_SUFFIXES", "REQUEST_TIMEOUT_SECONDS", "POLL_INTERVAL_SECONDS"]);
+      const systemKeys = new Set(["PORT", "STREAM_PROXY_ALLOWED_HOST_SUFFIXES", "REQUEST_TIMEOUT_SECONDS"]);
       const reindex = state.fullReindexStatus || {};
       const pct = Math.max(0, Math.min(100, Number(reindex.percent || 0)));
       const reindexPill = reindex.running ? (String(Math.round(pct)) + "%") : (reindex.error ? {text:"Error", tone:"warn"} : (pct >= 100 ? "Complete" : "Idle"));
@@ -2075,17 +2085,238 @@ async function libDoSearch(engine, q){
       const backupRows = state.serverControlsOwner ? [{
         kind:"libui_action", label:"Database backups", sub_label:"Create a verified backup or restore an existing local backup", action:"database_backups", pills:["Owner"], forceTwoLine:true, settingRow:true
       }] : [];
-      return [reindexRow].concat(backupRows, settingRowsForCategory("advanced").filter((row)=> row && systemKeys.has(String(row.key || ""))).map(settingRowToListItem));
+      const mcpRow = {kind:"libui_action", label:"MCP", sub_label:"Model Context Protocol server for AI clients", action:"advanced_category:mcp", pills:[String(advancedRowsForCategory("mcp").length)], forceTwoLine:true};
+      return [reindexRow].concat(backupRows, settingRowsForCategory("advanced").filter((row)=> row && systemKeys.has(String(row.key || ""))).map(settingRowToListItem), [mcpRow]);
     }
     return settingRowsForCategory("advanced").filter((row)=>{
       const key = String((row && row.key) || "");
       if(cat === "search") return key === "RESULTS_PER_PAGE" || key === "MAX_FILES_PER_TORRENT" || key === "MAX_TORRENT_WAIT_SECONDS" || key === "SEARCH_HISTORY_MAX_ITEMS" || key === "SEARCH_DISK_CACHE_TTL_SECONDS" || key === "SEARCH_STREAM_SESSION_TTL_SECONDS";
-      if(cat === "downloads") return key === "REPLACE_ORIGINAL";
-      if(cat === "services") return key.indexOf("SOULSEEK_") === 0 || key === "AIOSLSK_LOGGING_ENABLED" || key.indexOf("TORRENT_SEARCH_") === 0 || key.indexOf("LASTFM_") === 0 || key === "YTDLP_CMD" || key.indexOf("YOUTUBE_") === 0 || key === "RD_BASE";
-      if(cat === "playback") return key === "WHEEL_ROTATION_MAX_DEGREES" || key === "FFMPEG_PATH" || key === "FFPROBE_PATH";
+      if(cat === "service_limits") return key.indexOf("SOULSEEK_") === 0 || key.indexOf("TORRENT_SEARCH_") === 0 || key.indexOf("LASTFM_") === 0 || key.indexOf("YOUTUBE_") === 0 || /^(RD|ALLDEBRID|PREMIUMIZE|TORBOX)_BASE$/.test(key);
       return false;
     }).map(settingRowToListItem);
   }
+
+  // Side panel contract (row-system.js panelEntries): what a setting does, its
+  // current value, and what it can be set to. Navigation rows return null.
+  const SETTING_KEY_HELP = {
+    DOWNLOAD_DIR:"Where debrid downloads are saved.",
+    SOULSEEK_DOWNLOAD_DIR:"Where Soulseek downloads are saved.",
+    YOUTUBE_DOWNLOAD_DIR:"Where YouTube downloads are saved.",
+    USER_ALLOWED_FOLDERS:"Paths that non-owner users may use for library and download folders.",
+    REPLACE_ORIGINAL:"Replace the original file after a download is processed.",
+    SOULSEEK_USERNAME:"Your Soulseek account name.",
+    SOULSEEK_PASSWORD:"Your Soulseek account password.",
+    LASTFM_API_KEY:"Last.fm API key, from last.fm/api.",
+    LASTFM_API_SECRET:"Last.fm API secret, from last.fm/api.",
+    LASTFM_SESSION_KEY:"Last.fm session created by Authorize Last.fm. Plays are scrobbled to this account.",
+    YTDLP_CMD:"Command used to run yt-dlp for YouTube search, streaming and downloads.",
+    FFMPEG_PATH:"ffmpeg converts and streams audio and video.",
+    FFPROBE_PATH:"ffprobe reads codec, duration and bitrate from media files.",
+    PRELOAD_NEXT_FOR_GAPLESS:"Loads the next track before the current one ends.",
+    ENABLE_GAPLESS_PLAYBACK:"Plays tracks back to back with no silence between them.",
+    HLS_DATA_SAVING:"Lets streams drop to a lower quality when the connection is slow. Off keeps a quality that loses nothing against the file.",
+    PORT:"Port the DebriPod server listens on.",
+    WHEEL_ROTATION_MAX_DEGREES:"Largest angle the click wheel tilts when pressed.",
+    RESULTS_PER_PAGE:"Search results shown per page.",
+    MAX_FILES_PER_TORRENT:"Most files taken from one torrent when downloading.",
+    MAX_TORRENT_WAIT_SECONDS:"How long to wait for a debrid service to finish caching a torrent.",
+    SEARCH_HISTORY_MAX_ITEMS:"How many past searches are kept.",
+    SEARCH_DISK_CACHE_TTL_SECONDS:"How long saved search results are kept on disk.",
+    SEARCH_STREAM_SESSION_TTL_SECONDS:"How long a debrid stream link from a search stays valid before it is fetched again.",
+    POLL_INTERVAL_SECONDS:"How often the server checks debrid downloads for progress.",
+    SOULSEEK_LISTENING_PORT:"Port other Soulseek users connect to.",
+    SOULSEEK_OBFUSCATED_PORT:"Second port for obfuscated Soulseek connections. 0 leaves it off.",
+    SOULSEEK_SEARCH_TIMEOUT_SEC:"How long a Soulseek search waits for results.",
+    SOULSEEK_SEARCH_MAX_RESULTS:"Most results kept from one Soulseek search.",
+    SOULSEEK_SEARCH_IDLE_STOP_SEC:"Ends a Soulseek search early after this long with no new results.",
+    SOULSEEK_SEARCH_HARD_MAX_SEC:"Longest a Soulseek search may run.",
+    AIOSLSK_LOGGING_ENABLED:"Writes detailed Soulseek protocol logs to a separate file. Keep off unless troubleshooting.",
+    YOUTUBE_STREAM_CACHE_SUBDIR:"Folder name for cached YouTube streams.",
+    YOUTUBE_WEB_BASE:"Base address used for YouTube pages.",
+    YOUTUBE_SEARCH_LIMIT:"Most results from one YouTube search.",
+    YOUTUBE_CHANNEL_BROWSE_LIMIT:"Most videos listed when browsing a YouTube channel.",
+    YOUTUBE_REQUEST_HEADERS:"Extra HTTP headers sent with YouTube requests.",
+    RD_BASE:"Real Debrid API address. Change only for a proxy or mirror.",
+    ALLDEBRID_BASE:"AllDebrid API address. Change only for a proxy or mirror.",
+    PREMIUMIZE_BASE:"Premiumize API address. Change only for a proxy or mirror.",
+    TORBOX_BASE:"TorBox API address. Change only for a proxy or mirror.",
+    LASTFM_CALLBACK_URL:"Address Last.fm returns to after you approve DebriPod. Empty uses Last.fm's default.",
+    LASTFM_API_ROOT:"Last.fm API address.",
+    LASTFM_REQUEST_TIMEOUT_SECONDS:"How long to wait for Last.fm before giving up.",
+    ENABLE_MCP:"Turns on the MCP server so AI clients can search and control DebriPod.",
+    MCP_TOKEN:"Token MCP clients use to connect. Resetting shows a new one once.",
+    MCP_PROTOCOL_VERSION:"MCP protocol version offered to clients.",
+    MCP_SEARCH_RESULT_LIMIT:"Most search results returned to an MCP client.",
+    MCP_SSE_KEEPALIVE_SECONDS:"How often an idle MCP connection gets a keepalive.",
+    MCP_SESSION_TTL_SECONDS:"How long an inactive MCP session is kept.",
+    STREAM_PROXY_ALLOWED_HOST_SUFFIXES:"Hosts DebriPod may proxy streams from.",
+    REQUEST_TIMEOUT_SECONDS:"How long to wait for debrid services before giving up.",
+    TASKS_POLL_MS:"How often the Tasks page refreshes."
+  };
+  const SETTING_KEY_NOTES = {
+    REPLACE_ORIGINAL:"Not read by the server in this build, so changing it has no effect.",
+    RESULTS_PER_PAGE:"Not read by the server in this build, so changing it has no effect.",
+    ENABLE_GAPLESS_PLAYBACK:"Needs Preload next."
+  };
+  const SETTING_ACCEPTS = {
+    directory:"A folder path on the server",
+    file:"A file path on the server",
+    tool_path:"A command on PATH or a full path to the program",
+    secret:"Text. Stored, never shown again",
+    text:"Text",
+    csv_list:"Comma-separated values",
+    json:"A JSON object"
+  };
+  const ACTION_HELP = {
+    toggle_visualizer:"Animates blurred album art behind the player in time with the music.",
+    upload_test_wallpaper:"Uses a photo as the background to compare glass looks. Turning Visualizer on clears it.",
+    set_visualizer_max_brightness:"Caps how bright the visualizer can get.",
+    cycle_visualizer_fps_lock:"Frame rate of the visualizer.",
+    set_visualizer_rotations:"How many times the artwork turns during one song.",
+    toggle_video_ambient:"Lights the screen around a video with the video's colors.",
+    set_info_pill_dark_multiplier:"Strength of the info pill's dark glass tint.",
+    set_info_pill_light_multiplier:"Strength of the info pill's light glass tint.",
+    set_center_bounce_amount:"How far the center button bounces when pressed.",
+    set_center_bounce_duration:"How long the center button bounce lasts.",
+    set_center_bounce_overshoot:"How far the bounce springs past its rest point.",
+    set_wheel_click_tilt_amount:"How much of Wheel tilt max a click uses.",
+    set_wheel_tilt_ramp_duration:"Time the wheel takes to tilt in.",
+    set_wheel_tilt_release_duration:"Time the wheel takes to settle back.",
+    enable_glass_motion:"Lets glass lighting and the wheel react when you tilt the device. Select to ask for motion permission again.",
+    cycle_glass_quality:"How glass is drawn. Auto picks a level for this device and steps down when frames run slow.",
+    set_text_opacity:"Base opacity for text and symbols.",
+    full_reindex:"Rebuilds every library folder, artwork palette, audio analysis and client sync data. Can take a long time.",
+    lastfm_login:"Connects your Last.fm account so your plays are scrobbled.",
+    enable_task_notifications:"Sends a notification when a download finishes.",
+    disable_task_notifications:"Sends a notification when a download finishes."
+  };
+  const ACTION_UNITS = {set_visualizer_max_brightness:"%", set_center_bounce_duration:"ms", set_wheel_tilt_ramp_duration:"ms", set_wheel_tilt_release_duration:"ms", cycle_visualizer_fps_lock:"FPS"};
+  const FPS_OPTIONS = [30, 60, 120];
+
+  function panelPillText(item){
+    const pill = item && Array.isArray(item.pills) ? item.pills[0] : null;
+    if(pill == null) return "";
+    return String(typeof pill === "object" ? (pill.text || "") : pill);
+  }
+  function panelOptions(values, current){
+    return values.map((value)=>({label:String(value), current:String(value) === String(current)}));
+  }
+  function panelRange(meta, unit){
+    if(!meta || !Number.isFinite(Number(meta.min)) || !Number.isFinite(Number(meta.max))) return undefined;
+    const out = {min:Number(meta.min), max:Number(meta.max), step:Number(meta.step || 1)};
+    if(unit) out.unit = unit;
+    return out;
+  }
+  function settingKeyUnit(key){
+    if(/_MS$/.test(key)) return "ms";
+    if(/_(SECONDS|SEC)$/.test(key)) return "s";
+    if(key === "WHEEL_ROTATION_MAX_DEGREES") return "°";
+    return "";
+  }
+
+  function settingPanelForValue(item){
+    const key = String(item.key || "");
+    const type = String(item.settingType || "");
+    const panel = {description:SETTING_KEY_HELP[key] || item.sub_label || ""};
+    const notes = [];
+    if(SETTING_KEY_NOTES[key]) notes.push(SETTING_KEY_NOTES[key]);
+    if(type === "bool" || type === "startup_bool"){
+      const on = item.value === true || String(item.value).toLowerCase() === "true";
+      panel.current = on ? "On" : "Off";
+      panel.options = panelOptions(["On", "Off"], panel.current);
+    }else if(type === "choice"){
+      const labels = item.choiceLabels || {};
+      panel.current = labels[item.value] || settingValueLabel(item.value);
+      panel.options = (item.choices || []).map((value)=>({label:String(labels[value] || value), current:String(value) === String(item.value)}));
+    }else if(type === "number" || type === "startup_number"){
+      panel.current = settingValueLabel(item.value) + (settingKeyUnit(key) ? " " + settingKeyUnit(key) : "");
+      panel.range = panelRange(item.rangeMeta || numberSettingRangeMeta(key, type), settingKeyUnit(key));
+    }else if(type === "secret" || type === "mcp_token"){
+      const set = item.value === "***" || item.value === "Saved" || (item.value != null && item.value !== "" && item.value !== "Unset");
+      panel.current = set ? "Saved" : "Not set";
+      panel.accepts = type === "mcp_token" ? "Select to reset; the new token is shown once" : SETTING_ACCEPTS.secret;
+    }else{
+      panel.current = Array.isArray(item.value) ? (item.value.length ? item.value.join(", ") : "None") : settingValueLabel(item.value);
+      if(type === "json" && item.value && typeof item.value === "object") panel.current = Object.keys(item.value).length ? Object.keys(item.value).join(", ") : "None";
+      panel.accepts = SETTING_ACCEPTS[type] || SETTING_ACCEPTS.text;
+    }
+    if(type === "tool_path"){
+      const status = item.toolStatus || {};
+      notes.push(status.ok ? ("Found: " + String(status.found || item.tool || key)) : (status.install_hint || "Not found on this server."));
+    }
+    if(type === "startup_number" || type === "startup_bool") notes.push("Takes effect after the server restarts.");
+    else if(key.indexOf("SOULSEEK_") === 0) notes.push("Applied when saved. Soulseek reconnects.");
+    if(item.ownerOnly) notes.push("Only the owner can change this.");
+    if(item.disabled && !SETTING_KEY_NOTES[key]) notes.push("Unavailable right now.");
+    if(notes.length) panel.note = notes.join(" ");
+    return panel;
+  }
+
+  function settingPanelForAction(item){
+    const action = String(item.action || "");
+    const [kind, key, field] = action.split(":");
+    const current = panelPillText(item);
+    let description = ACTION_HELP[action] || "";
+    const panel = {};
+    if(kind === "cycle_animation_fps"){
+      description = "Frame-rate cap for " + String(item.label || key).replace(/ FPS$/, "").toLowerCase() + " animations.";
+      panel.options = FPS_OPTIONS.map((fps)=>({label:fps + " FPS", current:current === fps + " FPS"}));
+    }else if(action === "cycle_visualizer_fps_lock"){
+      panel.options = FPS_OPTIONS.map((fps)=>({label:fps + " FPS", current:current === fps + " FPS"}));
+    }else if(action === "toggle_visualizer" || action === "toggle_video_ambient"){
+      panel.options = panelOptions(["On", "Off"], current);
+    }else if(action === "cycle_glass_quality"){
+      const names = {auto:"Auto", superfluid:"Superfluid", glass:"Glass", lite:"Lite", frost:"Frost", static:"Solid"};
+      const levels = (window.DebriPod && DebriPod.uiSettings && DebriPod.uiSettings.GLASS_QUALITY_LEVELS) || Object.keys(names);
+      const chosen = uiSettings.glassQuality || "auto";
+      panel.options = levels.map((level)=>({label:names[level] || level, current:level === chosen}));
+    }else if(action === "enable_task_notifications" || action === "disable_task_notifications"){
+      const status = String(item.notificationStatus || current || "").toLowerCase();
+      panel.options = panelOptions(["Enabled", "Disabled"], status === "enabled" ? "Enabled" : "Disabled");
+      if(status === "blocked") panel.note = "Notifications are blocked in this browser's settings.";
+      if(status === "unavailable") panel.note = "This browser can't show notifications. On iPhone, add DebriPod to the Home Screen first.";
+    }else if(action === "lastfm_login"){
+      const lf = (state.connectionStatus || {}).LASTFM_SESSION || {};
+      panel.current = lf.set ? ("Connected" + (lf.username ? " as " + lf.username : "")) : "Not connected";
+      panel.note = "Needs the Last.fm API key and secret first.";
+      return Object.assign(panel, {description:description});
+    }else if(kind === "set_visualizer_response"){
+      description = "How strongly the visualizer's " + field + " follows the music's " + key + ".";
+    }else if(kind === "set_video_ambient"){
+      description = {sampleFps:"How often the video's colors are sampled.", brightness:"Brightness of the ambient light.", saturation:"Color strength of the ambient light.", audioEnergyBrightness:"How much loud moments brighten the ambient light.", smoothing:"How slowly the ambient light changes."}[key] || "";
+    }else if(kind === "set_glass_value"){
+      description = "Tint of the " + glassElementLabel(key).toLowerCase() + " glass, from dark (-1) through clear (0) to light (+1).";
+    }else if(kind === "set_glass_quality"){
+      description = {glassMotionEffectMultiplier:"Strength of the tilt lighting and wheel motion.", glassRenderScale:"Resolution the glass is drawn at. Higher is sharper and uses more power.", glassFrostSamples:"Samples used for the frosted blur. More is smoother and uses more power.", glassInteractionFps:"Frame rate of the glass while you scroll or press."}[key] || "";
+    }
+    if(!description) return null;
+    panel.description = description;
+    if(panel.current == null && current) panel.current = current;
+    if(!panel.options){
+      const numeric = numericActionState(action);
+      if(numeric && numeric.rangeMeta){
+        let unit = ACTION_UNITS[action] || "";
+        if(kind === "set_video_ambient" && key === "sampleFps") unit = "FPS";
+        if(kind === "set_glass_quality" && key === "glassInteractionFps") unit = "FPS";
+        panel.range = panelRange(numeric.rangeMeta, unit);
+      }
+    }
+    if(action === "set_info_pill_dark_multiplier" || action === "set_info_pill_light_multiplier") panel.note = "Not applied anywhere in this build, so changing it has no visible effect.";
+    if(action === "full_reindex" || action === "upload_test_wallpaper") delete panel.range;
+    return panel;
+  }
+
+  function settingPanelFor(item){
+    if(!item || typeof item !== "object") return null;
+    if(item.kind === "setting_value") return settingPanelForValue(item);
+    if(item.kind === "settings_torrent_source_toggle"){
+      const current = item.enabled ? "On" : "Off";
+      return {description:"Search " + String(item.label || "this site") + " for torrents.", current:current, options:panelOptions(["On", "Off"], current)};
+    }
+    if(item.action) return settingPanelForAction(item);
+    return null;
+  }
+  try{ window.settingPanelFor = settingPanelFor; }catch(e){}
 
   function settingRowToListItem(r){
     const rangeMeta = (r.type === "number" || r.type === "startup_number") ? numberSettingRangeMeta(r.key, r.type) : null;
@@ -2099,6 +2330,8 @@ async function libDoSearch(engine, q){
       value:r.value,
       active:(r.type === "bool" || r.type === "startup_bool") && !!r.value,
       provider:r.provider || "",
+      ownerOnly:!!r.ownerOnly,
+      choiceLabels:r.choiceLabels || null,
       disabled:!!r.disabled,
       rangeMeta:rangeMeta,
       min:rangeMeta ? rangeMeta.min : undefined,
@@ -2121,8 +2354,7 @@ async function libDoSearch(engine, q){
         await settingsLoad();
         const labels = advancedCategoryLabels();
         const items = [
-          {kind:"libui_action", label:"Review source-default diff", sub_label:"Shows nonsecret, nonprivate changes to review before a Git commit", action:"review_defaults_diff", pills:["Diff"], forceTwoLine:true, settingRow:true},
-        ].concat(["glass", "text", "ui", "animations", "search", "downloads", "services", "playback", "system"].map((key)=>({
+        ].concat(["glass", "animations", "search", "system", "developer"].map((key)=>({
           kind:"libui_action",
           label:labels[key],
           sub_label:"Advanced " + String(labels[key] || key).toLowerCase() + " settings",
@@ -2277,7 +2509,7 @@ async function libDoSearch(engine, q){
       return true;
     }
     if(action === "mcp_token_reset_cancel"){
-      await viewSettingsCategory("advanced", false);
+      await viewLibAdvancedCategory("mcp", false);
       return true;
     }
     if(String(action || "").indexOf("setup_page:") === 0){
@@ -2322,7 +2554,10 @@ async function libDoSearch(engine, q){
     switch(action){
       case "lastfm_login":
         await startLastfmLoginFlow();
-        await viewLibInfo(false);
+        await viewSettingsCategory("services", false);
+        return true;
+      case "about_menu":
+        await viewLibAbout(true);
         return true;
       case "force_fullscreen":
         await forceFullscreenOn();
@@ -2336,11 +2571,11 @@ async function libDoSearch(engine, q){
         return true;
       case "enable_task_notifications":
         try{ await DebriPod.pwaNotifications.enable(); }catch(e){ reportUiStatus(String(e && e.message || e), "warn"); }
-        await viewLibInfo(false);
+        await viewSettingsCategory("downloads", false);
         return true;
       case "disable_task_notifications":
         try{ await DebriPod.pwaNotifications.disable(); }catch(e){}
-        await viewLibInfo(false);
+        await viewSettingsCategory("downloads", false);
         return true;
       case "settings_library":
         await viewSettingsLibrary(true);
@@ -2849,7 +3084,7 @@ async function libDoSearch(engine, q){
     }
     const setNumber = async (key, label, min, max)=>{
       const current = uiSettings[key];
-      const returnCategory = (state.current && state.current.kind === "libadvancedcategory") ? (state.current.advancedCategory || "ui") : "ui";
+      const returnCategory = (state.current && state.current.kind === "libadvancedcategory") ? (state.current.advancedCategory || "animations") : "";
       await viewRangeEditor({
         label:label,
         current:current,
@@ -2862,7 +3097,8 @@ async function libDoSearch(engine, q){
           try{ if(typeof forceInfoPillGlassRender === "function") forceInfoPillGlassRender("ui tuning", true); }catch(e){}
         },
         onReturn: async function(){
-          await viewLibAdvancedCategory(returnCategory, false);
+          if(returnCategory) await viewLibAdvancedCategory(returnCategory, false);
+          else await viewLibUiSettings(false);
         }
       }, true);
       return true;
@@ -2880,15 +3116,6 @@ async function libDoSearch(engine, q){
         onCommit: async function(value){ setLiquidGlassElementSetting(elementKey, field, Number(value)); },
         onReturn: async function(){ await viewLibAdvancedCategory("glass", false); }
       }, true);
-      return true;
-    };
-    const reviewDefaultsDiff = async ()=>{
-      try{
-        if(window.DebriPod && DebriPod.uiSettings && DebriPod.uiSettings.flushUiSettings) await DebriPod.uiSettings.flushUiSettings();
-        const js = await apiGet("/api/defaults/diff");
-        const changes = js && js.changes ? js.changes : {};
-        await viewSettingsEditor({label:"Source-default diff", description:"Review these nonsecret source-default changes before editing settings.py and committing them.", value:JSON.stringify(changes, null, 2), multiline:true, readOnly:true, saveLabel:"Back", savePill:"Back", onSave:async function(){ await viewLibAdvancedSettings(false); return true; }}, true);
-      }catch(e){ reportUiStatus(String(e && e.message ? e.message : e), "warn"); }
       return true;
     };
     const setDeviceQualityNumber = async (label, current, meta, onCommit, onReturn)=>{
@@ -2968,8 +3195,9 @@ async function libDoSearch(engine, q){
           const key = String(action).split(":")[1] || "";
           const spec = {glassRenderScale:[0.5,2,0.01], glassFrostSamples:[0,16,1,true], glassIdleFps:[30,120,30,true], glassInteractionFps:[30,120,30,true], glassMotionEffectMultiplier:[0,2,0.01]}[key];
           if(!spec) return false;
-          const labels = {glassRenderScale:"Glass render scale", glassFrostSamples:"Frost samples", glassIdleFps:"Idle glass FPS", glassInteractionFps:"Interaction glass FPS", glassMotionEffectMultiplier:"Motion effect"};
-          return await setDeviceQualityNumber(labels[key] || key, Number(uiSettings[key] || 0), {min:spec[0], max:spec[1], step:spec[2], integer:!!spec[3]}, async function(value){ uiSettings[key] = Number(value); }, async function(){ await viewLibAdvancedCategory("glass", false); });
+          const glassBack = (state.current && state.current.kind === "libadvancedcategory" && state.current.advancedCategory) || "glass";
+          const labels = {glassRenderScale:"Glass render scale", glassFrostSamples:"Frost samples", glassIdleFps:"Idle glass FPS", glassInteractionFps:"Glass interaction FPS", glassMotionEffectMultiplier:"Motion effect"};
+          return await setDeviceQualityNumber(labels[key] || key, Number(uiSettings[key] || 0), {min:spec[0], max:spec[1], step:spec[2], integer:!!spec[3]}, async function(value){ uiSettings[key] = Number(value); }, async function(){ await viewLibAdvancedCategory(glassBack, false); });
         }
         return false;
       case "range_editor_apply":
@@ -3021,8 +3249,6 @@ async function libDoSearch(engine, q){
           onReturn: async function(){ await viewLibUiSettings(false); }
         }, true);
         return true;
-      case "review_defaults_diff":
-        return await reviewDefaultsDiff();
       case "full_reindex":
         return await startFullReindex();
       case "database_backups":
@@ -3052,7 +3278,7 @@ async function libDoSearch(engine, q){
             if(typeof updateGlassTextUnderColors === "function") updateGlassTextUnderColors();
           },
           onReturn: async function(){
-            await viewLibAdvancedCategory("text", false);
+            await viewLibAdvancedCategory("glass", false);
           }
         }, true);
         return true;
@@ -3063,7 +3289,7 @@ async function libDoSearch(engine, q){
       case "set_center_bounce_overshoot":
         return await setNumber("centerBounceOvershoot", "Center bounce overshoot", 0, 1.4);
       case "set_wheel_click_tilt_amount":
-        return await setNumber("wheelClickTiltAmount", "Wheel click tilt amount", 0, 1);
+        return await setNumber("wheelClickTiltAmount", "Tilt on click", 0, 1);
       case "set_wheel_tilt_ramp_duration":
         return await setNumber("wheelTiltRampDuration", "Wheel tilt ramp duration (ms)", 0, 1000);
       case "set_wheel_tilt_release_duration":

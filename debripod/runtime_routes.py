@@ -2092,20 +2092,6 @@ def _coerce_advanced_ui_defaults(raw: Any, glass: dict[str, Any]) -> dict[str, A
 
 
 
-@routes.get("/api/defaults/diff")
-async def api_defaults_diff(request: web.Request):
-    current = _runtime_settings(request)
-    private = {"DOWNLOAD_DIR", "SOULSEEK_DOWNLOAD_DIR", "YOUTUBE_DOWNLOAD_DIR", "LIBRARY_FOLDERS", "FFMPEG_PATH", "FFPROBE_PATH"}
-    changed = {}
-    for key, source_value in DEFAULT_APP_SETTINGS.items():
-        if key in SECRET_SETTING_KEYS or key in private:
-            continue
-        current_value = current.get(key)
-        if current_value != source_value:
-            changed[key] = {"source": source_value, "current": current_value}
-    return json_response({"ok": True, "changes": changed, "excluded_private": sorted(private), "excluded_secrets": sorted(SECRET_SETTING_KEYS)})
-
-
 @routes.get("/api/library/building")
 async def api_library_building(request: web.Request):
     any_building, roots_status = _user_index_status(_current_user_id(request))
