@@ -43,7 +43,7 @@ test("generic panels show at most ten lines", ()=>{
 });
 
 test("task rows show status, progress, speed, seeders in their groups", ()=>{
-  const entries=model.panelEntries({label:"Ubuntu ISO",status:"downloading",progress_text:"42%",speed_text:"2 MB/s",seeders:12,leechers:3,provider:"Indexer A"},{});
+  const entries=model.panelEntries({label:"Ubuntu ISO",status:"downloading",completion_percent:42,speed:"2 MB/s",seeders:12,leechers:3,provider:"Indexer A"},{});
   const v=Object.fromEntries(entries);
   assert.equal(v.Progress,"42%");
   assert.equal(v.Status,"downloading");

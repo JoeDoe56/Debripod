@@ -251,7 +251,7 @@
   // Panel sections, in display order. Each line belongs to one group; the group heading is drawn once per run.
   const PANEL_GROUP_ORDER = ["Setting","Track","Album","File","Source","Status","Details"];
   const PANEL_GROUP_OF = {
-    Track:"Track", Disc:"Track", Episode:"Track", Duration:"Track", "Play count":"Track",
+    Track:"Track", Disc:"Track", Episode:"Track", Duration:"Track",
     Artist:"Album", Album:"Album", "Album artist":"Album", Year:"Album", Genre:"Album", Items:"Album",
     Quality:"File", Codec:"File", "Audio codec":"File", "Sample rate":"File", "Bit depth":"File", Bitrate:"File", Channels:"File", Resolution:"File", Container:"File", "File size":"File", Files:"File", Filename:"File", Playback:"File",
     Library:"Source", Provider:"Source", Indexer:"Source", Source:"Source", Category:"Source", Availability:"Source", Folders:"Source",
@@ -324,18 +324,17 @@
     add("Availability", item.availability ?? (item.available != null ? (item.available ? "Available" : "Unavailable") : null));
     if(item.browser_friendly != null) add("Playback", item.browser_friendly ? "Browser compatible" : "Conversion may be required");
     const progress = itemProgress(item);
-    add("Progress", item.progress_text || item.watch_progress_text || (progress != null ? Math.round(progress*100)+"%" : null));
+    add("Progress", item.watch_progress_text || (progress != null ? Math.round(progress*100)+"%" : null));
     add("Task", item && (item.task_state || item.task_status));
     add("Download", item && (item.download_state || item.download_status));
     add("Status", item.status);
-    add("Speed", item.speed_text ?? item.speed);
+    add("Speed", item.speed);
     add("Seeders", item.seeders);
     add("Leechers", item.leechers);
     add("Disc", item.disc_number ?? item.disc);
     add("Genre", item.genre);
     add("Album artist", item.album_artist);
     add("Channels", item.channels);
-    add("Play count", item.play_count ?? item.plays);
     const location = item.path || item.rel;
     if(location && (item.media || item.kind === "track" || item.kind === "album")) add("Filename", String(location).split(/[\\/]/).pop());
     const numeric = typeof global.numericSettingState === "function" ? global.numericSettingState(item, stateFor()?.sel) : null;
