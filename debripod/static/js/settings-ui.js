@@ -157,6 +157,13 @@
     if(k === "TASKS_POLL_MS") return {min:250, max:60000, step:250, integer:true};
     if(k === "REQUEST_TIMEOUT_SECONDS") return {min:1, max:600, step:1, integer:false};
     if(k === "WHEEL_ROTATION_MAX_DEGREES") return {min:0, max:12, step:0.1, integer:false};
+    const fixed = {
+      MAX_FILES_PER_TORRENT:[0, 1000, 1], MAX_TORRENT_WAIT_SECONDS:[0, 86400, 10], POLL_INTERVAL_SECONDS:[1, 60, 1],
+      SEARCH_HISTORY_MAX_ITEMS:[1, 1000, 1], SEARCH_DISK_CACHE_TTL_SECONDS:[0, 2592000, 3600], SEARCH_STREAM_SESSION_TTL_SECONDS:[60, 604800, 60],
+      MCP_SEARCH_RESULT_LIMIT:[1, 200, 1], MCP_SSE_KEEPALIVE_SECONDS:[5, 300, 1], MCP_SESSION_TTL_SECONDS:[60, 604800, 60],
+      YOUTUBE_SEARCH_LIMIT:[1, 100, 1], YOUTUBE_CHANNEL_BROWSE_LIMIT:[0, 1000, 1], LASTFM_REQUEST_TIMEOUT_SECONDS:[1, 120, 1]
+    }[k];
+    if(fixed) return {min:fixed[0], max:fixed[1], step:fixed[2], integer:true};
     return {min:0, max:10000, step:(type === "startup_number" ? 1 : 0.1), integer:false};
   }
 
@@ -389,14 +396,14 @@
         const items = [];
         const username = String((js && js.username) || "");
         items.push({kind:"info", label:"Signed in", pills:[username || "Unknown"]});
-        items.push({kind:"account_action", label:"Create user", action:"create_user"});
+        items.push({kind:"account_action", label:"Create user", action:"create_user", description:"Adds another local user with their own library view and settings"});
         items.push({kind:"account_action", label:"Export settings", action:"settings_export", pills:["No secrets"]});
-        items.push({kind:"account_action", label:"Import settings", action:"settings_import"});
-        items.push({kind:"account_action", label:"Log out", action:"logout"});
+        items.push({kind:"account_action", label:"Import settings", action:"settings_import", description:"Loads settings from an exported file"});
+        items.push({kind:"account_action", label:"Log out", action:"logout", description:"Signs this device out"});
         const users = Array.isArray(js.users) ? js.users : [];
         const isOwner = String((js && js.role) || "") === "owner";
         if(users.length){
-          items.push({kind:"info", label:"Users"});
+          items.push({kind:"info", label:"Users", description:"Users on this server"});
           users.forEach((u)=>{
             const name = String((u && u.username) || "");
             if(!name) return;
@@ -606,7 +613,7 @@
         await authStatusLoad();
         const folders = libraryFolders();
         const editable = canEditLibraryFolders();
-        const items = [{kind:"settings_add_library_folder", label:"Add folder", disabled:!editable}];
+        const items = [{kind:"settings_add_library_folder", label:"Add folder", disabled:!editable, description:"Choose a folder to index for music, movies, shows, videos, and folder browsing"}];
         if(!editable) items.push({kind:"info", label:"Library folders are read-only on this device", sub_label:libraryFolderDesktopMessage(), forceTwoLine:true});
         if(nonOwnerAccount()) items.push({kind:"info", label:"Folders must be inside the locations the owner allows.", forceTwoLine:true});
         folders.forEach((f, idx)=>{
@@ -1649,7 +1656,7 @@ async function libDoSearch(engine, q){
           await settingsLoad();
         }catch(e){}
         const items = [];
-        items.push({kind:"libinfo_action", label:"About", action:"about_menu"});
+        items.push({kind:"libinfo_action", label:"About", action:"about_menu", description:"Version, server address and control binds"});
         items.push({kind:"libinfo_action", label:"Playback", action:"settings_playback"});
         items.push({kind:"libinfo_action", label:"Visualizer", action:"ui_settings_menu"});
         items.push({kind:"libinfo_action", label:"Library", action:"settings_library"});
@@ -2445,7 +2452,7 @@ async function libDoSearch(engine, q){
         libControlsHide();
         const items = [];
 
-        items.push({kind:"info", label:"Navigation"});
+        items.push({kind:"info", label:"Navigation", description:"Keys and mouse actions that control DebriPod"});
         items.push({kind:"info", label:"W", pills:["Back or menu"]});
         items.push({kind:"info", label:"A", pills:["Previous or left"]});
         items.push({kind:"info", label:"S", pills:["Select or center"]});
