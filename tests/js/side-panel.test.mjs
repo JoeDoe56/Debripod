@@ -6,7 +6,8 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 const require=createRequire(import.meta.url);
 require("../../debripod/static/js/ui-primitives.js");
-const {model}=require("../../debripod/static/js/row-system.js");
+const rowSystem=require("../../debripod/static/js/row-system.js");
+const {model}=rowSystem;
 
 const here=path.dirname(fileURLToPath(import.meta.url));
 const root=path.resolve(here,"../..");
@@ -84,5 +85,45 @@ test("settingPanelFor supplies the Setting group for setting rows without item.p
     assert.ok(!other.some(e=>e[2]==="Setting"));
   }finally{
     delete global.settingPanelFor;
+  }
+});
+
+function fakeElement(tag){
+  const el={tagName:tag,children:[],className:"",dataset:{},attrs:{},_text:"",classList:{add(){}}};
+  Object.defineProperty(el,"textContent",{get(){return this._text;},set(v){this._text=String(v);}});
+  el.appendChild=function(c){this.children.push(c);return c;};
+  el.append=function(...cs){cs.forEach(c=>this.children.push(c));};
+  el.replaceChildren=function(){this.children=[];};
+  el.setAttribute=function(k,v){this.attrs[k]=v;};
+  el.querySelector=function(sel){const cls=sel.slice(1);const walk=n=>{for(const c of n.children){if(String(c.className).split(" ").includes(cls))return c;const f=walk(c);if(f)return f;}return null;};return walk(this);};
+  return el;
+}
+
+test("updatePanel renders group headings, drops repeats, and marks the current option", ()=>{
+  const content=fakeElement("div");
+  content.className="ipodScreenContent";
+  globalThis.document={createElement:fakeElement,querySelector:sel=>sel===".ipodScreenContent"?content:null};
+  globalThis.state={sel:0,items:[{label:"Night Drive",kind:"album",artist:"Kai",album:"Night Drive",genre:"Synth",year:2020}],current:null};
+  try{
+    rowSystem.updatePanel();
+    const panel=content.children.find(c=>c.className==="dpContextPanel");
+    assert.ok(panel, "panel is built inside the screen content");
+    const inner=panel.children[0];
+    const groups=inner.children.filter(c=>c.className==="dpContextGroup").map(c=>c._text);
+    assert.deepEqual(groups,["Album"]);
+    const entryTexts=inner.children.filter(c=>String(c.className).split(" ").includes("dpContextEntry")).map(e=>e.children.map(x=>x._text).join("|"));
+    assert.ok(!entryTexts.some(t=>t.endsWith("Night Drive")), "the title is not repeated as a line");
+    assert.ok(entryTexts.some(t=>t==="Genre|Synth"));
+
+    globalThis.state={sel:0,items:[{label:"Crossfade",panel:{description:"Overlap",current:"3 s",options:[{label:"Off",current:false},{label:"3 s",current:true}]}}],current:null};
+    rowSystem.updatePanel();
+    const inner2=content.children.find(c=>c.className==="dpContextPanel").children[0];
+    assert.deepEqual(inner2.children.filter(c=>c.className==="dpContextGroup").map(c=>c._text),["Setting"]);
+    const current=inner2.children.filter(c=>String(c.className).split(" ").includes("isCurrent"));
+    assert.equal(current.length,1);
+    assert.equal(current[0].children[current[0].children.length-1]._text,"✓ 3 s");
+  }finally{
+    delete globalThis.document;
+    delete globalThis.state;
   }
 });
