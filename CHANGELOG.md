@@ -39,6 +39,7 @@ Commits use Conventional Commits.
 - Persistent metadata/status pills on standard rows, double-height standard rows, the dedicated View Lyrics action, and the separate center-hold action screen.
 
 ### Fixed
+- Tapping or clicking a list row runs its action once. Rows, search results and the list each had their own handler, so actions ran twice: pages needed two Back presses, Glass quality skipped a level, and selecting a song to remove unselected it again. On touch screens, inline text boxes keep focus when they open.
 - Liquid glass diagnostics were written to an undefined global. They now go to `window.DebriPod.liquidDiagnostics`.
 - Selection/refraction flicker during rapid wheel and finger scrolling: one scroll owner, coordinated geometry, cleared hidden-lens cutouts, and native text replacement committed after glass drawing.
 - Songs Random resolves cached library references for every queue entry, retains its chosen item through async navigation, and prevents overlapping playback starts.

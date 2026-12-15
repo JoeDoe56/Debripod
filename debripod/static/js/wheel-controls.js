@@ -263,42 +263,61 @@
     });
   }
 
+  // Pills that do their own thing when clicked, instead of activating the row.
+  function rowControlTarget(tgt){
+    return !!(tgt && tgt.closest && tgt.closest("[data-row-control], [data-filter-kind]"));
+  }
+
+  // The only place a tap or click on a list row runs its action. Rows must not
+  // add their own handlers for that: the action would then run twice.
+  function activateListRow(target){
+    if(keyboardInputTarget(target) || rowControlTarget(target)) return false;
+    const row = rowFromEventTarget(target);
+    if(!row || !row.dataset || row.dataset.index == null) return false;
+    const index = Number(row.dataset.index);
+    if(!Number.isFinite(index) || index < 0 || index >= (state.items || []).length) return false;
+    const item = state.items[index];
+    if(!item) return false;
+    setSelectionFast(index);
+    if(item.disabled) return true;
+    // A second tap on an open slider switches between the wheel and typing.
+    if(typeof rangeEditorOwnsIndex === "function" && rangeEditorOwnsIndex(index)){
+      if(rangeEditorWheelActive()) openRangeEditorKeyboard();
+      else armRangeEditorWheel();
+      return true;
+    }
+    Promise.resolve(selectItem(item)).catch((error)=>{
+      reportUiStatus(String(error && error.message ? error.message : error), "warn");
+    });
+    return true;
+  }
+
   if(libList && !libList._dpDirectTapBound){
     libList._dpDirectTapBound = true;
-    let listPointer = null;
-    const activateListRow = async (target)=>{
-      if(keyboardInputTarget(target)) return;
-      const row = rowFromEventTarget(target);
-      if(!row || !row.dataset || row.dataset.index == null) return;
-      const index = Number(row.dataset.index);
-      if(!Number.isFinite(index) || index < 0 || index >= (state.items || []).length) return;
-      const item = state.items[index];
-      if(!item || item.disabled) return;
-      setSelectionFast(index);
-      try{ if(typeof selectItem === "function") await selectItem(item); }catch(e){}
-    };
-    libList.addEventListener("pointerdown", (ev)=>{
-      if(ev.pointerType !== "touch" && ev.pointerType !== "pen") return;
-      if(keyboardInputTarget(ev.target)) return;
-      listPointer = {id:ev.pointerId, x:ev.clientX, y:ev.clientY, moved:false, target:ev.target};
+    let tap = null;
+    libList.addEventListener("touchstart", (ev)=>{
+      const touch = ev.touches.length === 1 ? ev.touches[0] : null;
+      tap = touch && !keyboardInputTarget(ev.target) && !rowControlTarget(ev.target) ? {x:touch.clientX, y:touch.clientY} : null;
     }, {passive:true});
-    libList.addEventListener("pointermove", (ev)=>{
-      if(!listPointer || ev.pointerId !== listPointer.id) return;
-      if(Math.abs(ev.clientX - listPointer.x) > 9 || Math.abs(ev.clientY - listPointer.y) > 9) listPointer.moved = true;
+    libList.addEventListener("touchmove", (ev)=>{
+      const touch = ev.touches[0];
+      if(tap && touch && (Math.abs(touch.clientX - tap.x) > 9 || Math.abs(touch.clientY - tap.y) > 9)) tap = null;
     }, {passive:true});
-    libList.addEventListener("pointerup", (ev)=>{
-      if(!listPointer || ev.pointerId !== listPointer.id) return;
-      const gesture = listPointer;
-      listPointer = null;
-      if(gesture.moved) return;
-      libList._dpIgnoreDirectClickUntil = Date.now() + 450;
-      activateListRow(ev.target || gesture.target);
-    }, {passive:true});
-    libList.addEventListener("pointercancel", ()=>{ listPointer = null; }, {passive:true});
-    libList.addEventListener("click", (ev)=>{
-      if(Date.now() < Number(libList._dpIgnoreDirectClickUntil || 0)) return;
+    libList.addEventListener("touchcancel", ()=>{ tap = null; }, {passive:true});
+    libList.addEventListener("touchend", (ev)=>{
+      if(!tap || !ev.cancelable) return;
+      tap = null;
+      // Without this the browser follows up with mouse events and a click. They
+      // would activate the row again, or whatever replaced it on screen, and
+      // take focus away from an input the tap just opened.
+      ev.preventDefault();
+      // That also skips the usual blur of the input that was being edited.
+      const editing = document.activeElement;
+      if(keyboardInputTarget(editing)) editing.blur();
       activateListRow(ev.target);
-    });
+    }, {passive:false});
+    // Mouse and pen, and touches the browser did not let us handle above.
+    libList.addEventListener("click", (ev)=>{ activateListRow(ev.target); });
   }
   // rotation scroll on wheel ring
   var wheelPointerDown = false;

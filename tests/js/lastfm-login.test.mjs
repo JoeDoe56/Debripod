@@ -27,7 +27,7 @@ function setup({popup = {location:{replace(url){ popup.url = url; }}, close(){ p
 }
 const started = {ok:true, token:"tok", auth_url:"https://www.last.fm/api/auth/?token=tok"};
 
-test("one tap that arrives twice opens one Last.fm window", async()=>{
+test("a double tap opens one Last.fm window", async()=>{
   const popup = {location:{replace(url){ popup.url = url; }}, close(){}};
   const c = setup({popup, replies:[started]});
   await Promise.all([c.startLastfmLogin(), c.startLastfmLogin()]);

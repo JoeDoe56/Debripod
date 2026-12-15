@@ -789,10 +789,6 @@
             }
           }
           li.appendChild(wrap);
-          li.addEventListener("click", ()=>{
-            state.sel = i;
-            try{ rangeEditorCenterPress(); }catch(e){}
-          });
         }
         itemsLayer.appendChild(li);
         continue;
@@ -943,10 +939,6 @@
           }
           li.appendChild(pills);
         }
-        li.addEventListener("click", ()=>{
-          state.sel = i;
-          if(!view.debridTokenEditing && typeof beginDebridTokenEdit === "function") beginDebridTokenEdit();
-        });
         itemsLayer.appendChild(li);
         continue;
       }
@@ -1160,23 +1152,6 @@
 
         appendExpandedSubRow(li, it);
 
-        li.addEventListener("click", ()=>{
-          const wasSel = (state.sel === i);
-          state.sel = i;
-          if(isPlaylistCreate){
-            if(wasSel) beginPlaylistCreateEdit();
-            else renderList();
-          }else if(isSmartPlaylistCreate){
-            if(wasSel) beginSmartPlaylistCreateEdit();
-            else renderList();
-          }else if(isPlaylistRename){
-            if(wasSel) beginPlaylistRenameEdit();
-            else renderList();
-          }else if(!(state.libSearch && state.libSearch.editField === field)){
-            renderList();
-          }
-        });
-
         itemsLayer.appendChild(li);
         continue;
       }
@@ -1337,6 +1312,7 @@
             }
           }
           if(p._selectPill){
+            sp.dataset.rowControl = "1";
             sp.addEventListener("click", (ev)=>{
               ev.preventDefault();
               ev.stopPropagation();
@@ -1389,22 +1365,6 @@
       }
       appendExpandedSubRow(li, it);
 
-      if(it.kind === "libsearch_result") li.dataset.searchResultDelegated = "1";
-      else li.addEventListener("click", ()=>{
-        setSelectionFast(i);
-        try{
-          if(typeof rangeEditorOwnsIndex === "function" && rangeEditorOwnsIndex(i)){
-            const editor = state.inlineRangeEditor || ((state.current && state.current.kind === "range_editor") ? state.current : null);
-            if(editor && editor.rangeWheelArmed) openRangeEditorKeyboard();
-            else armRangeEditorWheel();
-            return;
-          }
-        }catch(e){}
-        try{
-          const p = selectItem(it);
-          if(p && typeof p.catch === "function"){ p.catch(()=>{}); }
-        }catch(e){}
-      });
       itemsLayer.appendChild(li);
     }
     appendVirtualSpacer(itemsLayer, virtual.bottom, "bottom");
@@ -1631,8 +1591,7 @@ function vibeTick(){
 
   let lastfmLoginTappedAt = 0;
   async function startLastfmLogin(){
-    // One tap on a list row can arrive twice (row and list both handle it), and
-    // a second run would open another window with a different token.
+    // A double tap must not open a second window with a different token.
     const now = Date.now();
     if(now - lastfmLoginTappedAt < 700) return;
     lastfmLoginTappedAt = now;
@@ -2066,13 +2025,6 @@ function vibeTick(){
           }
           return;
         }
-        const row = event.target && event.target.closest ? event.target.closest(".ipodItem[data-search-result-delegated]") : null;
-        if(!row || !libList.contains(row)) return;
-        const index = Number(row.dataset.index);
-        if(!Number.isFinite(index) || !state.items[index]) return;
-        state.sel = index;
-        renderList({pointerSelection:true});
-            if(typeof selectItem === "function") Promise.resolve(selectItem(state.items[index])).catch(function(error){ reportUiStatus(String(error && error.message ? error.message : error), "warn"); });
       });
     }
     DebriPod.listDiagnostics = {
