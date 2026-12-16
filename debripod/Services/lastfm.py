@@ -17,7 +17,7 @@ from .http import HttpClient, HttpStatusError
 # Address of the server that signs Last.fm requests with DebriPod's shared
 # secret, so the secret never ships with the app. Used when the owner leaves
 # the LASTFM_SIGNER_URL setting empty.
-DEFAULT_LASTFM_SIGNER_URL = ""
+DEFAULT_LASTFM_SIGNER_URL = "https://debripod-lastfm.debripod.workers.dev"
 
 LASTFM_ERROR_INVALID_SESSION = 9
 LASTFM_ERROR_NOT_AUTHORIZED_YET = 14
