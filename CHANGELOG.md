@@ -39,6 +39,7 @@ Commits use Conventional Commits.
 - Persistent metadata/status pills on standard rows, double-height standard rows, the dedicated View Lyrics action, and the separate center-hold action screen.
 
 ### Fixed
+- The wheel heart follows the song's like status. It fills or clears as soon as a like is pressed, goes back if saving fails, and is checked again each time seek mode opens. Holding the wheel shows a filled heart for liked songs instead of always an outline.
 - Tapping or clicking a list row runs its action once. Rows, search results and the list each had their own handler, so actions ran twice: pages needed two Back presses, Glass quality skipped a level, and selecting a song to remove unselected it again. On touch screens, inline text boxes keep focus when they open.
 - Liquid glass diagnostics were written to an undefined global. They now go to `window.DebriPod.liquidDiagnostics`.
 - Selection/refraction flicker during rapid wheel and finger scrolling: one scroll owner, coordinated geometry, cleared hidden-lens cutouts, and native text replacement committed after glass drawing.

@@ -205,6 +205,8 @@
         case "cancel_seek":
           return callMaybe("cancelSeekMode");
         case "toggle_like":
+          // Keep the wheel in seek mode long enough to show the new heart.
+          callMaybe("resetSeekIdle");
           if(mediaActions && mediaActions.toggleLikeForCurrentTarget) return mediaActions.toggleLikeForCurrentTarget();
           return undefined;
         case "skip_forward":

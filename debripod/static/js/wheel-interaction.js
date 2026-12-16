@@ -520,6 +520,7 @@
     const rowSystem = root.rowSystem || {};
     const lyrics = root.lyrics || {};
     const labels = { top: ".wlTop", right: ".wlRight", bottom: ".wlBottom", left: ".wlLeft" };
+    let actionSession = 0;
     const interaction = createInteraction({
       window: win,
       isNowPlaying: () => !!(win.nowPlaying && win.nowPlaying.style.display === "block"),
@@ -535,8 +536,9 @@
         lyricsOpen: value => typeof lyrics.setOpen === "function" && lyrics.setOpen(value, {animate: true}),
         fullscreen: () => requestFullscreen(win),
         random: () => triggerRandom(win),
-        actionMode: (active, actions) => {
+        actionMode: (active, actions, target) => {
           wheel.classList.toggle("wheelActionMode", !!active);
+          const session = ++actionSession;
           const actionSymbols = {toggle_like: "heart", add_to_playlist: "addToPlaylist", play_next: "playNext", play_after: "playAfter"};
           Object.keys(labels).forEach(position => {
             const label = wheel.querySelector(labels[position]);
@@ -552,7 +554,7 @@
                 root.uiPrimitives.setSymbol(icon, symbol, {active:!!item.active, label: item.label || key});
                 icon.hidden = false;
               } else if (root.wheelIcons && typeof root.wheelIcons.update === "function") {
-                root.wheelIcons.update(label, symbol, false);
+                root.wheelIcons.update(label, symbol, !!item.active);
               }
               const menu = label.querySelector(".menuWord");
               if (menu) menu.hidden = true;
@@ -562,6 +564,19 @@
             }
           });
           if (!active && typeof win.updateWheelLabels === "function") win.updateWheelLabels();
+          // The icons are up already; fill or clear the heart once the server answers.
+          const like = active && actions && actions.toggle_like;
+          if (like && root.mediaActions && typeof root.mediaActions.refreshLike === "function") {
+            Promise.resolve(root.mediaActions.refreshLike(target)).then(liked => {
+              if (session !== actionSession || liked == null || liked === like.active) return;
+              like.active = liked;
+              const label = wheel.querySelector(labels.top);
+              const icon = label && label.querySelector(".wheelIcon");
+              if (!icon || !root.uiPrimitives) return;
+              root.uiPrimitives.setSymbol(icon, "heart", {active: liked, label: like.label || "toggle_like"});
+              root.uiPrimitives.setSelectedState(label, label.dataset.uiSelected === "true");
+            });
+          }
         },
         actionTarget: position => {
           Object.keys(labels).forEach(key => {

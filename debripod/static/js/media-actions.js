@@ -178,19 +178,27 @@
   function createBrowserMediaActions(win){
     const root = win.DebriPod = win.DebriPod || {};
     let activeTarget = null;
+    // Like status by media key, as last read from or written to the server.
+    // Every heart is drawn from this.
+    const likes = new Map();
+    const likeWrites = new Map();
+    const likeQueue = new Map();
+
+    function nowPlayingTarget(){
+      if(!win.state || !win.state.now) return normalizeMediaTarget(null);
+      const meta = win.state.nowMeta || {};
+      return normalizeMediaTarget(Object.assign({}, meta, {
+        kind:"file", root_id:win.state.now.rootId, rel:win.state.now.rel,
+        media:win.state.now.media, streamed:!!win.state.now.streamed,
+        source:meta.source || "", source_url:meta.source_url || "",
+      }));
+    }
 
     function targetFromCurrent(explicit){
       const direct = targetObject(explicit);
       if(direct.playable || direct.collection) return direct;
       try{
-        if(win.nowPlaying && win.nowPlaying.style.display === "block" && win.state.now){
-          return normalizeMediaTarget(Object.assign({}, win.state.nowMeta || {}, {
-            kind:"file", root_id:win.state.now.rootId, rel:win.state.now.rel,
-            media:win.state.now.media, streamed:!!win.state.now.streamed,
-            source:(win.state.nowMeta && win.state.nowMeta.source) || "",
-            source_url:(win.state.nowMeta && win.state.nowMeta.source_url) || "",
-          }));
-        }
+        if(win.nowPlaying && win.nowPlaying.style.display === "block" && win.state.now) return nowPlayingTarget();
       }catch(_error){}
       const selected = win.state && Array.isArray(win.state.items) ? win.state.items[win.state.sel] : null;
       return normalizeMediaTarget(selected);
@@ -203,20 +211,37 @@
       return "";
     }
 
-    async function likeState(target){
+    function publishLike(key, liked){
+      likes.set(key, !!liked);
       try{
-        const key = mediaKey(target);
-        if(!key || !root.apiClient) return false;
+        if(mediaKey(nowPlayingTarget()) === key && typeof win.updateNowPlayingHeartState === "function") win.updateNowPlayingHeartState(!!liked);
+      }catch(_error){}
+    }
+
+    // Asks the server whether a track is liked. Returns null when it cannot tell.
+    async function refreshLike(target){
+      const current = targetObject(target);
+      const key = current.playable ? mediaKey(current) : "";
+      if(!key || !root.apiClient) return null;
+      const writes = likeWrites.get(key) || 0;
+      try{
         const response = await root.apiClient.apiGet(
           "/api/library/like?media_key=" + encodeURIComponent(key) +
-          "&artist=" + encodeURIComponent(target.artist || "") +
-          "&title=" + encodeURIComponent(target.title || "") +
-          "&album=" + encodeURIComponent(target.album || "")
+          "&artist=" + encodeURIComponent(current.artist || "") +
+          "&title=" + encodeURIComponent(current.title || "") +
+          "&album=" + encodeURIComponent(current.album || ""),
+          {networkOnly:true}
         );
-        return !!(response && response.like && response.like.liked);
+        // A like sent while this was loading is newer than this answer.
+        if((likeWrites.get(key) || 0) === writes) publishLike(key, !!(response && response.like && response.like.liked));
+        return !!likes.get(key);
       }catch(_error){
-        return false;
+        return null;
       }
+    }
+
+    async function likeState(target){
+      return !!(await refreshLike(target));
     }
 
     async function toggleLike(target){
@@ -233,16 +258,31 @@
         return true;
       }
       if(!current.playable || !root.apiClient) return false;
-      const liked = await likeState(current);
-      return setLike(current, !liked);
+      // Quick repeated presses run one after another, so each one flips the
+      // result of the last and they reach Last.fm in order.
+      const key = mediaKey(current);
+      const run = (likeQueue.get(key) || Promise.resolve()).catch(()=>{}).then(async ()=> setLike(current, !(await likeState(current))));
+      likeQueue.set(key, run);
+      try{ return await run; }
+      finally{ if(likeQueue.get(key) === run) likeQueue.delete(key); }
     }
 
     async function setLike(current, liked){
-      const response = await root.apiClient.apiPost("/api/library/like", Object.assign({}, current, {
-        media_type:current.type, media_key:mediaKey(current), liked,
-      }));
-      if(!response || !response.ok) throw new Error((response && response.json && response.json.error) || "Failed to update like");
-      try{ if(typeof win.updateNowPlayingHeartState === "function") win.updateNowPlayingHeartState(liked); }catch(_error){}
+      const key = mediaKey(current);
+      // Saving also waits for Last.fm, so show the new status now and put the
+      // old one back if it fails.
+      likeWrites.set(key, (likeWrites.get(key) || 0) + 1);
+      publishLike(key, liked);
+      let response = null;
+      try{
+        response = await root.apiClient.apiPost("/api/library/like", Object.assign({}, current, {
+          media_type:current.type, media_key:key, liked,
+        }));
+        if(!response || !response.ok) throw new Error((response && response.json && response.json.error) || "Failed to update like");
+      }catch(error){
+        publishLike(key, !liked);
+        throw error;
+      }
       return liked;
     }
 
@@ -384,8 +424,15 @@
       return false;
     }
 
+    // Same actions, with the heart filled for tracks already known to be liked.
+    function wheelActions(target, options){
+      const current = targetObject(target);
+      const known = current.playable ? likes.get(mediaKey(current)) : undefined;
+      return wheelActionsForTarget(current, Object.assign(known === undefined ? {} : {liked:known}, options || {}));
+    }
+
     function wheelActionsForCurrentTarget(explicit, options){
-      return wheelActionsForTarget(targetFromCurrent(explicit), options);
+      return wheelActions(targetFromCurrent(explicit), options);
     }
 
     async function executeWheelAction(action, explicitTarget){
@@ -409,7 +456,8 @@
     }
 
     return {
-      normalizeMediaTarget, contextMenuRows, wheelActionsForTarget, targetFromCurrent,
+      normalizeMediaTarget, contextMenuRows, wheelActionsForTarget: wheelActions, targetFromCurrent,
+      refreshLike, refreshNowPlayingLike: () => refreshLike(nowPlayingTarget()),
       wheelActionsForCurrentTarget: wheelActionsForCurrentTarget,
       executeWheelAction,
       toggleLikeForCurrentTarget: () => toggleLike(targetFromCurrent()), executeAction,

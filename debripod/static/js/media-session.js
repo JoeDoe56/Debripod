@@ -257,22 +257,17 @@
     }catch(e){}
   }
 
-  async function lastfmGetLoved(meta){
-    try{
-      const a = encodeURIComponent((meta && meta.artist) ? meta.artist : "");
-      const t = encodeURIComponent((meta && meta.title) ? meta.title : "");
-      const b = encodeURIComponent((meta && meta.album) ? meta.album : "");
-      const rootId = String((state.now && state.now.rootId) || "");
-      const rel = String((state.now && state.now.rel) || "");
-      const mediaKey = rootId && rel ? ("local:" + rootId + ":" + rel.replace(/\\/g, "/")) : "";
-      if(!mediaKey && (!a || !t)) return;
-      const js = await apiGet("/api/library/like?media_key=" + encodeURIComponent(mediaKey || ("music:" + [String((meta && meta.artist) || "").trim().toLowerCase(), String((meta && meta.title) || "").trim().toLowerCase(), String((meta && meta.album) || "").trim().toLowerCase()].join("\u001f"))) + "&artist=" + a + "&title=" + t + "&album=" + b);
-      if(js && js.ok){
-        lastfmState.loved = !!(js.like && js.like.liked);
-        lastfmState.lovedKnown = true;
-        updateWheelLabels();
-      }
-    }catch(e){}
+  // Called by media-actions.js whenever the playing track's like status is read
+  // or changed.
+  function updateNowPlayingHeartState(liked){
+    lastfmState.loved = !!liked;
+    lastfmState.lovedKnown = true;
+    updateWheelLabels();
+  }
+
+  async function refreshNowPlayingHeart(){
+    const actions = window.DebriPod && DebriPod.mediaActions;
+    if(actions && actions.refreshNowPlayingLike) await actions.refreshNowPlayingLike();
   }
 
 
@@ -435,7 +430,7 @@
       lastfmState.sentScrobble = false;
       lastfmState.lovedKnown = false;
       lastfmState.loved = false;
-      lastfmGetLoved(meta);
+      refreshNowPlayingHeart();
     }
     lastfmState.meta = meta;
     const d0 = (meta.duration && isFinite(meta.duration)) ? meta.duration : 0;

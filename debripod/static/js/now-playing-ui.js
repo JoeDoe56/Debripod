@@ -251,6 +251,8 @@ function enterSeekMode(){
   updateSeekIndicator();
   resetSeekIdle();
   updateWheelLabels();
+  // The heart shows now; the like may have changed on another device.
+  refreshNowPlayingHeart();
   scheduleHidePlaybackPills(2000);
 }
 
