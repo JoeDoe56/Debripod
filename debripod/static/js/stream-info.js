@@ -100,7 +100,13 @@
     infoState.usesLevels = false;
     apply("", "");
   }
+  // Video HLS has a single level ("v", or unnamed): its playing label comes from the server poll, so it is not used.
+  function isVideoLevel(level){
+    const name = String((level && (level.name || (level.attrs && level.attrs.NAME) || level.label)) || "").trim().toLowerCase();
+    return !name || name === "v" || !!(level && level.kind === "video");
+  }
   function setLevel(el, level){
+    if(isVideoLevel(level)) return;
     infoState.usesLevels = true;
     const name = level && (level.name || (level.attrs && level.attrs.NAME) || level.label);
     apply(infoState.source, variantLabel(name, infoState.source));

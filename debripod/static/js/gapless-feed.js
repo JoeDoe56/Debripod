@@ -68,11 +68,26 @@
   // Quality level for the measured throughput (bits/s). Levels are in preference order. The first one that fits
   // in 75% of the throughput wins, else the smallest. While playing, step down only when less than 20 s is
   // buffered ahead and step up only when at least 20 s is, so a healthy buffer never changes quality.
-  const ABR_SHARE=0.75,ABR_SWITCH_AHEAD=20;
+  // Nothing measured yet (first song, new network): start at the level nearest AAC 128 and step up once the
+  // downloads show the connection can carry more, the way Apple Music starts low on a weak signal.
+  const ABR_SHARE=0.75,ABR_SWITCH_AHEAD=20,ABR_START_BANDWIDTH=150000;
+  // A failed quality switch is tried again after this long (it used to be given up for the rest of the song).
+  const SWITCH_RETRY_MS=30000;
+  function switchBlocked(rec){return !!(rec.switchFailedAt&&Date.now()-rec.switchFailedAt<SWITCH_RETRY_MS);}
+  function startLevel(levels){
+    let pick=-1;
+    for(let i=0;i<levels.length;i++){
+      const b=Number(levels[i].bandwidth)||0;
+      if(b<=ABR_START_BANDWIDTH&&(pick<0||b>(Number(levels[pick].bandwidth)||0)))pick=i;
+    }
+    if(pick>=0)return pick;
+    pick=0;for(let i=1;i<levels.length;i++)if((Number(levels[i].bandwidth)||0)<(Number(levels[pick].bandwidth)||0))pick=i;
+    return pick;
+  }
   function pickLevel(levels,bw,current,ahead){
     if(!levels||!levels.length)return null;
     const cur=current==null?null:current;
-    if(!(bw>0))return cur==null?0:cur;
+    if(!(bw>0))return cur==null?startLevel(levels):cur;
     let target=levels.findIndex(l=>(Number(l.bandwidth)||0)<=bw*ABR_SHARE);
     if(target<0){target=0;for(let i=1;i<levels.length;i++)if(levels[i].bandwidth<levels[target].bandwidth)target=i;}
     if(cur==null||target===cur)return target;
@@ -242,7 +257,7 @@
     waBroken:false,bridge:null,rate:1};
   // Throughput from segment downloads big enough to measure (small ones are mostly latency).
   function noteThroughput(bytes,ms){
-    if(!(bytes>=64000)||!(ms>0))return;
+    if(!(bytes>=32000)||!(ms>0))return;
     const sample=bytes*8/(ms/1000);
     state.bw=state.bw>0?state.bw*0.7+sample*0.3:sample;
   }
@@ -342,6 +357,10 @@
     const c=ensureChain();if(!c)return;
     try{if(c.ctx.state!=="running"&&typeof c.ctx.resume==="function"){const p=c.ctx.resume();if(p&&p.catch)p.catch(()=>{});}}catch(e){}
     playBridge();
+    // Unlocked, not playing: without a song that wants sound the bridge must not keep running. A playing hidden
+    // element keeps the iPhone's media controls (and the app) alive after a video, and takes audio back from
+    // other apps. startDecoded cancels this pause when a song starts right away.
+    pauseBridgeLater();
   }
   // True while the element plays well into a song but Web Audio reads exact silence: WebKit is sending the
   // MediaSource audio straight to the output, so the gain node can't change the level. Cleared by any signal.
@@ -365,7 +384,7 @@
     const ses=state.session;
     if(ses?ses.wa:useWa()){
       const c=ensureChain();if(!c)return Promise.resolve(false);
-      if(!ses||ses.want)playBridge();
+      if(ses&&ses.want)playBridge();
       try{if(c.ctx.state!=="running"&&typeof c.ctx.resume==="function")return Promise.resolve(c.ctx.resume()).then(()=>true,()=>false);}
       catch(e){return Promise.resolve(false);}
       return Promise.resolve(true);
@@ -390,10 +409,27 @@
   function feedAbs(s){return s.wa?clockAbs(s):s.base+s.el.currentTime;}
   function keyFor(item){return String(item&&item.root&&item.root.id||"")+"\u0000"+String(item&&item.rel||"");}
 
+  // Every request (headers and body) gives up after FETCH_TIMEOUT_MS. On a weak signal a request could hang
+  // without ever failing, and since each segment has one shared download, every retry waited on that same
+  // request: playback stopped for good at a segment boundary (the 4 s / 12 s stalls).
+  const FETCH_TIMEOUT_MS=20000;
+  async function withTimeout(signal,run){
+    const AC=root.AbortController,st=root.setTimeout,ct=root.clearTimeout;
+    if(typeof AC!=="function"||typeof st!=="function")return run(signal);
+    const ac=new AC();
+    const onAbort=()=>{try{ac.abort();}catch(e){}};
+    if(signal){if(signal.aborted)onAbort();else if(signal.addEventListener)signal.addEventListener("abort",onAbort);}
+    const timer=st(onAbort,FETCH_TIMEOUT_MS);
+    try{return await run(ac.signal);}
+    finally{try{ct(timer);}catch(e){}try{if(signal&&signal.removeEventListener)signal.removeEventListener("abort",onAbort);}catch(e){}}
+  }
+  function httpError(r,url){const e=new Error("request failed ("+r.status+"): "+url);e.status=r.status;return e;}
   async function fetchBytes(url,signal){
-    const r=await root.fetch(url,signal?{signal}:undefined);
-    if(!r.ok)throw new Error("request failed: "+url);
-    return r.arrayBuffer();
+    return withTimeout(signal,async sig=>{
+      const r=await root.fetch(url,sig?{signal:sig}:undefined);
+      if(!r.ok)throw httpError(r,url);
+      return r.arrayBuffer();
+    });
   }
   function cacheKey(rec){return keyFor(rec.item)+"|"+rec.variant;}
   function cacheFor(rec){
@@ -438,7 +474,13 @@
         noteThroughput(buf.byteLength,Date.now()-t0);
         if(!c.bufs.has(idx)&&segCache.get(c.key)===c){c.bufs.set(idx,buf);c.bytes+=buf.byteLength;trimCache();}
         return buf;
-      },e=>{c.inflight.delete(idx);throw e;});
+      },e=>{
+        c.inflight.delete(idx);
+        // 404: the server no longer knows this stream (restarted, or the session was dropped); the old URLs
+        // will never work again, so the next pump asks for a fresh plan instead of retrying them forever.
+        if(e&&(e.status===404||e.status===410||e.status===403))rec.needsReplan=true;
+        throw e;
+      });
       c.inflight.set(idx,p);
     }
     return p;
@@ -473,9 +515,11 @@
     }
   }
   async function fetchText(url,signal){
-    const r=await root.fetch(url,signal?{signal}:undefined);
-    if(!r.ok)throw new Error("request failed: "+url);
-    return r.text();
+    return withTimeout(signal,async sig=>{
+      const r=await root.fetch(url,sig?{signal:sig}:undefined);
+      if(!r.ok)throw httpError(r,url);
+      return r.text();
+    });
   }
 
   // One song's plan: master -> variant -> media playlist -> init. Segments are fetched later, as needed.
@@ -524,6 +568,17 @@
     if(!rec.exact)rec.tickNext=-1;   // fragment sample counts would mix timescales
     if(s.lastInit===rec)s.lastInit=null;
     return true;
+  }
+  // Fresh master and media playlists for a song whose segment URLs stopped working (HTTP 404). The server
+  // rebuilds its session from the master request; the song keeps its level and its cached segments.
+  async function replan(s,rec){
+    let fresh=null;
+    try{fresh=await loadPlan(rec.item,s.abort.signal);}catch(e){return false;}
+    if(!isCurrent(s)||!fresh||fresh.segments.length!==rec.segments.length)return false;
+    rec.levels=fresh.levels;
+    let index=fresh.levels.findIndex(l=>l.name===rec.variant);
+    if(index<0)index=fresh.level;
+    try{return await switchLevel(s,rec,index);}catch(e){return false;}
   }
   function record(song,startAbs){
     return Object.assign({},song,{startAbs,nextSeg:0,complete:false,rebuild:false,placed:false,sameCodec:true,tickNext:0,ticks:0});
@@ -628,6 +683,7 @@
       const rec=pending(s);
       if(!rec)return;
       if(rec.nextSeg>=rec.segments.length){rec.complete=true;continue;}
+      if(rec.needsReplan){rec.needsReplan=false;if(!(await replan(s,rec)))throw new Error("replan failed");continue;}
       const seg=rec.segments[rec.nextSeg];
       const playAbs=s.anchor!=null?s.anchor:feedAbs(s);
       if(rec.placed&&rec.startAbs+seg.start-playAbs>aheadSeconds(s))return;   // far enough ahead; the ticker calls again
@@ -637,9 +693,9 @@
       }
       if(rec.levels&&rec.levels.length>1&&!(rec.held&&rec.held.idx===rec.nextSeg)&&rec.placed){
         const want=pickLevel(rec.levels,state.bw,rec.level,rec.startAbs+seg.start-playAbs);
-        if(want!==rec.level&&!rec.switchFailed){
+        if(want!==rec.level&&!switchBlocked(rec)){
           let ok=false;try{ok=await switchLevel(s,rec,want);}catch(e){}
-          if(!ok)rec.switchFailed=true;
+          if(!ok)rec.switchFailedAt=Date.now();
           continue;
         }
       }
@@ -820,6 +876,7 @@
       const rec=pending(s);
       if(!rec)return;
       if(rec.nextSeg>=rec.segments.length){rec.complete=true;continue;}
+      if(rec.needsReplan){rec.needsReplan=false;if(!(await replan(s,rec)))throw new Error("replan failed");continue;}
       if(rec===s.next&&!s.pieces.some(p=>p.rec===rec)){rec.startAbs=s.cur.startAbs+s.cur.durationSec;rec.placed=true;}
       const seg=rec.segments[rec.nextSeg];
       const playAbs=s.anchor!=null?s.anchor:clockAbs(s);
@@ -827,9 +884,9 @@
       if(hasPiece(s,rec,rec.nextSeg)){rec.nextSeg++;continue;}
       if(rec.levels&&rec.levels.length>1&&rec.nextSeg>0){
         const want=pickLevel(rec.levels,state.bw,rec.level,coveredEnd(s.pieces,playAbs)-playAbs);
-        if(want!==rec.level&&!rec.switchFailed){
+        if(want!==rec.level&&!switchBlocked(rec)){
           let ok=false;try{ok=await switchLevel(s,rec,want);}catch(e){}
-          if(!ok)rec.switchFailed=true;
+          if(!ok)rec.switchFailedAt=Date.now();
           continue;
         }
       }
@@ -1164,7 +1221,7 @@
 
   const testing={resolveUrl,mimeFor,parseMaster,chooseVariant,parseMedia,readBoxes,parseTiming,
     primingFor,exactDuration,songTiming,fragmentTicks,fragmentStartTicks,pieceSpan,coveredEnd,WA_EDGE_SAMPLES,segmentAt,keyFor,AAC_PRIMING_SAMPLES,KEEP_BEHIND_SECONDS,AHEAD_SECONDS,
-    aheadSeconds,behindSeconds,KEEP_BEHIND_BYTES,MIN_AHEAD_SECONDS,pickLevel,segmentBytes,segCache,CACHE_BUDGET,
+    aheadSeconds,behindSeconds,KEEP_BEHIND_BYTES,MIN_AHEAD_SECONDS,pickLevel,startLevel,switchBlocked,segmentBytes,fetchBytes,FETCH_TIMEOUT_MS,segCache,CACHE_BUDGET,
     session:()=>state.session,chain:()=>state.chain};
 
   const api={streams:true,supported,decode,start,scheduleNext,cancelNext,setGap,pause,resume,resumeContext,seek,stop,snapshot,

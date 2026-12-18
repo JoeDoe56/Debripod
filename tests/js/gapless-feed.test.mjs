@@ -136,7 +136,7 @@ test("aheadSeconds shrinks after a full buffer but never below the minimum", () 
 
 test("pickLevel: first level within 75% of throughput, hysteresis on the buffer ahead", () => {
   const L = [{bandwidth:2600000},{bandwidth:4600000},{bandwidth:280000},{bandwidth:140000}];
-  assert.equal(T.pickLevel(L, 0, null, 0), 0);              // nothing measured: preferred level
+  assert.equal(T.pickLevel(L, 0, null, 0), 3);              // nothing measured: start at AAC 128 (m15663)
   assert.equal(T.pickLevel(L, 4000000, null, 0), 0);        // 3 Mbit/s usable: FLAC fits
   assert.equal(T.pickLevel(L, 3000000, null, 0), 2);        // 2.25 Mbit/s: AAC 256
   assert.equal(T.pickLevel(L, 100000, null, 0), 3);         // nothing fits: smallest
@@ -193,4 +193,46 @@ test("coveredEnd follows touching pieces and stops at a hole", () => {
   assert.equal(T.coveredEnd(pieces, 8.5), 8.5);
   assert.equal(T.coveredEnd([{A:0.02, B:4}], 0), 4);   // a small hole at an AAC song start counts as covered
   assert.equal(T.coveredEnd([{A:0.2, B:4}], 0), 0);
+});
+
+test("startLevel: the level nearest AAC 128 without going over, else the smallest", () => {
+  assert.equal(T.startLevel([{bandwidth:2600000},{bandwidth:280000},{bandwidth:140000}]), 2);
+  assert.equal(T.startLevel([{bandwidth:140000},{bandwidth:2600000}]), 0);
+  assert.equal(T.startLevel([{bandwidth:2600000},{bandwidth:900000}]), 1);   // nothing small enough: smallest
+  assert.equal(T.pickLevel([{bandwidth:2600000},{bandwidth:140000}], 0, 1, 5), 1);   // already playing: keep level
+});
+
+test("switchBlocked: a failed quality switch is retried later, not given up for the song", () => {
+  assert.equal(T.switchBlocked({}), false);
+  assert.equal(T.switchBlocked({switchFailedAt:Date.now()}), true);
+  assert.equal(T.switchBlocked({switchFailedAt:Date.now() - 60000}), false);
+});
+
+test("fetchBytes gives up on a request that never answers", async () => {
+  const timers = [];
+  const sandbox = {module:{exports:{}}, console, URL, Date, AbortController,
+    setTimeout:(fn)=>{ timers.push(fn); return timers.length; }, clearTimeout:()=>{},
+    fetch:(url, opts) => new Promise((_res, rej) => {
+      opts.signal.addEventListener("abort", () => rej(Object.assign(new Error("aborted"), {name:"AbortError"})));
+    })};
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox, {filename: sourcePath});
+  const F = sandbox.module.exports.testing;
+  const pending = F.fetchBytes("/hangs");
+  assert.equal(timers.length, 1);
+  timers[0]();                       // the FETCH_TIMEOUT_MS timer fires
+  await assert.rejects(pending, e => e.name === "AbortError");
+});
+
+test("a 404 segment marks the song for a fresh plan instead of endless retries", async () => {
+  const sandbox = {module:{exports:{}}, console, URL, Date,
+    fetch: async () => ({ok:false, status:404})};
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox, {filename: sourcePath});
+  const F = sandbox.module.exports.testing;
+  const rec = {item:{root:{id:"r"}, rel:"b.flac"}, variant:"flac", segments:[{url:"/gone", start:0, duration:4}]};
+  await assert.rejects(F.segmentBytes(rec, 0));
+  assert.equal(rec.needsReplan, true);
 });

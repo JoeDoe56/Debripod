@@ -28,6 +28,9 @@
     if(ok && ensureNativeBridge() && !nativeBridgeUnlockAttempted){
       nativeBridgeUnlockAttempted=true;
       playNativeBridge();
+      // Unlocked only: pause again unless a song started meanwhile, so the hidden element doesn't hold the
+      // iPhone's media controls after a video or when nothing plays.
+      try{root.setTimeout(()=>{if(!session || !session.playing)pauseNativeBridge();},500);}catch(e){}
     }
     return ok;
   }

@@ -47,7 +47,7 @@ from .config import ensure_startup_security_config, load_default_app_config_over
 from .Library.library_db import clear_search_history, load_folder_entries, load_palette, load_palette_for_media, load_search_history, load_visualizer_analysis_for_media, record_search_history_row, save_folder_entries, save_palette
 from .Library.index import build_index_for_root, queue_audio_analysis_warm, set_index_cache
 from .Library.metadata import art_identity_for_media, file_meta_cached, load_visualizer_art, warm_visualizer_art
-from .Library.video_parse import duration_text, normalize_show_key, show_keys_close
+from .Library.video_parse import duration_text, normalize_show_key, parse_video_filename, show_keys_close
 from .Library.library_db import load_show_aliases, save_show_aliases
 from .Library.search_ranker import infer_query_intent, normalize_search_text, rank_combined_results, source_priority_for_intent
 from .Library.search_cache import SEARCH_CACHE_SCHEMA
@@ -291,7 +291,40 @@ def _hls_playing_variant(user_id: str, key: str) -> dict[str, Any] | None:
     return best
 
 
+_VIDEO_CODEC_LABELS = {"hevc": "HEVC", "h264": "H.264", "av1": "AV1", "vp9": "VP9", "mpeg2video": "MPEG-2"}
+
+
+def _hls_video_label(info: Any, mode: str = "", audio_codec: str | None = None) -> str:
+    # "HEVC 1080p copied · AC3": video codec, height, how it plays (copied/encoded), then the audio codec.
+    video = getattr(info, "video", None) or {}
+    vc = str(video.get("codec_name") or "").lower()
+    try:
+        height = int(video.get("height") or 0)
+    except (TypeError, ValueError):
+        height = 0
+    head = " ".join(p for p in (_VIDEO_CODEC_LABELS.get(vc, vc.upper()), f"{height}p" if height else "", mode) if p)
+    ac = str(audio_codec if audio_codec is not None else ((getattr(info, "audio", None) or {}).get("codec_name") or "")).lower()
+    tail = _HLS_CODEC_LABELS.get(ac, ac.upper()) if ac else ""
+    return f"{head} · {tail}" if tail else head
+
+
+def _hls_video_playing_label(plan: Any, variant: Any) -> str:
+    args = list(getattr(variant, "media_args", None) or [])
+
+    def opt(name: str) -> str:
+        i = args.index(name) if name in args else -1
+        return str(args[i + 1]) if i >= 0 and i + 1 < len(args) else ""
+
+    info = hls_play.probe_media(plan.path)
+    audio = str((getattr(info, "audio", None) or {}).get("codec_name") or "").lower()
+    copied_audio = opt("-c:a") == "copy"
+    mode = "copied" if opt("-c:v") == "copy" else "encoded"
+    return _hls_video_label(info, mode, None if (copied_audio or not audio) else "aac")
+
+
 def _hls_source_label(plan: Any, info: Any) -> str:
+    if plan is not None and getattr(plan, "kind", "") == "video":
+        return _hls_video_label(info)
     label = getattr(plan, "source_label", None) if plan is not None else None
     if label:
         return str(label)
@@ -301,6 +334,8 @@ def _hls_source_label(plan: Any, info: Any) -> str:
 
 def _hls_playing_label(plan: Any, variant_name: str, source: str) -> str:
     variant = plan.variant(variant_name) if plan is not None else None
+    if variant is not None and getattr(plan, "kind", "") == "video":
+        return _hls_video_playing_label(plan, variant)
     label = getattr(variant, "label", None) if variant is not None else None
     if label:
         return str(label)
@@ -3270,6 +3305,29 @@ async def api_library_smart_playlist_rules(request: web.Request):
     return json_response({"ok": True, "label": str((info or {}).get("label") or "")})
 
 
+_EPISODE_TITLE_TIMEOUT_SECONDS = 2.0
+
+
+async def _video_episode_title(rel: str) -> str:
+    # Episode name from the cached TVMaze show data. A cache miss may fetch from the network: the request waits
+    # at most _EPISODE_TITLE_TIMEOUT_SECONDS, and the fetch keeps running so the next request finds it cached.
+    try:
+        parsed = parse_video_filename(rel)
+    except Exception:
+        return ""
+    show = str(parsed.get("show_title") or "").strip()
+    season, episode = parsed.get("season"), parsed.get("episode")
+    if not show or season is None or episode is None:
+        return ""
+    task = asyncio.ensure_future(normalized_episode_information(show, int(season), int(episode)))
+    task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+    try:
+        info = await asyncio.wait_for(asyncio.shield(task), timeout=_EPISODE_TITLE_TIMEOUT_SECONDS)
+    except Exception:
+        return ""
+    return str((info or {}).get("episode_title") or "").strip()
+
+
 @routes.get("/api/library/filemeta")
 async def api_library_filemeta(request: web.Request):
     root_id = (request.query.get("root_id") or "").strip()
@@ -3313,9 +3371,15 @@ async def api_library_filemeta(request: web.Request):
         if ver:
             art = art + "?v=" + ver
 
+    title = meta.get("title") or os.path.splitext(os.path.basename(abs_path))[0]
+    file_title = title
+    if is_video(abs_path):
+        title = await _video_episode_title(rel) or title
+
     return json_response(
         {
-            "title": meta.get("title") or os.path.splitext(os.path.basename(abs_path))[0],
+            "title": title,
+            "file_title": file_title,
             "artist": meta.get("artist") or "",
             "album": meta.get("album") or "",
             "genre": meta.get("genre") or "",
