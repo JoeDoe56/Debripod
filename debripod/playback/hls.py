@@ -593,9 +593,13 @@ class _Job:
         self.stopped = False
         self.finished = False
         plan, variant = state.plan, state.variant
-        seek = plan.seek_for(start_index)
-        args = [_ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error"]
         copy_ts = plan.ts_lead is not None
+        # Copied video: a restarted job reads from one segment earlier and writes nothing before start_index. Which
+        # segment a fragment goes into depends on the segment before it (a segment with no fragment of its own takes
+        # the next one), so a job that saw that segment assigns fragments exactly like the job that made it.
+        self.lead_index = start_index - 1 if (copy_ts and start_index > 0) else start_index
+        seek = plan.seek_for(self.lead_index)
+        args = [_ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error"]
         if copy_ts:
             args += ["-copyts"]
         if seek > 0:
@@ -631,7 +635,7 @@ class _Job:
             pass
 
     def _flush(self, index: int, data: bytearray) -> None:
-        if data:
+        if data and index >= self.start_index:
             _write_atomic(self.state.segment_path(index), bytes(data))
 
     def _run(self) -> None:
@@ -645,7 +649,7 @@ class _Job:
             delta: Optional[float] = None
             pending = bytearray()
             moof: Optional[bytearray] = None
-            idx = self.start_index
+            idx = self.lead_index
             while not self.stopped:
                 hdr = _read_exact(f, 8)
                 if len(hdr) < 8:
@@ -683,17 +687,22 @@ class _Job:
                             delta = plan.ts_lead - COPY_TS_OFFSET
                         else:
                             delta = plan.starts[self.start_index] - t
-                    if (plan.ts_lead is not None and not pending and idx == self.start_index
+                    if (plan.ts_lead is not None and not pending and idx == self.lead_index
                             and t + delta < plan.starts[idx] - CUT_TOLERANCE):
                         moof = None   # the seek landed on an earlier keyframe: belongs to segments already made
                         continue
                     shift_fragment(moof, tracks, delta)
                     t += delta
-                    while idx + 1 < len(plan.starts) and t >= plan.starts[idx + 1] - CUT_TOLERANCE:
+                    # A fragment can start past the next planned cut when the source has a keyframe in its index
+                    # (Cues) that ffmpeg doesn't cut a fragment on. Never leave a segment empty: an empty one was
+                    # never written, so the player waited 45 s for it, got 503 and stalled (the sections that only
+                    # loaded after skipping away and back). The fragment goes into the empty segment instead; a job
+                    # restarted at that segment assigns it the same way, so restarts stay consistent.
+                    while pending and idx + 1 < len(plan.starts) and t >= plan.starts[idx + 1] - CUT_TOLERANCE:
                         self._flush(idx, pending)
                         pending = bytearray()
                         idx += 1
-                        if not self._advance(idx):
+                        if idx > self.start_index and not self._advance(idx):
                             return
                     pending += moof
                     pending += box

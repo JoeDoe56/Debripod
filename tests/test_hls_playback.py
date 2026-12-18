@@ -657,3 +657,49 @@ def test_copy_restart_segments_match_continuous_run(hls_env, tmp_path):
         again = _first_tfdts(_read(st.segment_path(i)), tracks)
         for tid, t in continuous[i].items():
             assert again[tid] == pytest.approx(t, abs=1e-3), (i, tid, again, continuous[i])
+
+
+def test_planned_cut_without_a_fragment_still_gets_a_segment(hls_env, mkv_copy):
+    # Real files: a keyframe in the Matroska Cues that ffmpeg makes no fragment on, so a planned segment had no
+    # fragment starting inside it. That segment was never written: the player waited 45 s, got 503 and stalled.
+    plan = hls.build_plan(mkv_copy)
+    assert plan.keyframes and len(plan.starts) > 2
+    a = plan.starts[1]
+    plan.starts = sorted(plan.starts + [a + 0.5, a + 1.0])   # fragments every 2.5 s: a + 0.5 gets none
+    target = plan.starts.index(a + 0.5)
+    s = hls.Session(plan)
+    hls_env.sessions.append(s)
+    assert s.wait_segment("v", target, timeout=30)
+    assert s.wait_segment("v", target + 1, timeout=30)
+
+
+def test_restart_after_a_cut_without_a_fragment_does_not_repeat_it(hls_env, mkv_copy):
+    # The segment with no fragment of its own takes the next fragment. A job restarted at the following segment
+    # must not put that same fragment in again (repeated video and audio would drift).
+    plan = hls.build_plan(mkv_copy)
+    a = plan.starts[1]
+    plan.starts = sorted(plan.starts + [a + 0.5, a + 1.0])
+    target = plan.starts.index(a + 0.5)
+    s = hls.Session(plan)
+    hls_env.sessions.append(s)
+    first = s.wait_segment("v", target, timeout=30)
+    assert first
+    st = s.states["v"]
+    st.job.stop()
+    st.job.thread.join(timeout=15)
+    for i in range(target + 1, len(plan.starts)):
+        try:
+            os.remove(st.segment_path(i))
+        except OSError:
+            pass
+    second = s.wait_segment("v", target + 1, timeout=30)
+    assert second
+    tracks = hls.init_tracks(next(_read(st.init_path())[o:o + n] for t, o, n, _h in
+                                  hls._boxes(_read(st.init_path()), 0, len(_read(st.init_path()))) if t == b"moov"))
+    ref = _ref_track(tracks, "video")
+
+    def times(path):
+        b = _read(path)
+        return [hls.fragment_time(b[o:o + n], tracks, ref) for t, o, n, _h in hls._boxes(b, 0, len(b)) if t == b"moof"]
+
+    assert not set(round(x, 3) for x in times(first)) & set(round(x, 3) for x in times(second))
