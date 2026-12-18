@@ -65,35 +65,38 @@
     // AAC fallbacks), so the first one this browser decodes is the best one.
     return variants.find(ok)||null;
   }
-  // Quality level for the measured throughput (bits/s). Levels are in preference order. The first one that fits
-  // in 75% of the throughput wins, else the smallest. While playing, step down only when less than 20 s is
-  // buffered ahead and step up only when at least 20 s is, so a healthy buffer never changes quality.
-  // Nothing measured yet (first song, new network): start at the level nearest AAC 128 and step up once the
-  // downloads show the connection can carry more, the way Apple Music starts low on a weak signal.
-  const ABR_SHARE=0.75,ABR_SWITCH_AHEAD=20,ABR_START_BANDWIDTH=150000;
+  // Quality level (m15872). Levels are in preference order. Every song starts at the level nearest AAC 128,
+  // so sound comes first; its first pieces are timed (and the network checks below keep the speed known before
+  // anything plays), so the following pieces move up as soon as the speed carries a higher level: at once with
+  // double headroom, else once ABR_UP_AHEAD seconds are buffered. A level is kept while it needs at most 90% of
+  // the speed; above that, or after a stall, it drops right away to the best level that fits in 70%.
+  // An estimate older than ABR_STALE_MS counts as unknown (then the level stays as it is).
+  const ABR_SHARE=0.7,ABR_KEEP_SHARE=0.9,ABR_UP_AHEAD=6,ABR_START_BANDWIDTH=150000,ABR_STALL_HOLD_MS=30000,ABR_STALE_MS=120000;
   // A failed quality switch is tried again after this long (it used to be given up for the rest of the song).
   const SWITCH_RETRY_MS=30000;
   function switchBlocked(rec){return !!(rec.switchFailedAt&&Date.now()-rec.switchFailedAt<SWITCH_RETRY_MS);}
+  const bwOf=l=>Number(l&&l.bandwidth)||0;
   function startLevel(levels){
     let pick=-1;
     for(let i=0;i<levels.length;i++){
-      const b=Number(levels[i].bandwidth)||0;
-      if(b<=ABR_START_BANDWIDTH&&(pick<0||b>(Number(levels[pick].bandwidth)||0)))pick=i;
+      const b=bwOf(levels[i]);
+      if(b<=ABR_START_BANDWIDTH&&(pick<0||b>bwOf(levels[pick])))pick=i;
     }
     if(pick>=0)return pick;
-    pick=0;for(let i=1;i<levels.length;i++)if((Number(levels[i].bandwidth)||0)<(Number(levels[pick].bandwidth)||0))pick=i;
+    pick=0;for(let i=1;i<levels.length;i++)if(bwOf(levels[i])<bwOf(levels[pick]))pick=i;
     return pick;
   }
-  function pickLevel(levels,bw,current,ahead){
+  function pickLevel(levels,bw,current,ahead,stalled){
     if(!levels||!levels.length)return null;
-    const cur=current==null?null:current;
-    if(!(bw>0))return cur==null?startLevel(levels):cur;
-    let target=levels.findIndex(l=>(Number(l.bandwidth)||0)<=bw*ABR_SHARE);
-    if(target<0){target=0;for(let i=1;i<levels.length;i++)if(levels[i].bandwidth<levels[target].bandwidth)target=i;}
-    if(cur==null||target===cur)return target;
-    const down=levels[target].bandwidth<levels[cur].bandwidth;
-    if(down)return ahead<ABR_SWITCH_AHEAD?target:cur;
-    return ahead>=ABR_SWITCH_AHEAD?target:cur;
+    if(current==null)return startLevel(levels);
+    const cur=current;
+    if(!(bw>0))return cur;
+    let target=levels.findIndex(l=>bwOf(l)<=bw*ABR_SHARE);
+    if(target<0){target=0;for(let i=1;i<levels.length;i++)if(bwOf(levels[i])<bwOf(levels[target]))target=i;}
+    if(target===cur)return cur;
+    if(bwOf(levels[target])<bwOf(levels[cur]))return bwOf(levels[cur])<=bw*ABR_KEEP_SHARE&&!stalled?cur:target;
+    if(stalled)return cur;
+    return ahead>=ABR_UP_AHEAD||bwOf(levels[target])<=bw*0.5?target:cur;
   }
 
   function parseMedia(text,baseUrl){
@@ -255,11 +258,34 @@
   const BRIDGE_PAUSE_DELAY_MS=500;
   const state={session:null,listeners:new Map(),tick:null,el:null,chain:null,volume:1,level:1,unlocked:false,bw:0,
     waBroken:false,bridge:null,rate:1};
-  // Throughput from segment downloads big enough to measure (small ones are mostly latency).
+  // Speed estimate (bits/s) from downloads big enough to measure (small ones are mostly latency). The time is
+  // from the response headers to the last byte plus one round trip, so the server preparing a piece (ffmpeg)
+  // never reads as a slow network. A slower sample pulls harder than a faster one pushes.
   function noteThroughput(bytes,ms){
-    if(!(bytes>=32000)||!(ms>0))return;
-    const sample=bytes*8/(ms/1000);
-    state.bw=state.bw>0?state.bw*0.7+sample*0.3:sample;
+    if(!(bytes>=32000)||!(ms>=0))return;
+    const sample=bytes*8/((Math.max(1,ms)+(state.rtt||0))/1000);
+    const old=currentBw();
+    state.bw=!(old>0)?sample:sample<old?old*0.4+sample*0.6:old*0.7+sample*0.3;
+    state.bwAt=Date.now();
+  }
+  // A download that failed or timed out (no HTTP status: the network, not the server) halves the estimate.
+  function noteFailure(){
+    state.fails=(state.fails||0)+1;
+    const old=currentBw();
+    state.bw=old>0?old*0.5:ABR_START_BANDWIDTH;state.bwAt=Date.now();
+  }
+  // Playback ran out of data: the estimate was too high. Cap it below the playing level and hold off stepping up.
+  function noteStall(rec){
+    state.stallAt=Date.now();state.stalls=(state.stalls||0)+1;
+    const lb=rec&&rec.levels&&rec.levels[rec.level]?bwOf(rec.levels[rec.level]):0;
+    const old=currentBw();
+    if(lb>0){state.bw=Math.min(old>0?old:lb,lb*0.8);state.bwAt=Date.now();}
+    logLine("net stall level="+(rec&&rec.variant)+" "+netSummary());
+  }
+  function currentBw(){return state.bw>0&&Date.now()-(state.bwAt||0)<ABR_STALE_MS?state.bw:0;}
+  function recentStall(){return Date.now()-(state.stallAt||0)<ABR_STALL_HOLD_MS;}
+  function netSummary(){
+    return "bw="+Math.round(currentBw()/1000)+"k rtt="+Math.round(state.rtt||0)+"ms stalls="+(state.stalls||0)+" fails="+(state.fails||0);
   }
   function emit(name){for(const fn of state.listeners.get(name)||[]){try{fn({type:name,target:media});}catch(e){}}}
   function ensureEl(){
@@ -424,10 +450,11 @@
     finally{try{ct(timer);}catch(e){}try{if(signal&&signal.removeEventListener)signal.removeEventListener("abort",onAbort);}catch(e){}}
   }
   function httpError(r,url){const e=new Error("request failed ("+r.status+"): "+url);e.status=r.status;return e;}
-  async function fetchBytes(url,signal){
+  async function fetchBytes(url,signal,timing){
     return withTimeout(signal,async sig=>{
       const r=await root.fetch(url,sig?{signal:sig}:undefined);
       if(!r.ok)throw httpError(r,url);
+      if(timing)timing.headersAt=Date.now();
       return r.arrayBuffer();
     });
   }
@@ -468,10 +495,10 @@
     const have=c.bufs.get(idx);if(have)return Promise.resolve(have);
     let p=c.inflight.get(idx);
     if(!p){
-      const t0=Date.now();
-      p=fetchBytes(rec.segments[idx].url).then(buf=>{
+      const t0=Date.now(),timing={};
+      p=fetchBytes(rec.segments[idx].url,undefined,timing).then(buf=>{
         c.inflight.delete(idx);
-        noteThroughput(buf.byteLength,Date.now()-t0);
+        noteThroughput(buf.byteLength,Date.now()-(timing.headersAt||t0));
         if(!c.bufs.has(idx)&&segCache.get(c.key)===c){c.bufs.set(idx,buf);c.bytes+=buf.byteLength;trimCache();}
         return buf;
       },e=>{
@@ -479,6 +506,7 @@
         // 404: the server no longer knows this stream (restarted, or the session was dropped); the old URLs
         // will never work again, so the next pump asks for a fresh plan instead of retrying them forever.
         if(e&&(e.status===404||e.status===410||e.status===403))rec.needsReplan=true;
+        if(!(e&&e.status))noteFailure();
         throw e;
       });
       c.inflight.set(idx,p);
@@ -533,7 +561,7 @@
     // Without MediaSource (decoded output only) every level is tried; a level Web Audio can't decode falls back.
     const levels=master.filter(v=>MSClass()?isTypeSupported(mimeFor(v.codecs)):true);
     if(!levels.length)throw new Error("no variant playable by this browser");
-    const level=pickLevel(levels,state.bw,null,0);
+    const level=pickLevel(levels,currentBw(),null,0);
     const variant=levels[level];
     const list=parseMedia(await fetchText(variant.url,signal),variant.url);
     if(!list.init||!list.segments.length)throw new Error("empty media playlist");
@@ -567,6 +595,7 @@
     rec.held=null;rec.bps=0;
     if(!rec.exact)rec.tickNext=-1;   // fragment sample counts would mix timescales
     if(s.lastInit===rec)s.lastInit=null;
+    logLine("net level "+v.name+" at piece "+rec.nextSeg+" "+netSummary());
     return true;
   }
   // Fresh master and media playlists for a song whose segment URLs stopped working (HTTP 404). The server
@@ -692,7 +721,7 @@
         if(rangeBuffered(s,a,b)){rec.nextSeg++;continue;}
       }
       if(rec.levels&&rec.levels.length>1&&!(rec.held&&rec.held.idx===rec.nextSeg)&&rec.placed){
-        const want=pickLevel(rec.levels,state.bw,rec.level,rec.startAbs+seg.start-playAbs);
+        const want=pickLevel(rec.levels,currentBw(),rec.level,rec.startAbs+seg.start-playAbs,recentStall());
         if(want!==rec.level&&!switchBlocked(rec)){
           let ok=false;try{ok=await switchLevel(s,rec,want);}catch(e){}
           if(!ok)rec.switchFailedAt=Date.now();
@@ -883,7 +912,7 @@
       if(rec.startAbs+seg.start-playAbs>Math.min(aheadSeconds(s),WA_AHEAD_SECONDS))return;
       if(hasPiece(s,rec,rec.nextSeg)){rec.nextSeg++;continue;}
       if(rec.levels&&rec.levels.length>1&&rec.nextSeg>0){
-        const want=pickLevel(rec.levels,state.bw,rec.level,coveredEnd(s.pieces,playAbs)-playAbs);
+        const want=pickLevel(rec.levels,currentBw(),rec.level,coveredEnd(s.pieces,playAbs)-playAbs,recentStall());
         if(want!==rec.level&&!switchBlocked(rec)){
           let ok=false;try{ok=await switchLevel(s,rec,want);}catch(e){}
           if(!ok)rec.switchFailedAt=Date.now();
@@ -930,7 +959,7 @@
       const cov=coveredEnd(s.pieces,now);
       const atEnd=allIn&&cov>=qEnd-0.02;
       if(!s.stalled){
-        if(cov-now<0.1&&!atEnd){s.pausedAt=Math.min(now,cov);stopNodes(s);s.stalled=true;emit("waiting");}
+        if(cov-now<0.1&&!atEnd){s.pausedAt=Math.min(now,cov);stopNodes(s);s.stalled=true;noteStall(s.cur);emit("waiting");}
       }else if(cov>s.pausedAt+0.01&&(cov-s.pausedAt>=0.5||atEnd)){
         startClock(s);
         if(s.seeking){s.anchor=null;s.seeking=null;emit("seeked");}
@@ -1219,9 +1248,67 @@
     removeAttribute(){},load(){},tick(){emit("timeupdate");}
   };
 
+  // Network checks (m15872), so the speed is known before a song plays and stays current when nothing downloads:
+  // a tiny ping every PING_MS (round trip; no answer counts as a bad signal), and a PROBE_BYTES speed test when
+  // the estimate is older than PROBE_MS and no piece is downloading. Only while DebriPod is on screen or playing,
+  // to spare mobile data and battery. While playing, a summary goes to the server log every NET_LOG_MS.
+  const PING_MS=10000,PING_TIMEOUT_MS=4000,PROBE_MS=60000,PROBE_BYTES=200000,NET_LOG_MS=60000;
+  async function fetchProbe(bytes,timeoutMs,timing){
+    const AC=root.AbortController,ac=typeof AC==="function"?new AC():null;
+    const timer=ac&&typeof root.setTimeout==="function"?root.setTimeout(()=>{try{ac.abort();}catch(e){}},timeoutMs):null;
+    try{
+      const r=await root.fetch("/api/playback/netprobe?bytes="+bytes+"&t="+Date.now(),{cache:"no-store",signal:ac?ac.signal:undefined});
+      if(!r.ok)throw httpError(r,"netprobe");
+      if(timing)timing.headersAt=Date.now();
+      return await r.arrayBuffer();
+    }finally{if(timer!=null){try{root.clearTimeout(timer);}catch(e){}}}
+  }
+  function playing(){const s=state.session;return !!(s&&(s.wa?s.want:s.el&&!s.el.paused));}
+  function netActive(){
+    if(playing())return true;
+    const d=root.document;return !!(d&&d.visibilityState!=="hidden");
+  }
+  function downloading(){for(const c of segCache.values())if(c.inflight.size)return true;return false;}
+  async function netCheck(){
+    const t0=Date.now();
+    try{await fetchProbe(0,PING_TIMEOUT_MS);const ms=Date.now()-t0;state.rtt=state.rtt>0?state.rtt*0.7+ms*0.3:ms;}
+    catch(e){if(!(e&&e.status))noteFailure();return;}
+    if(Date.now()-(state.bwAt||0)<PROBE_MS||downloading())return;
+    const timing={},t1=Date.now();
+    try{const buf=await fetchProbe(PROBE_BYTES,FETCH_TIMEOUT_MS,timing);noteThroughput(buf.byteLength,Date.now()-(timing.headersAt||t1));}
+    catch(e){if(!(e&&e.status))noteFailure();}
+  }
+  function netReport(){
+    const s=state.session;
+    if(!playing()||Date.now()-(state.netLogAt||0)<NET_LOG_MS)return;
+    state.netLogAt=Date.now();
+    let ahead="";
+    if(s&&s.wa){const now=clockAbs(s);ahead=" ahead="+(coveredEnd(s.pieces,now)-now).toFixed(1)+"s";}
+    logLine("net "+netSummary()+ahead+" level="+(s&&s.cur&&s.cur.variant));
+  }
+  function netWatch(delayMs){
+    if(typeof root.setTimeout!=="function"||typeof root.fetch!=="function")return;
+    if(state.netTimer!=null){try{root.clearTimeout(state.netTimer);}catch(e){}}
+    state.netTimer=root.setTimeout(async()=>{
+      state.netTimer=null;
+      if(netActive()){try{await netCheck();netReport();}catch(e){}}
+      if(state.netTimer==null)netWatch(PING_MS);
+    },delayMs||0);
+  }
+  // A new network (Wi-Fi to mobile data, back online): forget the old speed and measure again now.
+  function netReset(){state.bw=0;state.bwAt=0;state.rtt=0;netWatch(0);}
+  if(root.document&&typeof root.addEventListener==="function"){
+    try{
+      root.addEventListener("online",netReset);root.addEventListener("offline",()=>{state.bw=0;state.bwAt=0;});
+      const conn=root.navigator&&root.navigator.connection;if(conn&&conn.addEventListener)conn.addEventListener("change",netReset);
+      root.document.addEventListener("visibilitychange",()=>{if(root.document.visibilityState==="visible")netWatch(0);});
+    }catch(e){}
+    netWatch(0);
+  }
+
   const testing={resolveUrl,mimeFor,parseMaster,chooseVariant,parseMedia,readBoxes,parseTiming,
     primingFor,exactDuration,songTiming,fragmentTicks,fragmentStartTicks,pieceSpan,coveredEnd,WA_EDGE_SAMPLES,segmentAt,keyFor,AAC_PRIMING_SAMPLES,KEEP_BEHIND_SECONDS,AHEAD_SECONDS,
-    aheadSeconds,behindSeconds,KEEP_BEHIND_BYTES,MIN_AHEAD_SECONDS,pickLevel,startLevel,switchBlocked,segmentBytes,fetchBytes,FETCH_TIMEOUT_MS,segCache,CACHE_BUDGET,
+    aheadSeconds,behindSeconds,KEEP_BEHIND_BYTES,MIN_AHEAD_SECONDS,pickLevel,startLevel,switchBlocked,noteThroughput,noteFailure,noteStall,currentBw,net:()=>state,ABR_STALE_MS,segmentBytes,fetchBytes,FETCH_TIMEOUT_MS,segCache,CACHE_BUDGET,
     session:()=>state.session,chain:()=>state.chain};
 
   const api={streams:true,supported,decode,start,scheduleNext,cancelNext,setGap,pause,resume,resumeContext,seek,stop,snapshot,

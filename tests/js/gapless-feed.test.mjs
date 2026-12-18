@@ -134,16 +134,43 @@ test("aheadSeconds shrinks after a full buffer but never below the minimum", () 
   assert.ok(T.MIN_AHEAD_SECONDS > 0 && T.MIN_AHEAD_SECONDS < T.AHEAD_SECONDS);
 });
 
-test("pickLevel: first level within 75% of throughput, hysteresis on the buffer ahead", () => {
+test("pickLevel: every song starts at AAC 128, steps up early, drops at once when the speed or a stall says so (m15872)", () => {
   const L = [{bandwidth:2600000},{bandwidth:4600000},{bandwidth:280000},{bandwidth:140000}];
-  assert.equal(T.pickLevel(L, 0, null, 0), 3);              // nothing measured: start at AAC 128 (m15663)
-  assert.equal(T.pickLevel(L, 4000000, null, 0), 0);        // 3 Mbit/s usable: FLAC fits
-  assert.equal(T.pickLevel(L, 3000000, null, 0), 2);        // 2.25 Mbit/s: AAC 256
-  assert.equal(T.pickLevel(L, 100000, null, 0), 3);         // nothing fits: smallest
-  assert.equal(T.pickLevel(L, 3000000, 0, 25), 0);          // slow, but 25 s buffered: stay
-  assert.equal(T.pickLevel(L, 3000000, 0, 10), 2);          // slow and buffer low: step down
-  assert.equal(T.pickLevel(L, 50000000, 2, 10), 2);         // fast again, buffer low: stay
-  assert.equal(T.pickLevel(L, 50000000, 2, 25), 0);         // fast and buffer healthy: back up
+  assert.equal(T.pickLevel(L, 0, null, 0), 3);              // new song, nothing measured: AAC 128
+  assert.equal(T.pickLevel(L, 50000000, null, 0), 3);       // new song on a fast network: still AAC 128 first
+  assert.equal(T.pickLevel(L, 4000000, 3, 0), 3);           // FLAC fits in 70%, little buffered, no double headroom: wait
+  assert.equal(T.pickLevel(L, 4000000, 3, 6), 0);           // 6 s buffered: step up to FLAC
+  assert.equal(T.pickLevel(L, 10000000, 3, 0), 0);          // double headroom: step up at once
+  assert.equal(T.pickLevel(L, 10000000, 3, 20, true), 3);   // just stalled: no step up
+  assert.equal(T.pickLevel(L, 3200000, 0, 0), 0);           // FLAC needs under 90% of the speed: keep it
+  assert.equal(T.pickLevel(L, 3200000, 0, 0, true), 2);     // ...unless playback just stalled
+  assert.equal(T.pickLevel(L, 2500000, 0, 25), 2);          // FLAC over 90%: drop at once, whatever is buffered
+  assert.equal(T.pickLevel(L, 100000, 0, 25), 3);           // nothing fits: smallest
+  assert.equal(T.pickLevel(L, 0, 2, 0), 2);                 // speed unknown while playing: keep the level
+});
+
+test("speed estimate: failures and stalls pull it down, old estimates count as unknown", () => {
+  const sandbox = {module:{exports:{}}, console, URL, Date};
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox, {filename: sourcePath});
+  const F = sandbox.module.exports.testing;
+  assert.equal(F.currentBw(), 0);
+  F.noteThroughput(1000000, 1000);                           // 8 Mbit/s
+  assert.ok(Math.abs(F.currentBw() - 8000000) < 1);
+  F.noteThroughput(1000, 1);                                 // too small to measure
+  assert.ok(Math.abs(F.currentBw() - 8000000) < 1);
+  F.noteThroughput(125000, 1000);                            // 1 Mbit/s sample pulls hard
+  assert.ok(F.currentBw() < 4000000);
+  const before = F.currentBw();
+  F.noteFailure();
+  assert.ok(Math.abs(F.currentBw() - before / 2) < 1);
+  const rec = {variant:"flac", level:0, levels:[{bandwidth:2600000},{bandwidth:140000}]};
+  F.net().bw = 9000000; F.net().bwAt = Date.now();
+  F.noteStall(rec);                                          // capped below the level that stalled
+  assert.ok(F.currentBw() <= 2600000 * 0.8 + 1);
+  F.net().bwAt = Date.now() - F.ABR_STALE_MS - 1;
+  assert.equal(F.currentBw(), 0);
 });
 
 test("segmentBytes downloads each segment once and serves repeats from memory", async () => {

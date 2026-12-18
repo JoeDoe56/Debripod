@@ -3561,6 +3561,22 @@ async def hls_file(request: web.Request):
     return response
 
 
+@routes.get("/api/playback/netprobe")
+async def api_playback_netprobe(request: web.Request):
+    """Network check for the player (m15872): ?bytes=0 is a ping, up to 1 MB of random bytes is a speed test.
+    Random bytes so no proxy or compression can shrink them; never cached."""
+    try:
+        size = int(request.query.get("bytes") or 0)
+    except ValueError:
+        size = 0
+    size = max(0, min(size, 1_000_000))
+    return web.Response(
+        body=secrets.token_bytes(size) if size else b"",
+        content_type="application/octet-stream",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @routes.get("/api/playback/stream_info")
 async def api_playback_stream_info(request: web.Request):
     root_id = str(request.query.get("root_id") or "")
