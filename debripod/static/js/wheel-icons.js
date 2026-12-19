@@ -21,7 +21,7 @@
   });
   function descriptorFor(name, active){
     if(name === "heart") return active ? SF.likeActive : SF.like;
-    if(name === "watched") return active ? SF.watched : SF.unwatched;
+    if(name === "watched") return active ? SF.unwatched : SF.watched;   // m16494: watched shows eye.slash, unwatched shows eye
     if(name === "shuffle") return active ? SF.shuffleActive : SF.shuffle;
     if(name === "play" || name === "pause") return active == null ? SF[name] : active ? SF.pause : SF.play;
     return SF[name] || null;

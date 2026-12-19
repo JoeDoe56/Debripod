@@ -79,7 +79,7 @@
 
   function symbolDescriptor(name, active){
     if(name === "like" || name === "heart") return active ? symbols.likeActive : symbols.like;
-    if(name === "watched") return active ? symbols.watched : symbols.unwatched;
+    if(name === "watched") return active ? symbols.unwatched : symbols.watched;   // m16494: watched shows eye.slash, unwatched shows eye
     if(name === "play" || name === "pause" || name === "playpause") return active ? symbols.playPause : symbols.playPauseOutline;
     // Keep dotted SF names intact. The upstream glyph repository uses the
     // symbol name as its filename, so hyphenating here creates false assets.
