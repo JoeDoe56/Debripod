@@ -199,7 +199,7 @@
     }else if(ringValue != null){
       const ring = createRing(ringValue, {label:video ? "Watch progress" : "Audio quality"});
       if(ring){
-        if(video && item.symbol === "waveform"){
+        if(item.kind === "queue_item" && item.symbol === "waveform"){   // playing queue row, audio or video (m16684)
           ring.appendChild(makeSymbol("waveform", "Playing"));
         }else if(number){
           ring.appendChild(document.createElement("span"));
