@@ -184,6 +184,30 @@ test("speed estimate: failures and stalls pull it down, old estimates count as u
   assert.equal(F.currentBw(), 0);
 });
 
+test("latency-bound piece timings never pick a middle level; a speed test decides the step up (m16350)", () => {
+  const sourcePath = new URL("../../debripod/static/js/gapless-feed.js", import.meta.url);
+  const source = fs.readFileSync(sourcePath, "utf8");
+  const sandbox = {module:{exports:{}}, console, Date, Math, URL, setTimeout:()=>0, clearTimeout(){}};
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox, {filename: sourcePath.pathname});
+  const F = sandbox.module.exports.testing;
+  const L = [{bandwidth:3100000},{bandwidth:3100000},{bandwidth:280000},{bandwidth:140000}];
+  F.net().rtt = 120;
+  F.noteThroughput(64000, 11);                               // AAC 128 piece, shorter than a round trip
+  assert.ok(F.currentBw() > 3000000 && F.currentBw() < 4500000);
+  assert.equal(F.upHeld(), true);
+  assert.equal(F.net().probeWanted, true);
+  assert.equal(F.pickLevel(L, F.currentBw(), 3, 10, false, F.upHeld()), 3);   // no step to AAC 256
+  F.noteThroughput(64000, 5);                                // lower bound below the estimate: ignored
+  assert.ok(F.currentBw() > 3000000);
+  F.noteThroughput(200000, 40, true);                        // the speed test: ~10 Mb/s
+  assert.equal(F.upHeld(), false);
+  assert.equal(F.pickLevel(L, F.currentBw(), 3, 0, false, F.upHeld()), 0);    // straight to FLAC
+  F.noteThroughput(125000, 1000);                            // a slow piece (longer than a round trip) still pulls down
+  assert.ok(F.currentBw() < 5000000);
+});
+
 test("segmentBytes downloads each segment once and serves repeats from memory", async () => {
   let fetches = 0;
   const sandbox = {module:{exports:{}}, console, URL, Date,

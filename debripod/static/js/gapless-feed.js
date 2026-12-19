@@ -93,7 +93,7 @@
     pick=0;for(let i=1;i<levels.length;i++)if(bwOf(levels[i])<bwOf(levels[pick]))pick=i;
     return pick;
   }
-  function pickLevel(levels,bw,current,ahead,stalled){
+  function pickLevel(levels,bw,current,ahead,stalled,holdUp){
     if(!levels||!levels.length)return null;
     if(current==null)return startLevel(levels);
     const cur=current;
@@ -102,7 +102,7 @@
     if(target<0){target=0;for(let i=1;i<levels.length;i++)if(bwOf(levels[i])<bwOf(levels[target]))target=i;}
     if(target===cur)return cur;
     if(bwOf(levels[target])<bwOf(levels[cur]))return bwOf(levels[cur])<=bw*ABR_KEEP_SHARE&&!stalled?cur:target;
-    if(stalled)return cur;
+    if(stalled||holdUp)return cur;
     return ahead>=ABR_UP_AHEAD||bwOf(levels[target])<=bw*0.5?target:cur;
   }
 
@@ -268,13 +268,28 @@
   // Speed estimate (bits/s) from downloads big enough to measure (small ones are mostly latency). The time is
   // from the response headers to the last byte plus one round trip, so the server preparing a piece (ffmpeg)
   // never reads as a slow network. A slower sample pulls harder than a faster one pushes.
-  function noteThroughput(bytes,ms){
+  // A transfer shorter than one round trip is limited by latency, not speed (an AAC 128 piece is ~64 KB: on a
+  // 120 ms link it read as 3.9 Mb/s on a far faster network, so Blew stepped to AAC 256 before FLAC, m16350).
+  // Such a sample only says "at least this fast": it never lowers the estimate, and when it is all there is,
+  // stepping up waits for a proper speed test (asked for at once) instead of settling on a middle level.
+  function noteThroughput(bytes,ms,probe){
     if(!(bytes>=32000)||!(ms>=0))return;
     const sample=bytes*8/((Math.max(1,ms)+(state.rtt||0))/1000);
     const old=currentBw();
+    const bound=!probe&&state.rtt>0&&ms<state.rtt;
+    if(bound){
+      if(old>0&&sample<=old)return;
+      if(!(old>0)){state.bwBound=true;state.bwBoundAt=Date.now();state.probeWanted=true;netWatch(0);}
+    }else if(state.bwBound){
+      // The estimate so far was only a lower bound: a real measurement above it replaces it outright.
+      state.bwBound=false;
+      if(sample>old){state.bw=sample;state.bwAt=Date.now();return;}
+    }
     state.bw=!(old>0)?sample:sample<old?old*0.4+sample*0.6:old*0.7+sample*0.3;
     state.bwAt=Date.now();
   }
+  const BOUND_HOLD_MS=8000;
+  function upHeld(){return !!(state.bwBound&&Date.now()-(state.bwBoundAt||0)<BOUND_HOLD_MS);}
   // A download that failed or timed out (no HTTP status: the network, not the server) halves the estimate.
   function noteFailure(){
     state.fails=(state.fails||0)+1;
@@ -728,7 +743,7 @@
         if(rangeBuffered(s,a,b)){rec.nextSeg++;continue;}
       }
       if(rec.levels&&rec.levels.length>1&&!(rec.held&&rec.held.idx===rec.nextSeg)&&rec.placed){
-        const want=pickLevel(rec.levels,currentBw(),rec.level,rec.startAbs+seg.start-playAbs,recentStall());
+        const want=pickLevel(rec.levels,currentBw(),rec.level,rec.startAbs+seg.start-playAbs,recentStall(),upHeld());
         if(want!==rec.level&&!switchBlocked(rec)){
           let ok=false;try{ok=await switchLevel(s,rec,want);}catch(e){}
           if(!ok)rec.switchFailedAt=Date.now();
@@ -922,7 +937,7 @@
       if(rec.startAbs+seg.start-playAbs>waAhead(s))return;
       if(hasPiece(s,rec,rec.nextSeg)){rec.nextSeg++;continue;}
       if(rec.levels&&rec.levels.length>1&&rec.nextSeg>0){
-        const want=pickLevel(rec.levels,currentBw(),rec.level,coveredEnd(s.pieces,playAbs)-playAbs,recentStall());
+        const want=pickLevel(rec.levels,currentBw(),rec.level,coveredEnd(s.pieces,playAbs)-playAbs,recentStall(),upHeld());
         if(want!==rec.level&&!switchBlocked(rec)){
           let ok=false;try{ok=await switchLevel(s,rec,want);}catch(e){}
           if(!ok)rec.switchFailedAt=Date.now();
@@ -1303,9 +1318,10 @@
     const t0=Date.now();
     try{await fetchProbe(0,PING_TIMEOUT_MS);const ms=Date.now()-t0;state.rtt=state.rtt>0?state.rtt*0.7+ms*0.3:ms;}
     catch(e){if(!(e&&e.status))noteFailure();return;}
-    if(Date.now()-(state.bwAt||0)<PROBE_MS||downloading())return;
+    const wanted=!!state.probeWanted;state.probeWanted=false;
+    if(!wanted&&(Date.now()-(state.bwAt||0)<PROBE_MS||downloading()))return;
     const timing={},t1=Date.now();
-    try{const buf=await fetchProbe(PROBE_BYTES,FETCH_TIMEOUT_MS,timing);noteThroughput(buf.byteLength,Date.now()-(timing.headersAt||t1));}
+    try{const buf=await fetchProbe(PROBE_BYTES,FETCH_TIMEOUT_MS,timing);noteThroughput(buf.byteLength,Date.now()-(timing.headersAt||t1),true);}
     catch(e){if(!(e&&e.status))noteFailure();}
   }
   function netReport(){
@@ -1341,7 +1357,7 @@
 
   const testing={resolveUrl,mimeFor,parseMaster,chooseVariant,parseMedia,readBoxes,parseTiming,
     primingFor,exactDuration,songTiming,fragmentTicks,fragmentStartTicks,pieceSpan,coveredEnd,WA_EDGE_SAMPLES,segmentAt,keyFor,AAC_PRIMING_SAMPLES,KEEP_BEHIND_SECONDS,AHEAD_SECONDS,
-    aheadSeconds,behindSeconds,KEEP_BEHIND_BYTES,MIN_AHEAD_SECONDS,pickLevel,startLevel,switchBlocked,noteThroughput,noteFailure,noteStall,currentBw,net:()=>state,ABR_STALE_MS,segmentBytes,fetchBytes,FETCH_TIMEOUT_MS,segCache,CACHE_BUDGET,
+    aheadSeconds,behindSeconds,KEEP_BEHIND_BYTES,MIN_AHEAD_SECONDS,pickLevel,startLevel,switchBlocked,noteThroughput,upHeld,noteFailure,noteStall,currentBw,net:()=>state,ABR_STALE_MS,segmentBytes,fetchBytes,FETCH_TIMEOUT_MS,segCache,CACHE_BUDGET,
     session:()=>state.session,chain:()=>state.chain};
 
   const api={streams:true,supported,decode,start,scheduleNext,cancelNext,setGap,pause,resume,resumeContext,seek,stop,snapshot,
