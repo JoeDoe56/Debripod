@@ -628,6 +628,9 @@
 
   function renderList(options){
     const renderOptions = options || {};
+    // m16494: while Now Playing covers the list, nothing redraws rows behind it (a sync or watched toggle
+    // used to refill them, so their text showed through video without letterboxing). Restoring draws them.
+    if(nowPlayingListSnapshot && !renderOptions.restoringNowPlaying) return;
     // A new page (items changed, not a scroll or an in-place row update) swaps the
     // whole list in one blurReplace instead of every row animating its own text.
     const overlays = window.LiquidGlassOverlays;
