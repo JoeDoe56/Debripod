@@ -13,6 +13,8 @@
     prev: {name:"backward.end.alt.fill", file:"backward.end.alt.fill", ext:"png"},
     like: {name:"heart", file:"heart", ext:"png"},
     likeActive: {name:"heart.fill", file:"heart.fill", ext:"png"},
+    watched: {name:"eye", file:"eye", ext:"png"},
+    unwatched: {name:"eye.slash", file:"eye.slash", ext:"png"},
     playPause: {name:"playpause.fill", file:"playpause.fill", ext:"png"},
     playPauseOutline: {name:"playpause", file:"playpause", ext:"png"},
     "play.fill": {name:"play.fill", file:"play.fill", ext:"png"},
@@ -77,6 +79,7 @@
 
   function symbolDescriptor(name, active){
     if(name === "like" || name === "heart") return active ? symbols.likeActive : symbols.like;
+    if(name === "watched") return active ? symbols.watched : symbols.unwatched;
     if(name === "play" || name === "pause" || name === "playpause") return active ? symbols.playPause : symbols.playPauseOutline;
     // Keep dotted SF names intact. The upstream glyph repository uses the
     // symbol name as its filename, so hyphenating here creates false assets.

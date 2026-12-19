@@ -223,6 +223,44 @@ def media_progress_for(root_id: str, rel: str, runtime: PlaybackRuntime | None =
     return out
 
 
+def set_media_watched(items: Any, watched: bool, runtime: PlaybackRuntime | None = None) -> dict:
+    """Mark videos watched (100%, next play starts at 0) or unwatched (progress cleared, 0%)."""
+    entries = []
+    for it in items if isinstance(items, list) else []:
+        if not isinstance(it, dict):
+            continue
+        rid = str(it.get("root_id") or "").strip()
+        rel = str(it.get("rel") or "").replace(chr(92), "/").strip("/")
+        if rid and rel and rid != _search_stream_root_id():
+            entries.append((rid, rel, it.get("duration")))
+    entries = entries[:2000]
+    if not entries:
+        return {"ok": False, "error": "no items"}
+    state, lock = _runtime_parts(runtime)
+    with lock:
+        progress = state.get("media_progress")
+        if not isinstance(progress, dict):
+            progress = {}
+        for rid, rel, dur in entries:
+            key = media_progress_key(rid, rel)
+            if not watched:
+                progress.pop(key, None)
+                continue
+            old = progress.get(key) if isinstance(progress.get(key), dict) else {}
+            try:
+                d = float(dur or 0)
+            except Exception:
+                d = 0.0
+            # completion_percent needs a duration; any positive one gives 100% once ended.
+            d = max(d, float(old.get("duration") or 0), 1.0)
+            progress[key] = {"root_id": rid, "rel": rel, "position": 0.0, "duration": d,
+                             "updated": time.time(), "ended": True, "marked": True}
+        state["media_progress"] = progress
+        state["version"] = int(state.get("version") or 0) + 1
+    save_playback_state_best_effort(runtime)
+    return {"ok": True, "count": len(entries), "watched": bool(watched)}
+
+
 RECENT_MAX_ITEMS = 100
 
 
@@ -571,14 +609,21 @@ def playback_update_from_client(payload: dict, runtime: PlaybackRuntime | None =
             if not isinstance(progress, dict):
                 progress = {}
             ended = ev == "ended"
-            progress[media_progress_key(root_id, rel)] = {
+            key = media_progress_key(root_id, rel)
+            # Marked watched by hand stays watched while it plays again (only "mark as unwatched" clears it).
+            old = progress.get(key)
+            marked = bool(isinstance(old, dict) and old.get("marked"))
+            entry = {
                 "root_id": root_id,
                 "rel": rel,
                 "position": max(0.0, pos_f),
-                "duration": max(0.0, float(dur_f or 0.0)),
+                "duration": max(0.0, float(dur_f or 0.0)) or (float(old.get("duration") or 0.0) if marked else 0.0),
                 "updated": time.time(),
-                "ended": bool(ended),
+                "ended": bool(ended or marked),
             }
+            if marked:
+                entry["marked"] = True
+            progress[key] = entry
             state["media_progress"] = progress
 
         # recent list

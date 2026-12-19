@@ -64,6 +64,7 @@
       source_id: text(item.source_id || item.video_id || item.result_id),
       year: item.year == null ? null : item.year,
       show_key: text(item.show_key),
+      show_title: text(item.show_title),
       season: item.season == null ? null : item.season,
       episode: item.episode == null ? null : item.episode,
     };
@@ -75,6 +76,7 @@
   function isPlayableItem(item){
     const kind = text(item && item.kind);
     if(kind === "track") return true;
+    if(kind === "show_episode") return true;   // a season plays in order like an album
     return kind === "file" && (item.media === "audio" || item.media === "video");
   }
 
@@ -355,6 +357,10 @@
       art: item.art,
       ext: item.ext,
       quality: item.quality,
+      show_key: item.show_key,
+      show_title: item.show_title,
+      season: item.season,
+      episode: item.episode,
     };
   }
 

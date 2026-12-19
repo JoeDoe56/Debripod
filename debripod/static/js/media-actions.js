@@ -52,6 +52,7 @@
         album: String(item.album || ""),
         genre: String(item.genre || ""),
         collection_root_ids: item.collection_root_ids || [],
+        completion_percent: item.completion_percent == null ? null : Number(item.completion_percent),
       };
     }
     const knownNonPlayable = new Set([
@@ -88,6 +89,8 @@
       ext: String(item.ext || ""),
       quality: String(item.quality || ""),
       liked: !!item.liked,
+      watched: Number(item.completion_percent) >= 100,
+      duration: item.duration == null ? null : item.duration,
       year: item.year == null ? null : item.year,
       show_key: String(item.show_key || item.showKey || item.show_title || ""),
       show_title: String(item.show_title || item.showTitle || ""),
@@ -163,8 +166,15 @@
     const canLike = current.playable || BOUNDED_WHEEL_COLLECTIONS.has(current.type);
     const canPlaylist = current.playable ? !!(current.root_id && current.rel) : (current.collection_root_ids || []).length <= 1;
     const queueAction = current.collection ? "_collection" : "";
+    // Episodes, movies and seasons: the top slot is "mark as watched / unwatched" instead of Like. A whole show
+    // shows it disabled, so one misinput cannot erase a show's watch progress (m16213).
+    const watchable = current.type === "episode" || current.type === "movie" || current.type === "show_season" || current.type === "show";
+    const top = watchable
+      ? {action:"toggle_watched", enabled: current.type !== "show", position:"top", active: !!(opts.watched ?? current.watched),
+        label: (opts.watched ?? current.watched) ? "Mark as unwatched" : "Mark as watched"}
+      : {action:"toggle_like", enabled: canLike, position:"top", active: !!(opts.liked ?? current.liked)};
     return {
-      toggle_like: {action:"toggle_like", enabled: canLike, position:"top", active: !!(opts.liked ?? current.liked)},
+      toggle_like: top,
       add_to_playlist: {action:"add_to_playlist", enabled: canPlaylist, position:"bottom"},
       play_next: {action:"play_next" + queueAction, enabled: true, position:"right"},
       play_after: {action:"play_after" + queueAction, enabled: true, position:"left"},
@@ -183,6 +193,74 @@
     const likes = new Map();
     const likeWrites = new Map();
     const likeQueue = new Map();
+    // Watched status by progress key (root::rel), as last written here; else the server's progress, else the row.
+    const watchedKnown = new Map();
+
+    function progressKey(target){
+      return String(target.root_id || "") + "::" + String(target.rel || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    }
+
+    function knownWatched(target){
+      const current = targetObject(target);
+      const key = progressKey(current);
+      if(watchedKnown.has(key)) return watchedKnown.get(key);
+      const saved = win.state && win.state.serverMediaProgress && win.state.serverMediaProgress[key];
+      if(saved && saved.completion_percent != null) return Number(saved.completion_percent) >= 100;
+      if(current.collection) return Number(current.completion_percent) >= 100;
+      return !!current.watched;
+    }
+
+    // Visible rows follow at once: episode circles, and the season row when a season was toggled.
+    function applyWatchedToRows(keys, percent, season){
+      const items = win.state && Array.isArray(win.state.items) ? win.state.items : [];
+      let changed = false;
+      for(const row of items){
+        if(!row) continue;
+        const rowKey = progressKey({root_id: row.root_id != null ? row.root_id : (row.root && row.root.id), rel: row.rel});
+        const hit = (row.rel && keys.has(rowKey)) ||
+          (season && row.kind === "show_season" && String(row.show_key || "") === String(season.show_key || season.value || "") && Number(row.season) === Number(season.season));
+        if(!hit) continue;
+        row.completion_percent = percent;
+        if(Array.isArray(row.pills)) row.pills = row.pills.map(p => /^\d+%$/.test(String(p)) ? percent + "%" : p);
+        changed = true;
+      }
+      if(changed && typeof win.renderList === "function"){ try{ win.renderList(); }catch(_error){} }
+    }
+
+    async function setWatched(items, value, season){
+      if(!root.apiClient || !root.apiClient.apiPost) return false;
+      const payload = {watched: !!value, items: items.map(t => ({root_id: t.root_id, rel: t.rel,
+        duration: t.duration != null ? t.duration : (t.canonical_queue_item && t.canonical_queue_item.duration)}))};
+      const res = await root.apiClient.apiPost("/api/playback/watched", payload);
+      if(!res || !res.ok) throw new Error((res && res.json && res.json.error) || "Could not save watched status");
+      const progress = win.state && win.state.serverMediaProgress;
+      const keys = new Set();
+      for(const t of items){
+        const key = progressKey(t);
+        keys.add(key);
+        watchedKnown.set(key, !!value);
+        if(progress){
+          if(value) progress[key] = Object.assign({}, progress[key] || {}, {position:0, ended:true, completion_percent:100});
+          else delete progress[key];
+        }
+      }
+      applyWatchedToRows(keys, value ? 100 : 0, season);
+      if(typeof win.updateWheelLabels === "function"){ try{ win.updateWheelLabels(); }catch(_error){} }
+      return true;
+    }
+
+    // One episode or movie flips; a season marks every episode watched unless all are, then all unwatched.
+    async function toggleWatched(target){
+      const current = targetObject(target || targetFromCurrent());
+      if(current.collection){
+        if(current.type !== "show_season") return false;
+        const items = (await expandCollection(current)).filter(item => item.root_id && item.rel);
+        if(!items.length) return false;
+        return setWatched(items, !items.every(item => knownWatched(item)), current);
+      }
+      if(!current.playable || !current.root_id || !current.rel) return false;
+      return setWatched([current], !knownWatched(current));
+    }
 
     function nowPlayingTarget(){
       if(!win.state || !win.state.now) return normalizeMediaTarget(null);
@@ -415,6 +493,7 @@
       if(action === "toggle_like"){
         return toggleLike(target);
       }
+      if(action === "toggle_watched") return toggleWatched(target);
       if(action === "play_next") return root.playbackQueue && root.playbackQueue.insertNext(target.canonical_queue_item);
       if(action === "play_after") return root.playbackQueue && root.playbackQueue.append(target.canonical_queue_item);
       if(action === "play_next_collection") return enqueueCollection(target, "next");
@@ -428,7 +507,9 @@
     function wheelActions(target, options){
       const current = targetObject(target);
       const known = current.playable ? likes.get(mediaKey(current)) : undefined;
-      return wheelActionsForTarget(current, Object.assign(known === undefined ? {} : {liked:known}, options || {}));
+      const extra = known === undefined ? {} : {liked:known};
+      if(current.type === "episode" || current.type === "movie" || current.type === "show_season") extra.watched = knownWatched(current);
+      return wheelActionsForTarget(current, Object.assign(extra, options || {}));
     }
 
     function wheelActionsForCurrentTarget(explicit, options){
@@ -440,6 +521,7 @@
       const command = String(action || "");
       if(!Object.values(wheelActionsForTarget(target)).some(item=>item.enabled && item.action === command)) return false;
       if(command === "toggle_like") return toggleLike(target);
+      if(command === "toggle_watched") return toggleWatched(target);
       if(command === "add_to_playlist"){
         if(typeof win.viewMediaPlaylistAdd !== "function") return false;
         const items = target.collection ? await expandCollection(target) : [target];
@@ -461,6 +543,8 @@
       wheelActionsForCurrentTarget: wheelActionsForCurrentTarget,
       executeWheelAction,
       toggleLikeForCurrentTarget: () => toggleLike(targetFromCurrent()), executeAction,
+      toggleWatched, toggleWatchedForCurrentTarget: () => toggleWatched(targetFromCurrent()),
+      nowPlayingWatched: () => knownWatched(nowPlayingTarget()),
     };
   }
 

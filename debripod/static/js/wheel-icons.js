@@ -14,11 +14,14 @@
     playAfter:{name:"text.append",file:"text.append",ext:"png",note:"text.line.last.and.arrowtriangle.forward is unavailable upstream"},
     like:{name:"heart",file:"heart",ext:"png"},
     likeActive:{name:"heart.fill",file:"heart.fill",ext:"png"},
+    watched:{name:"eye",file:"eye",ext:"png"},
+    unwatched:{name:"eye.slash",file:"eye.slash",ext:"png"},
     shuffle:{name:"shuffle",file:"shuffleinactivefull-fixed",legacy:true},
     shuffleActive:{name:"shuffle.fill",file:"shuffleactivefull-fixed",legacy:true}
   });
   function descriptorFor(name, active){
     if(name === "heart") return active ? SF.likeActive : SF.like;
+    if(name === "watched") return active ? SF.watched : SF.unwatched;
     if(name === "shuffle") return active ? SF.shuffleActive : SF.shuffle;
     if(name === "play" || name === "pause") return active == null ? SF[name] : active ? SF.pause : SF.play;
     return SF[name] || null;

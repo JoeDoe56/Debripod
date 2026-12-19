@@ -66,7 +66,7 @@ from .runtime_state import *
 from .runtime_downloads import *
 from .settings import APP_SETTING_KEYS, DEFAULT_APP_SETTINGS, DEFAULT_UI_SETTINGS, DEVICE_SETTING_KEYS, SECRET_SETTING_KEYS, SERVER_SETTING_KEYS, SETTING_DESCRIPTORS, default_app_settings, executable_status, ensure_app_settings, masked_settings, migrate_owner_server_settings, migrate_user_secrets, pick_system_path, save_app_settings, save_server_settings, settings_fingerprint
 from .settings import adopt_global_secrets_for_owner, load_server_settings, retire_user_lastfm_credentials
-from .playback.state import load_playback_runtime
+from .playback.state import load_playback_runtime, set_media_watched
 from .playback import hls as hls_play
 
 # =========================
@@ -3373,8 +3373,17 @@ async def api_library_filemeta(request: web.Request):
 
     title = meta.get("title") or os.path.splitext(os.path.basename(abs_path))[0]
     file_title = title
+    episode_fields: dict = {}
     if is_video(abs_path):
         title = await _video_episode_title(rel) or title
+        # Show and season for the system media player's second line (where a song shows the artist).
+        try:
+            parsed = parse_video_filename(rel)
+        except Exception:
+            parsed = {}
+        show = str(parsed.get("show_title") or "").strip()
+        if show and parsed.get("episode") is not None:
+            episode_fields = {"show_title": show, "season": parsed.get("season"), "episode": parsed.get("episode")}
 
     return json_response(
         {
@@ -3387,6 +3396,7 @@ async def api_library_filemeta(request: web.Request):
             "tech": meta.get("tech") or "",
             "art": art,
             "artIdentity": str((art_info or {}).get("art_identity") or ""),
+            **episode_fields,
         }
     )
 
@@ -3575,6 +3585,17 @@ async def api_playback_netprobe(request: web.Request):
         content_type="application/octet-stream",
         headers={"Cache-Control": "no-store"},
     )
+
+
+@routes.post("/api/playback/watched")
+async def api_playback_watched(request: web.Request):
+    """Mark as watched / unwatched (m16027): {"watched": bool, "items": [{"root_id", "rel", "duration"}]}."""
+    try:
+        js = await request.json() or {}
+    except Exception:
+        js = {}
+    out = await asyncio.to_thread(set_media_watched, js.get("items"), bool(js.get("watched")), user_runtime_for(request).playback)
+    return json_response(out, status=200 if out.get("ok") else 400)
 
 
 @routes.get("/api/playback/stream_info")

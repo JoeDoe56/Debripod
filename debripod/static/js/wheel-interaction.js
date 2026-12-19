@@ -549,7 +549,7 @@
             label.classList.toggle("wheelActionDisabled", !!active && (!item || item.enabled === false));
             if (active && item) {
               const icon = label.querySelector(".wheelIcon");
-              const symbol = actionSymbols[key];
+              const symbol = item.action === "toggle_watched" ? "watched" : actionSymbols[key];
               if (icon && root.uiPrimitives && typeof root.uiPrimitives.setSymbol === "function") {
                 root.uiPrimitives.setSymbol(icon, symbol, {active:!!item.active, label: item.label || key});
                 icon.hidden = false;
@@ -565,7 +565,7 @@
           });
           if (!active && typeof win.updateWheelLabels === "function") win.updateWheelLabels();
           // The icons are up already; fill or clear the heart once the server answers.
-          const like = active && actions && actions.toggle_like;
+          const like = active && actions && actions.toggle_like && actions.toggle_like.action === "toggle_like" ? actions.toggle_like : null;
           if (like && root.mediaActions && typeof root.mediaActions.refreshLike === "function") {
             Promise.resolve(root.mediaActions.refreshLike(target)).then(liked => {
               if (session !== actionSession || liked == null || liked === like.active) return;

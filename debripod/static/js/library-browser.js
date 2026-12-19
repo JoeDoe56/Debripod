@@ -315,7 +315,7 @@ async function goBack(){
     // Resolve every candidate, not only the track that starts playback.
     const roots = new Map((state.roots || []).map(root=>[root.id, root]));
     const fallback = state.current && state.current.root;
-    return (items || []).filter(it=>it && !it.disabled && (it.kind === "track" || (it.kind === "file" && ["audio","video"].includes(it.media))))
+    return (items || []).filter(it=>it && !it.disabled && (it.kind === "track" || it.kind === "show_episode" || (it.kind === "file" && ["audio","video"].includes(it.media))))
       .map(it=>{
         const id = it.root && it.root.id || it.root_id || (fallback && fallback.id);
         const root = it.root || roots.get(id) || (id ? {id, name:"Library", mode:"metadata"} : null);
@@ -347,10 +347,20 @@ async function goBack(){
     }finally{ randomSelectionPending = false; }
   }
 
+  // Lock screen / Control Center second line for an episode: "Show · Season 2" (where a song shows the artist).
+  function videoSecondLine(meta, item){
+    const m = meta || {}, it = item || {};
+    const show = String(m.show_title || it.show_title || "").trim();
+    if(!show) return m.artist || "";
+    const season = m.season != null ? m.season : it.season;
+    const n = Number(season);
+    return Number.isFinite(n) && season !== "" && season != null ? show + " · " + (n === 0 ? "Specials" : "Season " + n) : show;
+  }
+
   function buildVideoPlaylistFromItems(items){
     const pl = [];
     for(const it of items){
-      if(it && (it.kind === "track" || (it.kind === "file" && (it.media === "audio" || it.media === "video")))){
+      if(it && (it.kind === "track" || it.kind === "show_episode" || (it.kind === "file" && (it.media === "audio" || it.media === "video")))){
         pl.push(it);
       }
     }
@@ -486,7 +496,7 @@ async function goBack(){
 
     await updateNowPlayingDisplay(meta, item.label || "Video", {animateArt: true, animatePill: true});
     if(forceShow) openNowPlayingExplicit();
-    updateMediaSession({title: meta.title || item.label || "Video", artist: meta.artist || "", album: meta.album || "", art: meta.art || ""});
+    updateMediaSession({title: meta.title || item.label || "Video", artist: videoSecondLine(meta, item), album: meta.album || "", art: meta.art || ""});
     try{ syncMediaSessionControls(); }catch(e){}
 
     try{

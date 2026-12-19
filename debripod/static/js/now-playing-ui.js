@@ -319,7 +319,9 @@ function updateWheelLabels(){
       if(!isVideoActive()){
         setWheelLabel(lMenu, "heart", !!(lastfmState.lovedKnown && lastfmState.loved), {seekMode:true});
       }else{
-        setWheelLabel(lMenu, "menu");
+        let watched = false;
+        try{ const a = window.DebriPod && DebriPod.mediaActions; watched = !!(a && a.nowPlayingWatched && a.nowPlayingWatched()); }catch(e){}
+        setWheelLabel(lMenu, "watched", watched, {seekMode:true});
       }
       setWheelLabel(lRev, "back15", false, {seekMode:true});
       setWheelLabel(lFwd, "forward15", false, {seekMode:true});

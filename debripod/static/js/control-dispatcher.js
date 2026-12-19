@@ -207,6 +207,8 @@
         case "toggle_like":
           // Keep the wheel in seek mode long enough to show the new heart.
           callMaybe("resetSeekIdle");
+          // Video: the same slot marks the episode or movie watched / unwatched (m16027).
+          if(callMaybe("isVideoActive") && mediaActions && mediaActions.toggleWatchedForCurrentTarget) return mediaActions.toggleWatchedForCurrentTarget();
           if(mediaActions && mediaActions.toggleLikeForCurrentTarget) return mediaActions.toggleLikeForCurrentTarget();
           return undefined;
         case "skip_forward":
