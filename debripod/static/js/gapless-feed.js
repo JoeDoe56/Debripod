@@ -72,7 +72,8 @@
     // AAC fallbacks), so the first one this browser decodes is the best one.
     return variants.find(ok)||null;
   }
-  // Quality level (m15872). Levels are in preference order. Every song starts at the level nearest AAC 128,
+  // Quality level (m15872). Levels are in preference order. With the speed already measured a song starts at the
+  // best level that fits (m16478); otherwise it starts at the level nearest AAC 128,
   // so sound comes first; its first pieces are timed (and the network checks below keep the speed known before
   // anything plays), so the following pieces move up as soon as the speed carries a higher level: at once with
   // double headroom, else once ABR_UP_AHEAD seconds are buffered. A level is kept while it needs at most 90% of
@@ -95,11 +96,22 @@
   }
   function pickLevel(levels,bw,current,ahead,stalled,holdUp){
     if(!levels||!levels.length)return null;
-    if(current==null)return startLevel(levels);
+    // A new song starts at AAC 128 unless the speed is already measured (the song before, or a network check):
+    // then it starts straight at the best level that fits, with no switch a few seconds in (m16478). A
+    // latency-bound estimate or a recent stall still starts low.
+    const fits=()=>{
+      let t=levels.findIndex(l=>bwOf(l)<=bw*ABR_SHARE);
+      if(t<0){t=0;for(let i=1;i<levels.length;i++)if(bwOf(levels[i])<bwOf(levels[t]))t=i;}
+      return t;
+    };
+    if(current==null){
+      if(!(bw>0)||stalled||holdUp)return startLevel(levels);
+      const t=fits(),low=startLevel(levels);
+      return bwOf(levels[t])>bwOf(levels[low])?t:low;
+    }
     const cur=current;
     if(!(bw>0))return cur;
-    let target=levels.findIndex(l=>bwOf(l)<=bw*ABR_SHARE);
-    if(target<0){target=0;for(let i=1;i<levels.length;i++)if(bwOf(levels[i])<bwOf(levels[target]))target=i;}
+    const target=fits();
     if(target===cur)return cur;
     if(bwOf(levels[target])<bwOf(levels[cur]))return bwOf(levels[cur])<=bw*ABR_KEEP_SHARE&&!stalled?cur:target;
     if(stalled||holdUp)return cur;
@@ -583,7 +595,7 @@
     // Without MediaSource (decoded output only) every level is tried; a level Web Audio can't decode falls back.
     const levels=master.filter(v=>MSClass()?isTypeSupported(mimeFor(v.codecs)):true);
     if(!levels.length)throw new Error("no variant playable by this browser");
-    const level=pickLevel(levels,currentBw(),null,0);
+    const level=pickLevel(levels,currentBw(),null,0,recentStall(),upHeld());
     const variant=levels[level];
     const list=parseMedia(await fetchText(variant.url,signal),variant.url);
     if(!list.init||!list.segments.length)throw new Error("empty media playlist");

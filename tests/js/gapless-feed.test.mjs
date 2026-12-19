@@ -145,10 +145,14 @@ test("aheadSeconds shrinks after a full buffer but never below the minimum", () 
   assert.ok(T.MIN_AHEAD_SECONDS > 0 && T.MIN_AHEAD_SECONDS < T.AHEAD_SECONDS);
 });
 
-test("pickLevel: every song starts at AAC 128, steps up early, drops at once when the speed or a stall says so (m15872)", () => {
+test("pickLevel: a song starts at AAC 128 unless the speed is known, steps up early, drops at once when the speed or a stall says so (m15872)", () => {
   const L = [{bandwidth:2600000},{bandwidth:4600000},{bandwidth:280000},{bandwidth:140000}];
   assert.equal(T.pickLevel(L, 0, null, 0), 3);              // new song, nothing measured: AAC 128
-  assert.equal(T.pickLevel(L, 50000000, null, 0), 3);       // new song on a fast network: still AAC 128 first
+  assert.equal(T.pickLevel(L, 50000000, null, 0), 0);       // new song, speed known and fast: FLAC at once (m16478)
+  assert.equal(T.pickLevel(L, 1000000, null, 0), 2);        // speed known, FLAC doesn't fit: AAC 256 at once
+  assert.equal(T.pickLevel(L, 50000000, null, 0, true), 3);  // just stalled: AAC 128 first
+  assert.equal(T.pickLevel(L, 50000000, null, 0, false, true), 3);   // latency-bound estimate: AAC 128 first
+  assert.equal(T.pickLevel(L, 150000, null, 0), 3);         // slow: never below AAC 128 at the start
   assert.equal(T.pickLevel(L, 4000000, 3, 0), 3);           // FLAC fits in 70%, little buffered, no double headroom: wait
   assert.equal(T.pickLevel(L, 4000000, 3, 6), 0);           // 6 s buffered: step up to FLAC
   assert.equal(T.pickLevel(L, 10000000, 3, 0), 0);          // double headroom: step up at once
