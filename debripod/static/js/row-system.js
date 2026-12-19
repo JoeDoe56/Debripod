@@ -199,12 +199,13 @@
     }else if(ringValue != null){
       const ring = createRing(ringValue, {label:video ? "Watch progress" : "Audio quality"});
       if(ring){
-        if(number){
+        if(video && item.symbol === "waveform"){
+          ring.appendChild(makeSymbol("waveform", "Playing"));
+        }else if(number){
           ring.appendChild(document.createElement("span"));
           ring.lastChild.className = "dpRowNumber";
           ring.lastChild.textContent = number;
         }else if(item.playing || item.is_playing) ring.appendChild(makeSymbol("play.fill", "Playing"));
-        else if(video && item.symbol === "waveform") ring.appendChild(makeSymbol("waveform", "Playing"));
         slot.appendChild(ring);
       }
     }else if(number){
