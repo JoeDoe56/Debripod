@@ -140,6 +140,8 @@ html, body, button, input, select, textarea {
 /* These SF assets have 28px of ink on a 32px-tall canvas. The navigation masks and MENU
    retain that optical match at 88% of their original size. */
 .wheel:not(.wheelActionMode) .wheelLabel .wheelIcon:not(.seekModeIcon){width:28.16px;height:14.08px;}
+/* Hold menu (m16494): every icon sits in the same square box; the mask uses contain, so each keeps its aspect ratio and is centred. */
+.wheel.wheelActionMode .wheelLabel .wheelIcon{width:21.12px;height:21.12px;}
 .wheelLabel .menuWord:not([hidden]){display:block;font-weight:800;font-size:15.84px;line-height:1;letter-spacing:.025em;}
 .npTime,.npTechInline,.rangeEditorFeedback{font-variant-numeric:tabular-nums lining-nums;}
 .npMeterFill{background:rgb(255 255 255 / var(--ui-text-strong-opacity));}
