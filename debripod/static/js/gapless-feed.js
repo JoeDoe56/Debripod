@@ -834,12 +834,12 @@
     return s.abs0+Math.max(0,c.ctx.currentTime-s.ctx0);
   }
   function stopNodes(s){
-    for(const p of s.pieces)if(p.node){try{p.node.stop();}catch(e){}try{p.node.disconnect();}catch(e){}p.node=null;}
+    for(const p of s.pieces)if(p.node){p.node.onended=null;try{p.node.stop();}catch(e){}try{p.node.disconnect();}catch(e){}p.node=null;}
   }
   function removePieces(s,pred){
     s.pieces=s.pieces.filter(p=>{
       if(!pred(p))return true;
-      if(p.node){try{p.node.stop();}catch(e){}try{p.node.disconnect();}catch(e){}p.node=null;}
+      if(p.node){p.node.onended=null;try{p.node.stop();}catch(e){}try{p.node.disconnect();}catch(e){}p.node=null;}
       return false;
     });
   }
@@ -853,6 +853,9 @@
     const len=p.B-p.A-skip;if(!(len>0.0005))return;
     try{
       const n=c.ctx.createBufferSource();n.buffer=p.buffer;n.connect(c.input);
+      // Each finished piece wakes the feed: with the phone locked iOS throttles timers, but audio events still
+      // arrive, so the next song is fetched, decoded and promoted without waiting for the page to be opened.
+      n.onended=()=>{if(isCurrent(s)&&s.want)tick(s);};
       n.start(at,Math.max(0,p.A-p.bufAbs0+skip),len);p.node=n;
     }catch(e){}
   }
@@ -909,7 +912,7 @@
       if(rec===s.next&&!s.pieces.some(p=>p.rec===rec)){rec.startAbs=s.cur.startAbs+s.cur.durationSec;rec.placed=true;}
       const seg=rec.segments[rec.nextSeg];
       const playAbs=s.anchor!=null?s.anchor:clockAbs(s);
-      if(rec.startAbs+seg.start-playAbs>Math.min(aheadSeconds(s),WA_AHEAD_SECONDS))return;
+      if(rec.startAbs+seg.start-playAbs>waAhead(s))return;
       if(hasPiece(s,rec,rec.nextSeg)){rec.nextSeg++;continue;}
       if(rec.levels&&rec.levels.length>1&&rec.nextSeg>0){
         const want=pickLevel(rec.levels,currentBw(),rec.level,coveredEnd(s.pieces,playAbs)-playAbs,recentStall());
@@ -941,7 +944,25 @@
       rec.nextSeg=idx+1;
     }
   }
+  // Decoded audio kept ahead: more while the page is hidden (timers throttled), so the next song's start is
+  // already decoded and scheduled when the current one ends.
+  function waAhead(s){
+    const hidden=!!(root.document&&root.document.hidden);
+    return hidden?Math.max(aheadSeconds(s),45):Math.min(aheadSeconds(s),WA_AHEAD_SECONDS);
+  }
+  // Pitch blips: log when the audio clock runs off real time by over 3% (catch-up after a gap would show here).
+  function watchSkew(s){
+    const c=state.chain;
+    if(!c||!s.want||s.stalled||!root.performance){s.skW=null;return;}
+    const w=root.performance.now()/1000,a=c.ctx.currentTime;
+    if(s.skW==null){s.skW=w;s.skA=a;return;}
+    if(w-s.skW<2)return;
+    const r=(a-s.skA)/(w-s.skW);
+    if(r>1.03||r<0.97)logLine("clock skew "+r.toFixed(3)+" over "+(w-s.skW).toFixed(1)+"s hidden="+!!(root.document&&root.document.hidden)+" ctx="+c.ctx.state);
+    s.skW=w;s.skA=a;
+  }
   function tickDecoded(s){
+    watchSkew(s);
     let now=clockAbs(s);
     const end=s.cur.startAbs+s.cur.durationSec;
     if(s.next&&now>=end-BOUNDARY_EPSILON)promote(s);
@@ -1172,7 +1193,9 @@
     if(s){try{s.abort.abort();}catch(e){}if(s.wa)removePieces(s,()=>true);else detach(s.el,s.url);}
     return true;
   }
-  function stop(){stopSession();pauseBridge();return true;}
+  // Bridge paused a moment later, and only if no new session wants sound: a track change (stop, then start)
+  // keeps the bridge, and with it the lock-screen controls, alive.
+  function stop(){stopSession();pauseBridgeLater();return true;}
   function snapshot(){
     const s=state.session;
     if(!s||!s.cur)return null;
@@ -1301,7 +1324,10 @@
     try{
       root.addEventListener("online",netReset);root.addEventListener("offline",()=>{state.bw=0;state.bwAt=0;});
       const conn=root.navigator&&root.navigator.connection;if(conn&&conn.addEventListener)conn.addEventListener("change",netReset);
-      root.document.addEventListener("visibilitychange",()=>{if(root.document.visibilityState==="visible")netWatch(0);});
+      // Back on screen (or restored from the page cache): resume a suspended context and catch up at once.
+      const wake=()=>{const s=state.session;if(s&&s.wa&&s.want){try{const p=resumeContext();if(p&&p.catch)p.catch(()=>{});}catch(e){}tick(s);}};
+      root.document.addEventListener("visibilitychange",()=>{if(root.document.visibilityState==="visible"){netWatch(0);wake();}});
+      root.addEventListener("pageshow",wake);
     }catch(e){}
     netWatch(0);
   }

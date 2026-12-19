@@ -252,7 +252,11 @@ function stopGaplessPlayback(options){
   gaplessLoadNonce++;
   const D=window.DebriPod || {};
   for(const engine of [D.gaplessAudio, D.gaplessFeed]){ try{ if(engine && engine.stop) engine.stop(); }catch(e){} }
-  if(activeAudio && activeAudio.__gapless)activeAudio=audioMain;
+  if(activeAudio && activeAudio.__gapless){
+    activeAudio=audioMain;
+    // The media controls were bound to the gapless element: rebind them, or the lock screen loses them.
+    try{ if(typeof syncMediaSessionControls === "function") syncMediaSessionControls(); }catch(e){}
+  }
   stopGaplessUiTimer();
   if(!(options && options.preserveBuffers))retainGaplessBuffers([]);
 }

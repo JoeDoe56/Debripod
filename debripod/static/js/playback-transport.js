@@ -55,7 +55,7 @@
       let rms = "?";
       try{ if(api && api.getRms) rms = Number(api.getRms(media) || 0).toFixed(4); }catch(error){}
       const p = post("/api/logs/client", {events:[{level:"info", source:"tape",
-        message:"tape " + (state.targetPaused ? "pause" : "play") + " vari=" + !!state.vari + " ramp=" + !!state.rampOk + " engine=" + (info.engine || "?") + " ctx=" + (info.state || "?") + " rms=" + rms,
+        message:"tape " + (state.targetPaused ? "pause" : "play") + " vari=" + !!state.vari + " ramp=" + !!state.rampOk + " engine=" + (info.engine || "?") + " ctx=" + (info.state || "?") + " rate=" + number(media && media.playbackRate, 1) + " rms=" + rms,
         fields:{vari:!!state.vari, engine:info.engine || "", ctx:info.state || "", routed:info.routed, delay:info.delay, rate:number(media && media.playbackRate, 1)}}]},
         {networkOnly:true, skipMirror:true});
       if(p && p.catch) p.catch(()=>{});
