@@ -1461,7 +1461,10 @@
   aspect-ratio:1 / 1;
   transform:translate(-50%,-50%);
   margin:0;
-  border-radius: inherit;
+  /* m16633: the same rounded corners in the wide layout as in the tall one. border-radius alone is not
+     applied to a canvas/img in every WebKit path once it no longer touches the rounded screen, so clip too. */
+  border-radius: var(--screenInnerRadius);
+  clip-path: inset(0 round var(--screenInnerRadius));
   border: none;
   background: transparent;
   z-index: 1;
