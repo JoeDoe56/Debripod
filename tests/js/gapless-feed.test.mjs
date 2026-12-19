@@ -83,6 +83,17 @@ test("parseMaster reads CODECS and BANDWIDTH per variant", () => {
   assert.equal(v[1].bandwidth, 280000);
 });
 
+test("parseMaster names levels by folder for absolute URLs with a token (m16313)", () => {
+  const text = [
+    "#EXTM3U", "#EXT-X-VERSION:7",
+    '#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS="fLaC"', "/hls/abc/flac/index.m3u8?access_token=x",
+    '#EXT-X-STREAM-INF:BANDWIDTH=280000,CODECS="mp4a.40.2"', "/hls/abc/aac256/index.m3u8?access_token=x",
+    '#EXT-X-STREAM-INF:BANDWIDTH=150000,CODECS="mp4a.40.2"', "/hls/abc/aac128/index.m3u8?access_token=x",
+  ].join("\n");
+  const v = T.parseMaster(text, "/api/x");
+  assert.deepEqual(v.map(l => l.name), ["flac", "aac256", "aac128"]);
+});
+
 test("chooseVariant takes the first level in master order this browser decodes", () => {
   const variants = [
     {name:"alac", codecs:"alac", bandwidth:1},

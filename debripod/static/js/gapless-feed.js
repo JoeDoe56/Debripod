@@ -42,6 +42,13 @@
   function resolveUrl(base,rel){try{const origin=(root.location&&root.location.href)||"http://localhost/";return new URL(rel,new URL(base,origin)).href;}catch(e){return String(rel);}}
 
   // Master playlist from hls.py: "#EXT-X-STREAM-INF:BANDWIDTH=..,CODECS=".." then "<name>/index.m3u8".
+  // A level's name is the folder its playlist sits in ("aac128" in "/hls/<key>/aac128/index.m3u8?access_token=...").
+  // It keys the segment cache, so it must differ per level: taking the first path part gave "" for every level
+  // once the server wrote absolute URLs, and a level switch then reused the old level's cached bytes (m16313).
+  function levelName(uri){
+    const parts=String(uri).split(/[?#]/)[0].split("/").filter(Boolean);
+    return parts.length>1?parts[parts.length-2]:(parts[0]||String(uri));
+  }
   function parseMaster(text,baseUrl){
     const out=[];let pending=null;
     for(const raw of String(text).split(/\r?\n/)){
@@ -51,7 +58,7 @@
         const c=/CODECS="([^"]*)"/.exec(line),b=/BANDWIDTH=(\d+)/.exec(line);
         pending={codecs:c?c[1]:"",bandwidth:b?Number(b[1]):0};
       }else if(!line.startsWith("#")&&pending){
-        out.push({name:line.split("/")[0],codecs:pending.codecs,bandwidth:pending.bandwidth,url:resolveUrl(baseUrl,line)});
+        out.push({name:levelName(line),codecs:pending.codecs,bandwidth:pending.bandwidth,url:resolveUrl(baseUrl,line)});
         pending=null;
       }
     }
