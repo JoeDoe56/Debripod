@@ -771,11 +771,17 @@ async function viewHistory(push, options){
         const item = entry.item;
         const pills = [item.media];
         const isNow = entry.canonicalIndex === queue.state.index;
-        if(isNow) pills.unshift("Now");
+        // A playing video row shows the waveform icon (drawn by row-system), not "Now" text.
+        if(isNow && item.media !== "video") pills.unshift("Now");
         if(item.quality) pills.push(String(item.quality));
+        // Video rows: second line is season/episode (empty for audio, so audio rows are unchanged).
+        const episodeText = item.media === "video"
+          ? [item.season != null && item.season !== "" ? "S" + item.season : "", item.episode != null && item.episode !== "" ? "E" + item.episode : ""].filter(Boolean).join(" ")
+          : "";
         items.push({
           kind:"queue_item",
           label:queueItemLabel(item, entry.orderIndex),
+          secondary:episodeText,
           pills:pills,
           symbol:isNow ? "waveform" : "",
           queueKind:"canonical",

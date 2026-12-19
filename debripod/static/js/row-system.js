@@ -204,6 +204,7 @@
           ring.lastChild.className = "dpRowNumber";
           ring.lastChild.textContent = number;
         }else if(item.playing || item.is_playing) ring.appendChild(makeSymbol("play.fill", "Playing"));
+        else if(video && item.symbol === "waveform") ring.appendChild(makeSymbol("waveform", "Playing"));
         slot.appendChild(ring);
       }
     }else if(number){
