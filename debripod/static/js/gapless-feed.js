@@ -962,9 +962,20 @@
       if(!isCurrent(s))return;
       if(err){fallBack(s,rec.codecs+" "+String(err&&(err.name||err.message)||err).slice(0,60));return;}
       if(rec.nextSeg!==idx||hasPiece(s,rec,idx))continue;
+      alignToPrev(s.pieces,piece);
       if(piece.B>piece.A){s.pieces.push(piece);schedulePiece(s,piece);}
       rec.nextSeg=idx+1;
     }
+  }
+  // A piece starts exactly where the song's previous piece ends. Within one level the two already meet; across a
+  // quality switch they don't (AAC ends 1024+2048 samples at 48 kHz before its boundary, FLAC starts 2048 at
+  // 96 kHz before it), which left a 43 ms hole at the AAC 128 -> FLAC step ~4 s into each song (m16426), or a
+  // 43 ms doubled overlap when stepping down. The piece's decoded buffer reaches back over the join.
+  function alignToPrev(pieces,piece){
+    const before=pieces.find(p=>p.rec===piece.rec&&p.idx===piece.idx-1);
+    if(!before||!(Math.abs(before.B-piece.A)<0.25))return;
+    const a=Math.max(before.B,piece.bufAbs0);
+    if(a<piece.B)piece.A=a;
   }
   // Decoded audio kept ahead: more while the page is hidden (timers throttled), so the next song's start is
   // already decoded and scheduled when the current one ends.
@@ -1356,7 +1367,7 @@
   }
 
   const testing={resolveUrl,mimeFor,parseMaster,chooseVariant,parseMedia,readBoxes,parseTiming,
-    primingFor,exactDuration,songTiming,fragmentTicks,fragmentStartTicks,pieceSpan,coveredEnd,WA_EDGE_SAMPLES,segmentAt,keyFor,AAC_PRIMING_SAMPLES,KEEP_BEHIND_SECONDS,AHEAD_SECONDS,
+    primingFor,exactDuration,songTiming,fragmentTicks,fragmentStartTicks,pieceSpan,coveredEnd,alignToPrev,WA_EDGE_SAMPLES,segmentAt,keyFor,AAC_PRIMING_SAMPLES,KEEP_BEHIND_SECONDS,AHEAD_SECONDS,
     aheadSeconds,behindSeconds,KEEP_BEHIND_BYTES,MIN_AHEAD_SECONDS,pickLevel,startLevel,switchBlocked,noteThroughput,upHeld,noteFailure,noteStall,currentBw,net:()=>state,ABR_STALE_MS,segmentBytes,fetchBytes,FETCH_TIMEOUT_MS,segCache,CACHE_BUDGET,
     session:()=>state.session,chain:()=>state.chain};
 

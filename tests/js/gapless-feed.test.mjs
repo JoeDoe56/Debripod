@@ -298,3 +298,23 @@ test("a 404 segment marks the song for a fresh plan instead of endless retries",
   await assert.rejects(F.segmentBytes(rec, 0));
   assert.equal(rec.needsReplan, true);
 });
+
+test("a quality switch leaves no hole or overlap at the join (m16426)", () => {
+  // Real numbers from the log: AAC 128 piece 0 (48 kHz, 1024 priming) then FLAC piece 1 (96 kHz).
+  const aacTicks = 192512, edgeA = T.WA_EDGE_SAMPLES / 48000, edgeF = T.WA_EDGE_SAMPLES / 96000;
+  const aac = T.pieceSpan({ts:48000, priming:1024, curStart:0, curTicks:aacTicks, prevStart:null, decodedSec:4.03,
+    first:true, last:false, durationSec:180, edge:edgeA});
+  const flac = T.pieceSpan({ts:96000, priming:0, curStart:385024, curTicks:385024, prevStart:0, decodedSec:8.02,
+    first:false, last:false, durationSec:180, edge:edgeF});
+  const recA = {}, prevPiece = {rec:recA, idx:0, A:aac.a, B:aac.b};
+  const piece = {rec:recA, idx:1, A:flac.a, B:flac.b, bufAbs0:flac.bufSong0};
+  assert.ok(piece.A - prevPiece.B > 0.04);                    // the 43 ms hole before the fix
+  T.alignToPrev([prevPiece], piece);
+  assert.equal(piece.A, prevPiece.B);
+  const down = {rec:recA, idx:1, A:prevPiece.B - 0.043, B:8, bufAbs0:0};   // stepping down: overlap
+  T.alignToPrev([prevPiece], down);
+  assert.equal(down.A, prevPiece.B);
+  const other = {rec:{}, idx:1, A:5, B:8, bufAbs0:0};         // another song's piece: untouched
+  T.alignToPrev([prevPiece], other);
+  assert.equal(other.A, 5);
+});
