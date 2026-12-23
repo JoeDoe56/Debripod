@@ -557,7 +557,7 @@ def load_smart_playlist_rules(root_abs: str, playlist_rel: str) -> Tuple[bool, s
     return True, '', {'text': body, 'rel': _playlist_rel_from_abs(root_abs, playlist_abs) or playlist_rel, 'rules_rel': rules_rel or '', 'label': label}
 
 
-def save_smart_playlist_rules(root_abs: str, playlist_rel: str, text: str) -> Tuple[bool, str, Dict[str, Any]]:
+def save_smart_playlist_rules(root_abs: str, playlist_rel: str, text: str, root_id: str = '', is_loved: Optional[Callable[[str, str, str], bool]] = None) -> Tuple[bool, str, Dict[str, Any]]:
     folder_abs, playlist_abs, rules_abs, rules_rel = _resolve_smart_playlist_parts(root_abs, playlist_rel)
     if not rules_abs:
         return False, 'Smart playlist not found', {}
@@ -570,7 +570,7 @@ def save_smart_playlist_rules(root_abs: str, playlist_rel: str, text: str) -> Tu
     except Exception as e:
         return False, f'Failed to save rules: {e}', {}
     try:
-        smart_playlist_tracks_for_root(root_abs, playlist_rel)
+        smart_playlist_tracks_for_root(root_abs, playlist_rel, root_id, is_loved=is_loved)
     except Exception:
         pass
     label = os.path.basename(folder_abs) if folder_abs else 'Smart Playlist'
@@ -581,7 +581,8 @@ def _smart_rule_values(raw: str) -> List[str]:
     out: List[str] = []
     for m in re.finditer(r'"((?:[^"\\]|\\.)*)"', raw or ''):
         try:
-            out.append(bytes(m.group(1), 'utf-8').decode('unicode_escape'))
+            # backslashreplace keeps names like "Björk" intact; plain UTF-8 bytes came out garbled.
+            out.append(m.group(1).encode('latin-1', 'backslashreplace').decode('unicode_escape'))
         except Exception:
             out.append(m.group(1))
     if out:
