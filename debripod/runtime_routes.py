@@ -1393,7 +1393,6 @@ async def api_soulseek_enqueue(request: web.Request):
         rel = _slsk_relative_under_directory(directory, rp)
         rel_parts = [x for x in _slsk_norm_remote_path(rel).split("\\") if x]
         local_path = os.path.join(task_download_dir, *rel_parts) if rel_parts else task_download_dir
-        incoming_path = svc.expected_incoming_path(rp)
         files.append(
             {
                 "user": user,
@@ -1409,7 +1408,7 @@ async def api_soulseek_enqueue(request: web.Request):
                 "paused": False,
                 "canceled": False,
                 "local_path": local_path,
-                "incoming_path": incoming_path,
+                "incoming_path": "",
                 "speed": 0.0,
             }
         )

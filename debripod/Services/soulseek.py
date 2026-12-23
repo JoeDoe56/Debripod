@@ -498,6 +498,53 @@ def _slsk_group_items_to_dirs(user: str, items: List[Dict[str, Any]], owner_user
     return out
 
 
+class _SlskOwnFolderNaming:
+    """aioslsk naming strategy: every download gets its own incoming folder.
+
+    Most albums name their art cover.jpg, so in one shared folder two albums
+    can end up with each other's file.
+    """
+
+    def should_be_applied(self, local_dir: str, local_filename: str) -> bool:
+        return True
+
+    def apply(self, remote_path: str, local_dir: str, local_filename: str) -> tuple[str, str]:
+        name = _slsk_norm_remote_path(remote_path or "").split("\\")[-1]
+        return os.path.join(local_dir, uuid.uuid4().hex), sanitize_filename(name)
+
+
+def _slsk_in_own_folder(path: str, incoming_dir: str) -> bool:
+    """True for <incoming_dir>/<own folder>/<file>, false for a file in the shared folder itself."""
+    if not path or not incoming_dir:
+        return False
+    parent = os.path.dirname(os.path.dirname(os.path.abspath(path)))
+    return os.path.normcase(parent) == os.path.normcase(os.path.abspath(incoming_dir))
+
+
+def _slsk_incoming_path(tr: Any, stored: str, incoming_dir: str) -> str:
+    """Where this transfer is being written, or "" while that is not known.
+
+    Never guess from the file name: another album's file can have the same one.
+    """
+    if tr is not None:
+        return str(getattr(tr, "local_path", "") or "")
+    stored = str(stored or "")
+    return stored if _slsk_in_own_folder(stored, incoming_dir) else ""
+
+
+def _slsk_remove_empty_folders(incoming_dir: str) -> None:
+    """Remove own folders whose download was moved or canceled."""
+    try:
+        folders = [entry.path for entry in os.scandir(incoming_dir) if entry.is_dir()]
+    except OSError:
+        return
+    for folder in folders:
+        try:
+            os.rmdir(folder)  # refuses folders that still hold a file
+        except OSError:
+            pass
+
+
 def _slsk_local_progress(incoming_lp: str, final_lp: str, fallback_done: int) -> tuple[str, int]:
     """Return (progress path, bytes on disk) for one file; runs off the event loop."""
     lp_progress = ""
@@ -1450,10 +1497,6 @@ class SoulseekService:
     def _add_search_session_items(self, session_id: str, items: List[Dict[str, Any]]) -> None:
         self._sessions.add_items(session_id, items)
 
-    def expected_incoming_path(self, remote_path: str) -> str:
-        filename = _slsk_norm_remote_path(remote_path or "").split("\\")[-1]
-        return os.path.join(self.incoming_dir, sanitize_filename(filename)) if filename else self.incoming_dir
-
     def task_download_dir(self, remote_directory: str) -> str:
         return os.path.join(self.download_dir, _slsk_sanitized_dir_name(remote_directory))
 
@@ -1624,6 +1667,8 @@ class SoulseekService:
             })
 
             client = SoulSeekClient(settings)
+            client.shares.naming_strategies = [_SlskOwnFolderNaming()]
+            _slsk_remove_empty_folders(self.incoming_dir)
             self._client = client
 
             await client.start()
@@ -2546,27 +2591,6 @@ class SoulseekService:
                         rel_parts = [x for x in _slsk_norm_remote_path(rel).split("\\") if x]
                         base_dir = self.task_download_dir(t.slsk_directory)
                         final_lp = os.path.join(base_dir, *rel_parts) if rel_parts else base_dir
-                    incoming_lp = f.get("incoming_path") or self.expected_incoming_path(rp)
-                    f["local_path"] = final_lp
-                    f["incoming_path"] = incoming_lp
-                    f["total"] = int(total) if total else 0
-
-                    # done bytes from disk if possible (aioslsk may use temp extensions while downloading)
-                    lp_progress, done = await asyncio.to_thread(
-                        _slsk_local_progress, incoming_lp, final_lp, int(f.get("done") or 0)
-                    )
-
-                    # estimate speed
-                    prev_sz = float(f.get("_prev_sz") or 0)
-                    prev_t = float(f.get("_prev_t") or 0)
-                    speed = 0.0
-                    if prev_t > 0 and now > prev_t:
-                        speed = max(0.0, (done - prev_sz) / max(0.001, (now - prev_t)))
-                    f["_prev_sz"] = float(done)
-                    f["_prev_t"] = float(now)
-                    f["speed"] = float(speed)
-                    f["done"] = int(done)
-
                     # transfer state from manager if available
                     tr_state = ""
                     tr = None
@@ -2593,6 +2617,28 @@ class SoulseekService:
                                 tr = tm_old.find_transfer(user, rp, TransferDirection.DOWNLOAD)
                     except Exception:
                         tr = None
+
+                    incoming_lp = _slsk_incoming_path(tr, f.get("incoming_path"), self.incoming_dir)
+                    f["local_path"] = final_lp
+                    f["incoming_path"] = incoming_lp
+                    f["total"] = int(total) if total else 0
+
+                    # done bytes from disk if possible (aioslsk may use temp extensions while downloading)
+                    lp_progress, done = await asyncio.to_thread(
+                        _slsk_local_progress, incoming_lp, final_lp, int(f.get("done") or 0)
+                    )
+
+                    # estimate speed
+                    prev_sz = float(f.get("_prev_sz") or 0)
+                    prev_t = float(f.get("_prev_t") or 0)
+                    speed = 0.0
+                    if prev_t > 0 and now > prev_t:
+                        speed = max(0.0, (done - prev_sz) / max(0.001, (now - prev_t)))
+                    f["_prev_sz"] = float(done)
+                    f["_prev_t"] = float(now)
+                    f["speed"] = float(speed)
+                    f["done"] = int(done)
+
                     if tr is not None:
                         try:
                             tr_state = getattr(getattr(tr, "state", ""), "name", str(getattr(tr, "state", "")))
@@ -2651,6 +2697,8 @@ class SoulseekService:
                                 moved_to = _safe_move_file(src, dst)
                                 final_lp = moved_to or dst
                                 f["local_path"] = final_lp
+                                if _slsk_in_own_folder(src, self.incoming_dir):
+                                    os.rmdir(os.path.dirname(src))
                         except Exception:
                             pass
 
