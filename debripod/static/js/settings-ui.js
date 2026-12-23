@@ -106,7 +106,8 @@
   function settingSavePill(row){
     const key = String((row && row.key) || "");
     if(key.indexOf("SOULSEEK_") === 0) return {text:"Applied after save"};
-    if((row && row.type) === "startup_number" || (row && row.type) === "startup_bool") return settingsRestartPill();
+    if((row && row.type) === "startup_number") return settingsRestartPill();
+    if(key === "ENABLE_MCP") return {text:"Applied after save"};
     return {text:"Saved after edit"};
   }
 
@@ -2160,7 +2161,7 @@ async function libDoSearch(engine, q){
     LASTFM_SIGNER_URL:"Server that signs Last.fm requests, so users can connect without an API key. Empty uses DebriPod's own.",
     LASTFM_API_ROOT:"Last.fm API address.",
     LASTFM_REQUEST_TIMEOUT_SECONDS:"How long to wait for Last.fm before giving up.",
-    ENABLE_MCP:"Turns on the MCP server so AI clients can search and control DebriPod.",
+    ENABLE_MCP:"Turns on the MCP server so AI clients can search and control DebriPod. Takes effect right away.",
     MCP_TOKEN:"Token MCP clients use to connect. Resetting copies a new one to your clipboard.",
     MCP_PROTOCOL_VERSION:"MCP protocol version offered to clients.",
     MCP_SEARCH_RESULT_LIMIT:"Most search results returned to an MCP client.",
@@ -2269,7 +2270,7 @@ async function libDoSearch(engine, q){
       const status = item.toolStatus || {};
       notes.push(status.ok ? ("Found: " + String(status.found || item.tool || key)) : (status.install_hint || "Not found on this server."));
     }
-    if(type === "startup_number" || type === "startup_bool") notes.push("Takes effect after the server restarts.");
+    if(type === "startup_number") notes.push("Takes effect after the server restarts.");
     else if(key.indexOf("SOULSEEK_") === 0) notes.push("Applied when saved. Soulseek reconnects.");
     if(item.ownerOnly) notes.push("Only the owner can change this.");
     if(item.disabled && !SETTING_KEY_NOTES[key]) notes.push("Unavailable right now.");

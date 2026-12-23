@@ -1931,7 +1931,7 @@ async def api_settings_save(request: web.Request):
     library_setting_keys = {"LIBRARY_FOLDERS", "DOWNLOAD_DIR", "SOULSEEK_DOWNLOAD_DIR", "YOUTUBE_DOWNLOAD_DIR"}
     if library_setting_keys.intersection(clean_settings):
         _kick_library_indexes_from_settings(user_id, saved)
-    restart_required = bool(set(startup_updates).intersection({"PORT", "ENABLE_MCP"}))
+    restart_required = bool(set(startup_updates).intersection({"PORT"}))
     return json_response({"ok": True, "settings": masked_settings(saved), "restart_required": restart_required, "library_versions": _user_library_versions(user_id)})
 
 

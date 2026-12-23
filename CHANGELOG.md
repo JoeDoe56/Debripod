@@ -18,6 +18,7 @@ Commits use Conventional Commits.
 - Tests for gestures, collection actions, metadata, numeric normalization, and iPhone 15 Pro Max browser dimensions.
 
 ### Changed
+- MCP turns on and off right away, without a restart. The setting used to switch itself back off the next time it was read.
 - Resetting the MCP token asks Yes or No, then returns to the MCP settings page with the new token on the clipboard. Copying also works over plain http, for login tokens and settings exports too.
 - The Last.fm API key, secret, session key and callback URL settings are gone, along with the separate authorize page in setup. Personal Last.fm keys saved by older versions are removed from the keyring once a signing server is set, and those users connect again.
 - The glass engine moved to the sfgl repository, with its history, and is vendored in `static/vendor/sfgl`. One surface now draws every lens. The wheel's tilt is projected in the shader instead of on a second canvas. The backdrop is prepared at most once per frame and only when it changes. Idle, still-tilt and playback frames do far less GPU and main-thread work.

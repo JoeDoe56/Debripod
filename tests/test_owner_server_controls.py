@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from debripod import auth, runtime_routes
+from debripod import auth, config, runtime_routes
 from debripod.factory import session_middleware
 from debripod.user_runtime import USER_RUNTIME_KEY
 
@@ -67,6 +67,40 @@ def test_mcp_requires_its_bearer_token_even_for_a_logged_in_owner(monkeypatch):
             assert denied.status == 401
             allowed = await client.get("/mcp", headers={"Authorization": "Bearer test-token"})
             assert allowed.status == 200
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_mcp_switch_sticks_and_applies_without_a_restart(monkeypatch):
+    secrets = {}
+    monkeypatch.setattr(config, "get_secret", lambda user_id, service: secrets.get((user_id, service), ""))
+    monkeypatch.setattr(config, "set_secret", lambda user_id, service, value: secrets.__setitem__((user_id, service), value))
+    monkeypatch.setattr(auth.user_repository, "list_users", lambda: [{"user_id": "owner-id", "role": "owner"}])
+
+    async def scenario():
+        async def mcp_probe(_request):
+            return web.json_response({"ok": True})
+
+        app = web.Application(middlewares=[session_middleware, auth.auth_middleware])
+        app.router.add_get("/mcp", mcp_probe)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+
+        async def statuses():
+            headers = {"Authorization": f"Bearer {secrets.get(('global', 'MCP_TOKEN'), '')}"}
+            # Every request reads the saved config again; repeated reads must not change it.
+            return [(await client.get("/mcp", headers=headers)).status for _ in range(3)]
+
+        try:
+            runtime_routes._persist_startup_config({"ENABLE_MCP": False})
+            assert await statuses() == [404, 404, 404]
+            runtime_routes._persist_startup_config({"ENABLE_MCP": True})
+            assert await statuses() == [200, 200, 200]
+            assert config.ensure_startup_security_config()["ENABLE_MCP"] is True
+            runtime_routes._persist_startup_config({"ENABLE_MCP": False})
+            assert await statuses() == [404, 404, 404]
         finally:
             await client.close()
 

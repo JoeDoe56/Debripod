@@ -141,7 +141,7 @@ DebriPod uses local app accounts. The first account is created before the main a
 
 Real secrets are stored in the operating-system keyring under the `DebriPod` service name. SQLite keeps only saved status, a stable keyring reference, update time, and nonsecret provider identity; settings responses and exports never return saved secret values. DebriPod fails closed if no secure keyring backend is available. Password login remains available. Passkeys use WebAuthn when the optional server package and the browser origin support it.
 
-DebriPod includes optional MCP support. Enable it in Settings and restart DebriPod. Its token is stored in the operating-system keyring.
+DebriPod includes optional MCP support. Turn it on in Settings under Advanced, System, MCP; it takes effect right away. Its token is stored in the operating-system keyring.
 
 ### Controls
 

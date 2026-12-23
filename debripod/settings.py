@@ -504,6 +504,9 @@ def ensure_app_settings(
         key: value for key, value in normalized.items()
         if key not in SECRET_SETTING_KEYS and key not in DEVICE_SETTING_KEYS
     }
+    if not scope:
+        # config.save_config keeps these two in the same rows. Dropping them here switched MCP off on the next read.
+        persisted.update({key: raw[key] for key in ("ENABLE_MCP", "SETUP_COMPLETE") if key in raw})
     if changed or persisted != raw:
         settings_repository.save(persisted, scope)
     if legacy and legacy_path.is_file():
