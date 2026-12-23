@@ -153,7 +153,7 @@
     const k = String(key || "");
     if(k === "PORT" || k === "SOULSEEK_LISTENING_PORT" || k === "SOULSEEK_OBFUSCATED_PORT") return {min:0, max:65535, step:1, integer:true};
     if(k === "SOULSEEK_SEARCH_TIMEOUT_SEC" || k === "SOULSEEK_SEARCH_HARD_MAX_SEC") return {min:1, max:600, step:1, integer:false};
-    if(k === "SOULSEEK_SEARCH_MAX_RESULTS") return {min:1, max:10000, step:1, integer:true};
+    if(k === "SOULSEEK_SEARCH_MAX_RESULTS") return {min:0, max:10000, step:1, integer:true};
     if(k === "SOULSEEK_SEARCH_IDLE_STOP_SEC") return {min:0.1, max:600, step:0.1, integer:false};
     if(k === "TASKS_POLL_MS") return {min:250, max:60000, step:250, integer:true};
     if(k === "REQUEST_TIMEOUT_SECONDS") return {min:1, max:600, step:1, integer:false};
@@ -162,7 +162,7 @@
       MAX_FILES_PER_TORRENT:[0, 1000, 1], MAX_TORRENT_WAIT_SECONDS:[0, 86400, 10], POLL_INTERVAL_SECONDS:[1, 60, 1],
       SEARCH_HISTORY_MAX_ITEMS:[1, 1000, 1], SEARCH_DISK_CACHE_TTL_SECONDS:[0, 2592000, 3600], SEARCH_STREAM_SESSION_TTL_SECONDS:[60, 604800, 60],
       MCP_SEARCH_RESULT_LIMIT:[1, 200, 1], MCP_SSE_KEEPALIVE_SECONDS:[5, 300, 1], MCP_SESSION_TTL_SECONDS:[60, 604800, 60],
-      YOUTUBE_SEARCH_LIMIT:[1, 100, 1], YOUTUBE_CHANNEL_BROWSE_LIMIT:[0, 1000, 1], LASTFM_REQUEST_TIMEOUT_SECONDS:[1, 120, 1]
+      YOUTUBE_SEARCH_LIMIT:[0, 1000, 1], TORRENT_SEARCH_MAX_RESULTS:[0, 1000, 1], YOUTUBE_CHANNEL_BROWSE_LIMIT:[0, 1000, 1], LASTFM_REQUEST_TIMEOUT_SECONDS:[1, 120, 1]
     }[k];
     if(fixed) return {min:fixed[0], max:fixed[1], step:fixed[2], integer:true};
     return {min:0, max:10000, step:(type === "startup_number" ? 1 : 0.1), integer:false};
@@ -270,12 +270,13 @@
       {key:"SOULSEEK_LISTENING_PORT", label:"Soulseek listen port", type:"number", value:s.SOULSEEK_LISTENING_PORT, sub_label:"Effective: " + String(slskStatus.listening_port == null ? s.SOULSEEK_LISTENING_PORT : slskStatus.listening_port)},
       {key:"SOULSEEK_OBFUSCATED_PORT", label:"Soulseek obfuscated port", type:"number", value:s.SOULSEEK_OBFUSCATED_PORT, sub_label:"Effective: " + String(slskStatus.obfuscated_port == null ? s.SOULSEEK_OBFUSCATED_PORT : slskStatus.obfuscated_port)},
       {key:"SOULSEEK_SEARCH_TIMEOUT_SEC", label:"Soulseek search timeout", type:"number", value:s.SOULSEEK_SEARCH_TIMEOUT_SEC},
-      {key:"SOULSEEK_SEARCH_MAX_RESULTS", label:"Soulseek search max results", type:"number", value:s.SOULSEEK_SEARCH_MAX_RESULTS},
+      {key:"SOULSEEK_SEARCH_MAX_RESULTS", label:"Soulseek search limit", type:"number", value:s.SOULSEEK_SEARCH_MAX_RESULTS},
       {key:"SOULSEEK_SEARCH_IDLE_STOP_SEC", label:"Soulseek idle stop", type:"number", value:s.SOULSEEK_SEARCH_IDLE_STOP_SEC},
       {key:"SOULSEEK_SEARCH_HARD_MAX_SEC", label:"Soulseek hard max", type:"number", value:s.SOULSEEK_SEARCH_HARD_MAX_SEC},
       {key:"AIOSLSK_LOGGING_ENABLED", label:"aioslsk diagnostic logging", type:"bool", value:s.AIOSLSK_LOGGING_ENABLED, sub_label:"Writes verbose Soulseek protocol diagnostics to a dedicated log file. Keep off unless troubleshooting."},
       {key:"YOUTUBE_STREAM_CACHE_SUBDIR", label:"YouTube stream cache", type:"text", value:s.YOUTUBE_STREAM_CACHE_SUBDIR},
       {key:"YOUTUBE_WEB_BASE", label:"YouTube web base", type:"text", value:s.YOUTUBE_WEB_BASE, ownerOnly:true},
+      {key:"TORRENT_SEARCH_MAX_RESULTS", label:"Torrent search limit", type:"number", value:s.TORRENT_SEARCH_MAX_RESULTS},
       {key:"YOUTUBE_SEARCH_LIMIT", label:"YouTube search limit", type:"number", value:s.YOUTUBE_SEARCH_LIMIT},
       {key:"YOUTUBE_CHANNEL_BROWSE_LIMIT", label:"YouTube channel limit", type:"number", value:s.YOUTUBE_CHANNEL_BROWSE_LIMIT},
       {key:"YOUTUBE_REQUEST_HEADERS", label:"YouTube request headers", type:"json", value:s.YOUTUBE_REQUEST_HEADERS},
@@ -2145,13 +2146,14 @@ async function libDoSearch(engine, q){
     SOULSEEK_LISTENING_PORT:"Port other Soulseek users connect to.",
     SOULSEEK_OBFUSCATED_PORT:"Second port for obfuscated Soulseek connections. 0 leaves it off.",
     SOULSEEK_SEARCH_TIMEOUT_SEC:"How long a Soulseek search waits for results.",
-    SOULSEEK_SEARCH_MAX_RESULTS:"Most results kept from one Soulseek search.",
+    SOULSEEK_SEARCH_MAX_RESULTS:"Most Soulseek users whose results are kept from one search in the app. 0 means no limit.",
+    TORRENT_SEARCH_MAX_RESULTS:"Most results from each torrent source in one search in the app. 0 means no limit.",
     SOULSEEK_SEARCH_IDLE_STOP_SEC:"Ends a Soulseek search early after this long with no new results.",
     SOULSEEK_SEARCH_HARD_MAX_SEC:"Longest a Soulseek search may run.",
     AIOSLSK_LOGGING_ENABLED:"Writes detailed Soulseek protocol logs to a separate file. Keep off unless troubleshooting.",
     YOUTUBE_STREAM_CACHE_SUBDIR:"Folder name for cached YouTube streams.",
     YOUTUBE_WEB_BASE:"Base address used for YouTube pages.",
-    YOUTUBE_SEARCH_LIMIT:"Most results from one YouTube search.",
+    YOUTUBE_SEARCH_LIMIT:"Most results per category (songs, videos, playlists and so on) in one search in the app. Higher is slower. 0 means no limit.",
     YOUTUBE_CHANNEL_BROWSE_LIMIT:"Most videos listed when browsing a YouTube channel.",
     YOUTUBE_REQUEST_HEADERS:"Extra HTTP headers sent with YouTube requests.",
     RD_BASE:"Real Debrid API address. Change only for a proxy or mirror.",

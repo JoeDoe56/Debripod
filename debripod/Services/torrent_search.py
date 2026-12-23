@@ -111,6 +111,8 @@ class TorrentSearchProvider:
     async def search_stream(self, query: str, context: Any):
         enabled = self._enabled()
         semaphore = asyncio.Semaphore(self.max_concurrent)
+        # Per torrent source; 0 means no limit.
+        limit = max(0, int((getattr(context, "settings", None) or {}).get("TORRENT_SEARCH_MAX_RESULTS") or 0))
 
         async def run_adapter(adapter):
             started = time.monotonic()
@@ -133,7 +135,7 @@ class TorrentSearchProvider:
                         status = self._error_status(adapter, error, elapsed_ms)
                         yield ProviderSearchResponse("torrents", status, [], error=str(error), duration_ms=elapsed_ms)
                         continue
-                    results = [self._result(hit) for hit in hits]
+                    results = [self._result(hit) for hit in list(hits)[:limit or None]]
                     status = {
                         "source_id": adapter.source_id,
                         "source_label": adapter.source_label,

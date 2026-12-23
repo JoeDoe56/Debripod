@@ -480,6 +480,17 @@ def _v18(conn: sqlite3.Connection) -> None:
         conn.execute("DELETE FROM user_passkeys")
 
 
+def _v19(conn: sqlite3.Connection) -> None:
+    """Drop the saved YouTube search limit of 24, the old default.
+
+    The limit had no effect until now, and saving any setting stored it, so a
+    saved 24 is not a choice. Other values were typed in and stay.
+    """
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "app_settings" in tables:
+        conn.execute("DELETE FROM app_settings WHERE key='YOUTUBE_SEARCH_LIMIT' AND value_json='24'")
+
+
 MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
     (1, "structured_state", _v1),
     (2, "compact_palettes", _v2),
@@ -499,6 +510,7 @@ MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = 
     (16, "preserve_existing_library_setup", _v16),
     (17, "fifteen_hz_visualizer_analysis", _v17),
     (18, "passwordless_login_tokens", _v18),
+    (19, "working_youtube_search_limit", _v19),
 )
 
 

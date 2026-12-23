@@ -64,10 +64,12 @@ def classify_error(message: str, code: int = 1) -> str:
     return "unavailable"
 
 
-async def run_json_async(url_or_prefix: str, flat: bool = True, timeout: int | None = None) -> dict[str, Any]:
+async def run_json_async(url_or_prefix: str, flat: bool = True, timeout: int | None = None, limit: int = 0) -> dict[str, Any]:
     args = base_args()
     if flat:
         args.append("--flat-playlist")
+    if limit > 0:
+        args.extend(["--playlist-end", str(int(limit))])
     args.extend(["--dump-single-json", "--skip-download", str(url_or_prefix)])
     process = await asyncio.create_subprocess_exec(
         str(_ytdlp_cmd_provider() or "yt-dlp"),
@@ -98,8 +100,8 @@ async def run_json_async(url_or_prefix: str, flat: bool = True, timeout: int | N
     return value
 
 
-async def run_flat_entries_async(url_or_prefix: str, timeout: int | None = None) -> list[dict[str, Any]]:
-    payload = await run_json_async(url_or_prefix, flat=True, timeout=timeout)
+async def run_flat_entries_async(url_or_prefix: str, timeout: int | None = None, limit: int = 0) -> list[dict[str, Any]]:
+    payload = await run_json_async(url_or_prefix, flat=True, timeout=timeout, limit=limit)
     entries = payload.get("entries")
     if isinstance(entries, list):
         return [entry for entry in entries if isinstance(entry, dict)]

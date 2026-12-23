@@ -1401,7 +1401,8 @@ class SoulseekService:
         self.listening_port = int(listening_port)
         self.obfuscated_port = int(obfuscated_port)
         self.search_timeout_sec = max(2, int(search_timeout_sec))
-        self.search_max_results = max(10, int(search_max_results))
+        # 0 means no limit.
+        self.search_max_results = max(10, int(search_max_results)) if int(search_max_results) > 0 else 0
         self.search_idle_stop_sec = max(0.1, float(search_idle_stop_sec or 2.5))
         self.search_hard_max_sec = max(self.search_idle_stop_sec, float(search_hard_max_sec or 60.0))
 
@@ -1751,7 +1752,7 @@ class SoulseekService:
         results = best
 # Flatten into {user, remote_path, size} items, grouped by directory later
         items: List[Dict[str, Any]] = []
-        for r in results[: self.search_max_results]:
+        for r in results[: self.search_max_results or None]:
             user = getattr(r, "username", "") or getattr(r, "user", "")
             speed = _slsk_extract_result_speed(r)
             try:
@@ -1916,16 +1917,16 @@ class SoulseekService:
                         }
                     )
 
-                    if len(seen) >= int(self.search_max_results):
+                    if self.search_max_results and len(seen) >= self.search_max_results:
                         break
-                if len(seen) >= int(self.search_max_results):
+                if self.search_max_results and len(seen) >= self.search_max_results:
                     break
 
             if new_items:
                 last_growth = time.time()
                 self._add_search_session_items(session_id, new_items)
 
-            if len(seen) >= int(self.search_max_results):
+            if self.search_max_results and len(seen) >= self.search_max_results:
                 break
 
             if (time.time() - last_growth) >= idle_stop:

@@ -407,7 +407,7 @@ async def _create_soulseek_service(user_id: str, settings: dict[str, Any]) -> An
             listening_port=int(settings.get("SOULSEEK_LISTENING_PORT") or 0),
             obfuscated_port=int(settings.get("SOULSEEK_OBFUSCATED_PORT") or 0),
             search_timeout_sec=int(settings.get("SOULSEEK_SEARCH_TIMEOUT_SEC") or 30),
-            search_max_results=int(settings.get("SOULSEEK_SEARCH_MAX_RESULTS") or 500),
+            search_max_results=int(settings.get("SOULSEEK_SEARCH_MAX_RESULTS") or 0),
             search_idle_stop_sec=float(settings.get("SOULSEEK_SEARCH_IDLE_STOP_SEC") or 2.5),
             search_hard_max_sec=float(settings.get("SOULSEEK_SEARCH_HARD_MAX_SEC") or 60),
         )
@@ -683,6 +683,7 @@ async def api_libsearch_combined(request: web.Request):
         "soulseek_enabled": bool(settings.get("SOULSEEK_USERNAME") and settings.get("SOULSEEK_PASSWORD")),
         "soulseek_max_results": int(settings.get("SOULSEEK_SEARCH_MAX_RESULTS") or 0),
         "youtube_search_limit": int(settings.get("YOUTUBE_SEARCH_LIMIT") or 0),
+        "torrent_max_results": int(settings.get("TORRENT_SEARCH_MAX_RESULTS") or 0),
     }
     combined_cache_key = _make_search_cache_key("combined", normalize_search_text(q), cache_inputs)
     cached_entry = None

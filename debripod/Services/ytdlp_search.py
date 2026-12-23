@@ -135,12 +135,14 @@ class YtdlpSearchProvider:
         jobs.extend((category, label, youtube_music_search_url(query, category), True) for category, label in YOUTUBE_MUSIC_SEARCHES)
         jobs.extend((category, label, youtube_search_url(query, category), False) for category, label, _params in YOUTUBE_SEARCHES)
         semaphore = asyncio.Semaphore(self.max_concurrent)
+        # Per category; 0 means no limit.
+        limit = int((getattr(context, "settings", None) or {}).get("YOUTUBE_SEARCH_LIMIT") or 0)
 
         async def run_job(job):
             category, label, url, is_music = job
             try:
                 async with semaphore:
-                    value = self.runner(url)
+                    value = self.runner(url, limit=limit) if limit > 0 else self.runner(url)
                     entries = await value if inspect.isawaitable(value) else value
                 parsed = [item for entry in entries if (item := normalize_youtube_entry(entry, category, label, youtube_music=is_music))]
                 return category, label, is_music, parsed, None

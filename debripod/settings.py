@@ -78,6 +78,7 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {'APP_NAME': 'DebriPod',
                                     'bt4g',
                                     'torrentclaw',
                                     'torapi'],
+ 'TORRENT_SEARCH_MAX_RESULTS': 200,
  'TORRENT_SEARCH_MAX_CONCURRENT': 7,
  'TORRENT_SEARCH_REQUEST_TIMEOUT_SECONDS': 20,
  'YTDLP_SEARCH_MAX_CONCURRENT': 4,
@@ -85,7 +86,7 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {'APP_NAME': 'DebriPod',
  'YOUTUBE_DOWNLOAD_DIR': '',
  'YOUTUBE_STREAM_CACHE_SUBDIR': 'youtube_streams',
  'YOUTUBE_WEB_BASE': 'https://www.youtube.com',
- 'YOUTUBE_SEARCH_LIMIT': 24,
+ 'YOUTUBE_SEARCH_LIMIT': 200,
  'YOUTUBE_CHANNEL_BROWSE_LIMIT': 0,
  'YOUTUBE_REQUEST_HEADERS': {'Accept-Language': 'en-US,en;q=0.9',
                              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like '
@@ -271,11 +272,12 @@ def _coerce_setting(key: str, value: Any) -> Any:
             return max(1, int(float(value)))
         except Exception:
             return int(default or 1)
-    if key == "SOULSEEK_SEARCH_MAX_RESULTS":
+    if key in {"YOUTUBE_SEARCH_LIMIT", "SOULSEEK_SEARCH_MAX_RESULTS", "TORRENT_SEARCH_MAX_RESULTS"}:
+        # 0 means no limit.
         try:
-            return max(1, int(value))
+            return max(0, int(value))
         except Exception:
-            return int(default or 1)
+            return int(default or 0)
     if key == "SOULSEEK_SEARCH_IDLE_STOP_SEC":
         try:
             return max(0.1, float(value))
