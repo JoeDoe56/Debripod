@@ -69,6 +69,9 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {'APP_NAME': 'DebriPod',
  'TASKS_POLL_MS': 1200,
  'MCP_PROTOCOL_VERSION': '2025-03-26',
  'MCP_SEARCH_RESULT_LIMIT': 20,
+ 'MCP_YOUTUBE_SEARCH_LIMIT': 50,
+ 'MCP_SOULSEEK_SEARCH_LIMIT': 50,
+ 'MCP_TORRENT_SEARCH_LIMIT': 50,
  'MCP_SSE_KEEPALIVE_SECONDS': 15,
  'MCP_SESSION_TTL_SECONDS': 43200,
  'TORRENT_SEARCH_ENABLED_SOURCES': ['knaben',
@@ -272,7 +275,8 @@ def _coerce_setting(key: str, value: Any) -> Any:
             return max(1, int(float(value)))
         except Exception:
             return int(default or 1)
-    if key in {"YOUTUBE_SEARCH_LIMIT", "SOULSEEK_SEARCH_MAX_RESULTS", "TORRENT_SEARCH_MAX_RESULTS"}:
+    if key in {"YOUTUBE_SEARCH_LIMIT", "SOULSEEK_SEARCH_MAX_RESULTS", "TORRENT_SEARCH_MAX_RESULTS",
+               "MCP_YOUTUBE_SEARCH_LIMIT", "MCP_SOULSEEK_SEARCH_LIMIT", "MCP_TORRENT_SEARCH_LIMIT"}:
         # 0 means no limit.
         try:
             return max(0, int(value))
