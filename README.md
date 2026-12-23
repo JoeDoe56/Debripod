@@ -141,7 +141,7 @@ DebriPod uses local app accounts. The first account is created before the main a
 
 Real secrets are stored in the operating-system keyring under the `DebriPod` service name. SQLite keeps only saved status, a stable keyring reference, update time, and nonsecret provider identity; settings responses and exports never return saved secret values. DebriPod fails closed if no secure keyring backend is available. Password login remains available. Passkeys use WebAuthn when the optional server package and the browser origin support it.
 
-DebriPod includes optional MCP support. Turn it on in Settings under Advanced, System, MCP; it takes effect right away. Its token is stored in the operating-system keyring.
+DebriPod includes an optional MCP server for AI clients at `/mcp`. Turn it on in Settings under Services, MCP; it takes effect right away. Its token is stored in the operating-system keyring. Clients can search every source at once, browse the library by section, start and follow downloads, and edit playlists and smart playlists. YouTube, Soulseek and torrents each have their own result limit there, separate from the limits for searching in the app.
 
 ### Controls
 

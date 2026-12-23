@@ -161,7 +161,7 @@
     const fixed = {
       MAX_FILES_PER_TORRENT:[0, 1000, 1], MAX_TORRENT_WAIT_SECONDS:[0, 86400, 10], POLL_INTERVAL_SECONDS:[1, 60, 1],
       SEARCH_HISTORY_MAX_ITEMS:[1, 1000, 1], SEARCH_DISK_CACHE_TTL_SECONDS:[0, 2592000, 3600], SEARCH_STREAM_SESSION_TTL_SECONDS:[60, 604800, 60],
-      MCP_SEARCH_RESULT_LIMIT:[1, 200, 1], MCP_SSE_KEEPALIVE_SECONDS:[5, 300, 1], MCP_SESSION_TTL_SECONDS:[60, 604800, 60],
+      MCP_YOUTUBE_SEARCH_LIMIT:[0, 1000, 1], MCP_SOULSEEK_SEARCH_LIMIT:[0, 1000, 1], MCP_TORRENT_SEARCH_LIMIT:[0, 1000, 1],
       YOUTUBE_SEARCH_LIMIT:[0, 1000, 1], TORRENT_SEARCH_MAX_RESULTS:[0, 1000, 1], YOUTUBE_CHANNEL_BROWSE_LIMIT:[0, 1000, 1], LASTFM_REQUEST_TIMEOUT_SECONDS:[1, 120, 1]
     }[k];
     if(fixed) return {min:fixed[0], max:fixed[1], step:fixed[2], integer:true};
@@ -289,10 +289,9 @@
       {key:"LASTFM_REQUEST_TIMEOUT_SECONDS", label:"Last.fm timeout", type:"number", value:s.LASTFM_REQUEST_TIMEOUT_SECONDS},
       {key:"ENABLE_MCP", label:"MCP enabled", type:"startup_bool", value:startup.ENABLE_MCP, ownerOnly:true},
       {key:"MCP_TOKEN", label:"Reset MCP token", type:"mcp_token", value:startup.MCP_TOKEN_SET ? "Saved" : "Unset", ownerOnly:true},
-      {key:"MCP_PROTOCOL_VERSION", label:"MCP protocol", type:"text", value:s.MCP_PROTOCOL_VERSION},
-      {key:"MCP_SEARCH_RESULT_LIMIT", label:"MCP result limit", type:"number", value:s.MCP_SEARCH_RESULT_LIMIT},
-      {key:"MCP_SSE_KEEPALIVE_SECONDS", label:"MCP keepalive", type:"number", value:s.MCP_SSE_KEEPALIVE_SECONDS},
-      {key:"MCP_SESSION_TTL_SECONDS", label:"MCP session TTL", type:"number", value:s.MCP_SESSION_TTL_SECONDS},
+      {key:"MCP_YOUTUBE_SEARCH_LIMIT", label:"MCP YouTube limit", type:"number", value:s.MCP_YOUTUBE_SEARCH_LIMIT, ownerOnly:true},
+      {key:"MCP_SOULSEEK_SEARCH_LIMIT", label:"MCP Soulseek limit", type:"number", value:s.MCP_SOULSEEK_SEARCH_LIMIT, ownerOnly:true},
+      {key:"MCP_TORRENT_SEARCH_LIMIT", label:"MCP torrent limit", type:"number", value:s.MCP_TORRENT_SEARCH_LIMIT, ownerOnly:true},
       {key:"STREAM_PROXY_ALLOWED_HOST_SUFFIXES", label:"Stream proxy hosts", type:"csv_list", value:s.STREAM_PROXY_ALLOWED_HOST_SUFFIXES},
       {key:"REQUEST_TIMEOUT_SECONDS", label:"Request timeout", type:"number", value:s.REQUEST_TIMEOUT_SECONDS}
       ]
@@ -609,6 +608,8 @@
           });
           rows.push(lastfmAccountRow(await lastfmConnection()));
           rows.push({kind:"libui_action", label:"Limits and ports", sub_label:"Soulseek, YouTube, Last.fm and debrid connection limits", action:"advanced_category:service_limits", pills:[String(advancedRowsForCategory("service_limits").length)], forceTwoLine:true});
+          const mcpCount = advancedRowsForCategory("mcp").length;
+          if(mcpCount) rows.push({kind:"libui_action", label:"MCP", sub_label:"Lets AI clients search and control DebriPod", action:"advanced_category:mcp", pills:[String(mcpCount)], forceTwoLine:true});
           const slsk = services.soulseek || {};
           rows.push({kind:"info", label:"Soulseek status", sub_label:[slsk.connected ? "Connected" : "Not connected", slsk.listening_port != null ? ("Listening port " + slsk.listening_port) : "", slsk.obfuscated_port != null ? ("Obfuscated port " + slsk.obfuscated_port) : "", slsk.warning || "", slsk.error || ""].filter(Boolean).join("  "), forceTwoLine:true});
           const youtube = services.youtube || {};
@@ -2086,7 +2087,7 @@ async function libDoSearch(engine, q){
       ]);
     }
     if(cat === "mcp"){
-      const mcpKeys = new Set(["ENABLE_MCP", "MCP_TOKEN", "MCP_PROTOCOL_VERSION", "MCP_SEARCH_RESULT_LIMIT", "MCP_SSE_KEEPALIVE_SECONDS", "MCP_SESSION_TTL_SECONDS"]);
+      const mcpKeys = new Set(["ENABLE_MCP", "MCP_TOKEN", "MCP_YOUTUBE_SEARCH_LIMIT", "MCP_SOULSEEK_SEARCH_LIMIT", "MCP_TORRENT_SEARCH_LIMIT"]);
       const rows = settingRowsForCategory("advanced").filter((row)=> row && mcpKeys.has(String(row.key || ""))).map(settingRowToListItem);
       if(uncopiedMcpToken) rows.push({kind:"libinfo_action", label:"Copy new MCP token", action:"mcp_token_copy", pills:["Copy"]});
       return rows;
@@ -2109,8 +2110,7 @@ async function libDoSearch(engine, q){
       const backupRows = state.serverControlsOwner ? [{
         kind:"libui_action", label:"Database backups", sub_label:"Create a verified backup or restore an existing local backup", action:"database_backups", pills:["Owner"], forceTwoLine:true, settingRow:true
       }] : [];
-      const mcpRow = {kind:"libui_action", label:"MCP", sub_label:"Model Context Protocol server for AI clients", action:"advanced_category:mcp", pills:[String(advancedRowsForCategory("mcp").length)], forceTwoLine:true};
-      return [reindexRow].concat(backupRows, settingRowsForCategory("advanced").filter((row)=> row && systemKeys.has(String(row.key || ""))).map(settingRowToListItem), [mcpRow]);
+      return [reindexRow].concat(backupRows, settingRowsForCategory("advanced").filter((row)=> row && systemKeys.has(String(row.key || ""))).map(settingRowToListItem));
     }
     return settingRowsForCategory("advanced").filter((row)=>{
       const key = String((row && row.key) || "");
@@ -2165,10 +2165,9 @@ async function libDoSearch(engine, q){
     LASTFM_REQUEST_TIMEOUT_SECONDS:"How long to wait for Last.fm before giving up.",
     ENABLE_MCP:"Turns on the MCP server so AI clients can search and control DebriPod. Takes effect right away.",
     MCP_TOKEN:"Token MCP clients use to connect. Resetting copies a new one to your clipboard.",
-    MCP_PROTOCOL_VERSION:"MCP protocol version offered to clients.",
-    MCP_SEARCH_RESULT_LIMIT:"Most search results returned to an MCP client.",
-    MCP_SSE_KEEPALIVE_SECONDS:"How often an idle MCP connection gets a keepalive.",
-    MCP_SESSION_TTL_SECONDS:"How long an inactive MCP session is kept.",
+    MCP_YOUTUBE_SEARCH_LIMIT:"Most YouTube results an AI client gets from one search. 0 means no limit.",
+    MCP_SOULSEEK_SEARCH_LIMIT:"Most Soulseek folders an AI client gets from one search. 0 means no limit.",
+    MCP_TORRENT_SEARCH_LIMIT:"Most torrents an AI client gets from one search. 0 means no limit.",
     STREAM_PROXY_ALLOWED_HOST_SUFFIXES:"Hosts DebriPod may proxy streams from.",
     REQUEST_TIMEOUT_SECONDS:"How long to wait for debrid services before giving up.",
     TASKS_POLL_MS:"How often the Tasks page refreshes."
@@ -2192,7 +2191,6 @@ async function libDoSearch(engine, q){
     YOUTUBE_WEB_BASE:"A web address (https://…)",
     RD_BASE:"A web address (https://…)", ALLDEBRID_BASE:"A web address (https://…)", PREMIUMIZE_BASE:"A web address (https://…)", TORBOX_BASE:"A web address (https://…)",
     LASTFM_SIGNER_URL:"A web address (https://…), or empty", LASTFM_API_ROOT:"A web address (https://…)",
-    MCP_PROTOCOL_VERSION:"A version date, e.g. 2025-03-26",
     YOUTUBE_STREAM_CACHE_SUBDIR:"A folder name",
     YOUTUBE_REQUEST_HEADERS:"A JSON object of header names to values"
   };

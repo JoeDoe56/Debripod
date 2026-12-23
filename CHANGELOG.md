@@ -18,6 +18,10 @@ Commits use Conventional Commits.
 - Tests for gestures, collection actions, metadata, numeric normalization, and iPhone 15 Pro Max browser dimensions.
 
 ### Changed
+- The MCP server has new tools that match the app: one search over every source, the library by section, downloads, playlists and smart playlists. Results are short and paged. It speaks MCP 2026-07-28 and the three versions before it. The old tools are gone, and so are the MCP protocol, result limit, keepalive and session settings.
+- MCP settings moved from Advanced, System to Services.
+- YouTube, Soulseek and torrents each have a search limit for the app and a lower one for MCP clients. 0 means no limit. The YouTube limit used to have no effect.
+- Smart playlist rules match names with accents, such as "Björk".
 - MCP turns on and off right away, without a restart. The setting used to switch itself back off the next time it was read.
 - Resetting the MCP token asks Yes or No, then returns to the MCP settings page with the new token on the clipboard. Copying also works over plain http, for login tokens and settings exports too.
 - The Last.fm API key, secret, session key and callback URL settings are gone, along with the separate authorize page in setup. Personal Last.fm keys saved by older versions are removed from the keyring once a signing server is set, and those users connect again.

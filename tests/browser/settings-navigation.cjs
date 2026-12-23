@@ -90,10 +90,12 @@ const server = http.createServer((req, res) => {
     await page.locator('#libList .ipodItem.sel').click();
     await unchanged(visualizer, 'visualizer toggle');
 
-    await page.evaluate(() => viewLibAdvancedCategory('system', true));
-    const system = await select('ENABLE_MCP');
+    await page.evaluate(() => viewLibAdvancedCategory('mcp', true));
+    const mcp = await select('ENABLE_MCP');
     await page.locator('#libList .ipodItem.sel').click();
-    await unchanged(system, 'server setting');
+    await unchanged(mcp, 'server setting');
+    await page.evaluate(() => viewLibAdvancedCategory('system', true));
+    const system = await select('REQUEST_TIMEOUT_SECONDS');
     await page.evaluate(() => refreshFullReindexStatus());
     await unchanged(system, 'background status refresh');
 
