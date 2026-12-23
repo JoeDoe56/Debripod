@@ -325,6 +325,8 @@ def copy_ts_lead(path: str) -> Optional[float]:
     Matroska has no decode times: ffmpeg makes them up for B-frames (they start below 0), and ffprobe can't see that."""
     args = [_ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error", "-copyts", "-t", "3", "-i", path,
             "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-sn", "-dn",
+            # Like the real job. With chapters kept, ffmpeg adds a chapter track stamped from 0 (lead 10 s too high).
+            "-map_metadata", "-1", "-map_chapters", "-1",
             "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof+delay_moov+frag_discont",
             "-use_editlist", "0", "-avoid_negative_ts", "disabled", "-output_ts_offset", "%g" % COPY_TS_OFFSET, "pipe:1"]
     try:
@@ -340,7 +342,7 @@ def copy_ts_lead(path: str) -> Optional[float]:
             tracks = init_tracks(out[o:o + size])
         elif typ == b"moof" and tracks:
             for tid, _v, _p, val in _tfdts(bytearray(out[o:o + size])):
-                if tid in tracks:
+                if tid in tracks and tracks[tid][1] in ("vide", "soun"):
                     first.append(val / float(tracks[tid][0]))
     if not first:
         return None
@@ -382,7 +384,8 @@ def build_plan(path: str) -> Optional[Plan]:
             ts_lead = copy_ts_lead(path)
             if ts_lead is not None:
                 # Segments made the old way are timed differently: don't mix them with new ones.
-                key = hashlib.sha1((key + "|video-copyts-1").encode("utf-8")).hexdigest()
+                # 2: files with chapters were cached 10 s off, with holes after restarts.
+                key = hashlib.sha1((key + "|video-copyts-2").encode("utf-8")).hexdigest()
         else:
             vargs, vcodec = _video_encode_args(), "avc1.640028"
             starts = _grid(info.duration, VIDEO_SEGMENT_SECONDS)

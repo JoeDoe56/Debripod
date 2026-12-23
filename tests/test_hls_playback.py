@@ -630,15 +630,26 @@ def _first_tfdts(data, tracks):
     return out
 
 
-def test_copy_restart_segments_match_continuous_run(hls_env, tmp_path):
+@pytest.mark.parametrize("chapters", [False, True])
+def test_copy_restart_segments_match_continuous_run(hls_env, tmp_path, chapters):
     # B-frames (decode times start below 0) and AC-3: the case where a restarted job used to label its first
     # fragment as the planned segment start, whatever keyframe ffmpeg actually landed on.
-    path = _make(tmp_path, "bf.mkv", SRC + TONE + [
+    # Chapters: ffmpeg adds a chapter track stamped from 0, which made ts_lead 10 s too high, so a restarted
+    # job left out the first seconds of its segment (pause, then audio out of sync).
+    chapter_args = []
+    if chapters:
+        meta = tmp_path / "chapters.txt"
+        meta.write_text(";FFMETADATA1\n"
+                        "[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=8000\ntitle=One\n"
+                        "[CHAPTER]\nTIMEBASE=1/1000\nSTART=8000\nEND=20000\ntitle=Two\n", encoding="utf-8")
+        chapter_args = ["-i", str(meta), "-map_chapters", "2"]
+    path = _make(tmp_path, "bf.mkv", SRC + TONE + chapter_args + [
         "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-bf", "2", "-g", "48", "-keyint_min", "48",
         "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-c:a", "ac3", "-b:a", "192k"])
     s = hls.session_for(path)
     hls_env.sessions.append(s)
     assert s.plan.ts_lead is not None
+    assert abs(s.plan.ts_lead) < 1.0
     n = len(s.plan.starts)
     assert n >= 3
     st = s.states["v"]
