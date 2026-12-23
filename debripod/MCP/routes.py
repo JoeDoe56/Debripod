@@ -1,24 +1,24 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+from urllib.parse import unquote
 
 from aiohttp import web
 
-from ..factory import SERVICES_KEY, json_response
-from ..Tasks.manager import list_tasks_for_user
+from ..factory import SERVICES_KEY
 from ..runtime_state import *
 from ..runtime_downloads import *
 from ..runtime_route_state import *
 from ..storage.tasks import save_task_metadata
 from ..Services.debrid import get_active_provider
-from ..Services.search.pipeline import SearchPipeline
-from ..Services.search.providers import SearchContext
-from ..Library.search_ranker import infer_query_intent, normalize_search_text
 from ..Library.roots import path_allowed_for_user
 from ..auth import UserContext, current_user
 from ..storage import users as user_repository
 from ..user_runtime import UserRuntime
 from ..event_log import emit as _emit_event
+from .tools import TOOLS, ToolError, Tools
 
 
 async def _mcp_runtime(request: web.Request) -> UserRuntime:
@@ -72,302 +72,6 @@ def _mcp_validate_origin(request: web.Request) -> Optional[web.Response]:
     if req_host and host and host == req_host:
         return None
     return web.Response(text='Forbidden', status=403, content_type='text/plain')
-
-
-def _mcp_prune_sessions() -> None:
-    now = time.time()
-    with MCP_SESSIONS_LOCK:
-        stale = []
-        for sid, sess in list(MCP_SESSIONS.items()):
-            if not isinstance(sess, dict):
-                stale.append(sid)
-                continue
-            try:
-                updated = float(sess.get('updated') or sess.get('created') or 0.0)
-            except Exception:
-                updated = 0.0
-            if updated <= 0 or (now - updated) > MCP_SESSION_TTL_SECONDS:
-                stale.append(sid)
-        for sid in stale:
-            MCP_SESSIONS.pop(sid, None)
-
-
-def _mcp_new_session(client_info: Optional[dict] = None) -> str:
-    _mcp_prune_sessions()
-    sid = uuid.uuid4().hex
-    with MCP_SESSIONS_LOCK:
-        MCP_SESSIONS[sid] = {
-            'created': time.time(),
-            'updated': time.time(),
-            'initialized': False,
-            'client_info': dict(client_info or {}),
-        }
-    return sid
-
-
-def _mcp_touch_session(session_id: str) -> None:
-    if not session_id:
-        return
-    with MCP_SESSIONS_LOCK:
-        sess = MCP_SESSIONS.get(session_id)
-        if isinstance(sess, dict):
-            sess['updated'] = time.time()
-
-
-def _mcp_get_session(session_id: str) -> Optional[dict]:
-    if not session_id:
-        return None
-    with MCP_SESSIONS_LOCK:
-        sess = MCP_SESSIONS.get(session_id)
-        return dict(sess) if isinstance(sess, dict) else None
-
-
-def _mcp_ensure_session(session_id: str = '', client_info: Optional[dict] = None) -> str:
-    sid = str(session_id or '').strip()
-    if sid and _mcp_get_session(sid) is not None:
-        _mcp_touch_session(sid)
-        return sid
-    return _mcp_new_session(client_info)
-
-
-def _mcp_set_initialized(session_id: str, initialized: bool = True) -> None:
-    if not session_id:
-        return
-    with MCP_SESSIONS_LOCK:
-        sess = MCP_SESSIONS.get(session_id)
-        if isinstance(sess, dict):
-            sess['initialized'] = bool(initialized)
-            sess['updated'] = time.time()
-
-
-def _mcp_json_response(payload: Any, status: int = 200, session_id: str = '') -> web.Response:
-    resp = web.json_response(payload, status=status)
-    if session_id:
-        resp.headers['Mcp-Session-Id'] = session_id
-    resp.headers['Cache-Control'] = 'no-cache'
-    return resp
-
-
-def _mcp_result(msg_id: Any, result: dict, session_id: str = '') -> web.Response:
-    return _mcp_json_response({'jsonrpc': '2.0', 'id': msg_id, 'result': result}, 200, session_id=session_id)
-
-
-def _mcp_error(msg_id: Any, code: int, message: str, *, data: Any = None, status: int = 400, session_id: str = '') -> web.Response:
-    err = {'code': int(code), 'message': str(message)}
-    if data is not None:
-        err['data'] = data
-    return _mcp_json_response({'jsonrpc': '2.0', 'id': msg_id, 'error': err}, status, session_id=session_id)
-
-
-async def _mcp_sse_response(request: web.Request, session_id: str) -> web.StreamResponse:
-    sid = _mcp_ensure_session(session_id)
-    first = {
-        'jsonrpc': '2.0',
-        'method': 'notifications/message',
-        'params': {
-            'level': 'info',
-            'data': {
-                'server': 'debripod',
-                'version': str(VERSION),
-                'endpoint': '/mcp',
-                'sessionId': sid,
-            },
-        },
-    }
-    response = web.StreamResponse(status=200, headers={
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        'Connection': 'keep-alive',
-        'X-Accel-Buffering': 'no',
-        'Mcp-Session-Id': sid,
-    })
-    await response.prepare(request)
-    await response.write(b': connected\n\n')
-    await response.write(('event: endpoint\ndata: ' + json.dumps({'path': '/mcp', 'sessionId': sid}, ensure_ascii=False) + '\n\n').encode())
-    await response.write(('event: message\ndata: ' + json.dumps(first, ensure_ascii=False) + '\n\n').encode())
-    try:
-        while True:
-            await asyncio.sleep(MCP_SSE_KEEPALIVE_SECONDS)
-            _mcp_touch_session(sid)
-            await response.write(b': keepalive\n\n')
-    except (ConnectionResetError, asyncio.CancelledError):
-        return response
-
-
-def _mcp_tool_result(structured: dict, text: str, *, is_error: bool = False) -> dict:
-    out = {
-        'content': [{'type': 'text', 'text': str(text)}],
-        'structuredContent': structured if isinstance(structured, dict) else {},
-    }
-    if is_error:
-        out['isError'] = True
-    return out
-
-
-def _mcp_get_limit(args: dict, runtime: UserRuntime) -> int:
-    raw = runtime.settings.get("MCP_SEARCH_RESULT_LIMIT") or MCP_SEARCH_RESULT_LIMIT
-    if isinstance(args, dict) and args.get('limit') is not None:
-        raw = args.get('limit')
-    try:
-        val = int(raw)
-    except Exception:
-        val = int(MCP_SEARCH_RESULT_LIMIT)
-    return max(1, min(val, max(1, int(runtime.settings.get("SOULSEEK_SEARCH_MAX_RESULTS") or SOULSEEK_SEARCH_MAX_RESULTS))))
-
-
-def _mcp_identifier_encode(payload: dict) -> str:
-    raw = json.dumps(payload, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
-    return base64.urlsafe_b64encode(raw).decode('ascii').rstrip('=')
-
-
-def _mcp_identifier_decode(token: str) -> dict:
-    s = str(token or '').strip()
-    if not s:
-        raise ValueError('Missing identifier')
-    pad = '=' * ((4 - (len(s) % 4)) % 4)
-    raw = base64.urlsafe_b64decode((s + pad).encode('ascii'))
-    js = json.loads(raw.decode('utf-8'))
-    if not isinstance(js, dict):
-        raise ValueError('Invalid identifier')
-    return js
-
-
-def _mcp_group_soulseek_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    users: Dict[str, Dict[str, Any]] = {}
-    for it in items or []:
-        user = str(it.get('user') or '').strip()
-        rp = _slsk_norm_remote_path(str(it.get('remote_path') or ''))
-        if not user or not rp:
-            continue
-        try:
-            size = int(it.get('size') or 0)
-        except Exception:
-            size = 0
-        try:
-            speed = int(it.get('speed') or 0)
-        except Exception:
-            speed = 0
-        parts = rp.split('\\')
-        fname = parts[-1] if parts else rp
-        directory = '\\'.join(parts[:-1]) if len(parts) > 1 else ''
-        kind, ext, br, bd, sr, dur, vbr, codec = _slsk_guess_kind_ext_attrs(fname, it)
-        u = users.get(user)
-        if not u:
-            u = {'user': user, 'speed': speed, 'dirs': {}, 'total_size': 0, 'total_files': 0}
-            users[user] = u
-        u['speed'] = max(int(u.get('speed') or 0), speed)
-        dirs = u.get('dirs') or {}
-        d = dirs.get(directory)
-        if not d:
-            d = {'directory': directory, 'files': [], 'total_size': 0, 'total_files': 0}
-            dirs[directory] = d
-            u['dirs'] = dirs
-        d['files'].append({
-            'name': fname,
-            'remote_path': rp,
-            'size': size,
-            'kind': kind,
-            'ext': ext,
-            'bitrate': br,
-            'bit_depth': bd,
-            'sample_rate': sr,
-            'duration': dur,
-            'vbr': vbr,
-            'codec': codec,
-        })
-        d['total_size'] += size
-        d['total_files'] += 1
-        u['total_size'] = int(u.get('total_size') or 0) + size
-        u['total_files'] = int(u.get('total_files') or 0) + 1
-    out: List[Dict[str, Any]] = []
-    for u in users.values():
-        dirs_list = list((u.get('dirs') or {}).values())
-        dirs_list.sort(key=lambda d: (int(d.get('total_size') or 0), int(d.get('total_files') or 0)), reverse=True)
-        out.append({
-            'user': u.get('user') or '',
-            'speed': int(u.get('speed') or 0),
-            'dirs': dirs_list,
-            'total_size': int(u.get('total_size') or 0),
-            'total_files': int(u.get('total_files') or 0),
-        })
-    out.sort(key=lambda u: (int(u.get('speed') or 0), int(u.get('total_size') or 0), str(u.get('user') or '').lower()), reverse=True)
-    return out
-
-
-async def _mcp_search_torrents(query: str, limit: int, runtime: UserRuntime) -> dict:
-    search_runtime = runtime.search_runtime
-    pipeline = SearchPipeline([search_runtime.torrent_provider])
-    context = SearchContext(
-        username=runtime.user_id,
-        query=query,
-        normalized_query=normalize_search_text(query),
-        intent=infer_query_intent(query),
-        settings=dict(runtime.settings),
-        search_id="mcp:" + uuid.uuid4().hex,
-    )
-    response = await pipeline.search_once(query, context)
-    trimmed = list(response.get('results') or [])[:limit]
-    items = []
-    for it in trimmed:
-        provider = it.get('provider_data') or {}
-        ident = _mcp_identifier_encode({
-            'kind': 'torrent_item',
-            'title': str(it.get('title') or 'Torrent'),
-            'magnet': str(provider.get('magnet') or ''),
-            'infohash': str(provider.get('infohash') or ''),
-        })
-        items.append({
-            'identifier': ident,
-            'title': str(it.get('title') or ''),
-            'size': it.get('size'),
-            'seeders': provider.get('seeders'),
-            'leechers': provider.get('leechers'),
-            'category': str(provider.get('category') or ''),
-            'infohash': str(provider.get('infohash') or ''),
-            'indexers': list(provider.get('indexer_labels') or []),
-            'href': str(it.get('canonical_url') or ''),
-        })
-    return {
-        'engine': 'torrents',
-        'query': query,
-        'limit': limit,
-        'error': '',
-        'results': items,
-        'result_count': len(items),
-    }
-
-
-async def _mcp_search_soulseek(query: str, limit: int, runtime: UserRuntime) -> dict:
-    svc = runtime.soulseek_service
-    if not svc or not svc.is_ready():
-        return {'engine': 'soulseek', 'query': query, 'limit': limit, 'results': [], 'result_count': 0, 'error': 'Soulseek service is not ready'}
-    items = await svc.search_async(query)
-    grouped = _mcp_group_soulseek_items(items)
-    out = []
-    for u in grouped:
-        user = str(u.get('user') or '')
-        speed = int(u.get('speed') or 0)
-        for d in (u.get('dirs') or []):
-            files = list(d.get('files') or [])
-            directory = str(d.get('directory') or '')
-            ident = _mcp_identifier_encode({
-                'kind': 'slsk_dir',
-                'user': user,
-                'directory': directory,
-                'files': [{'remote_path': str(f.get('remote_path') or ''), 'size': int(f.get('size') or 0)} for f in files if str(f.get('remote_path') or '').strip()],
-            })
-            out.append({
-                'identifier': ident,
-                'user': user,
-                'directory': directory,
-                'speed': speed,
-                'file_count': int(d.get('total_files') or 0),
-                'total_size': int(d.get('total_size') or 0),
-                'sample_files': [str(f.get('name') or '') for f in files[:5]],
-            })
-    out.sort(key=lambda x: (int(x.get('speed') or 0), int(x.get('total_size') or 0), str(x.get('user') or '').lower()), reverse=True)
-    out = out[:limit]
-    return {'engine': 'soulseek', 'query': query, 'limit': limit, 'results': out, 'result_count': len(out), 'error': ''}
 
 
 def _mcp_refuse_disallowed_download(runtime: UserRuntime, path: str) -> None:
@@ -484,242 +188,201 @@ async def _mcp_start_slsk_download(user: str, directory: str, files_in: List[Dic
     return {'task_id': task_id, 'task_dir': task_download_dir, 'file_count': len(remote_paths), 'user': user, 'directory': directory}
 
 
-MCP_LIBRARY_TREE_MAX_FOLDERS = 5000
+# Protocol. The server keeps no sessions: every request stands alone, in every version.
+
+MODERN_VERSION = "2026-07-28"
+LEGACY_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
+SUPPORTED_VERSIONS = [MODERN_VERSION, *LEGACY_VERSIONS]
+_META = "io.modelcontextprotocol/"
+_CAPABILITIES = {"tools": {}, "resources": {}, "prompts": {}}
+INSTRUCTIONS = (
+    "DebriPod is the person's own music and video library, with search and downloads. "
+    "Use debripod_library to see what they own and debripod_search to find anything, owned or not. "
+    "Every row has a short id: pass it to debripod_details, debripod_download or the playlist tools exactly as given. "
+    "Lists are paged: continue with offset = next_offset. Only download when the person asked for it."
+)
+
+# Resources read the same data as the tools: uri -> (name, description, tool, arguments).
+_RESOURCES = {
+    "debripod://library": ("Library overview", "How many artists, albums, songs, movies and shows there are.", "library", {"section": "overview"}),
+    "debripod://playlists": ("Playlists", "All playlists and smart playlists.", "library", {"section": "playlists", "limit": 100}),
+    "debripod://recent": ("Recently played", "What is playing and what was played recently.", "recent", {}),
+    "debripod://downloads": ("Downloads", "The newest downloads and their state.", "downloads", {}),
+}
+_TEMPLATES = {
+    "debripod://playlists/": ("{name}", "Playlist", "The songs in one playlist.", "playlist", "playlist"),
+    "debripod://items/": ("{id}", "Item details", "One song, album or video by its id.", "details", "id"),
+}
+_PROMPTS = {
+    "find_and_download": (
+        "Find and download", "Find the best copy of something and download it.", "what", "What to find, for example an artist and album.",
+        "Find this for me in DebriPod and download the best copy: {value}\n\nCheck my library first and stop if I already own it. "
+        "Otherwise search all sources, compare the few best results (completeness, quality, seeders) and download one. Tell me what you chose and why."),
+    "make_smart_playlist": (
+        "Make a smart playlist", "Turn a description into a smart playlist.", "description", "What the playlist should contain.",
+        "Make a DebriPod smart playlist for this: {value}\n\nLook up the exact artist, album and genre names in my library first, because rules only match "
+        "exact names. Then save the playlist and tell me the rules and how many songs match."),
+    "suggest_next": (
+        "Suggest what to play", "Suggest something from the library based on recent plays.", "mood", "A mood or wish, if any.",
+        "Suggest what I should play or watch next from my DebriPod library. Mood or wish: {value}\n\nLook at what I played recently and what I own, "
+        "then give me three suggestions with a one-line reason each."),
+}
 
 
-def _mcp_build_library_tree(runtime: UserRuntime) -> dict:
-    roots_out = []
-    seen = 0
-    truncated = False
-    for rid, name, root_abs, mode in roots(runtime.user_id):
-        tree = {'name': name, 'root_id': rid, 'path': root_abs, 'mode': mode, 'folders': []}
-        index: Dict[str, dict] = {'': tree}
-        for base, dirs, _files in os.walk(root_abs):
-            if seen >= MCP_LIBRARY_TREE_MAX_FOLDERS:
-                truncated = True
-                break
-            dirs[:] = [d for d in dirs if not d.startswith('.') and d != "_debripod_cache"]
-            rel_base = os.path.relpath(base, root_abs).replace('\\', '/')
-            if rel_base == '.':
-                rel_base = ''
-            parent = index.get(rel_base)
-            if parent is None:
-                continue
-            for d in sorted(dirs, key=lambda x: x.lower()):
-                if seen >= MCP_LIBRARY_TREE_MAX_FOLDERS:
-                    truncated = True
-                    break
-                rel = f"{rel_base}/{d}".strip('/')
-                node = {'name': d, 'path': rel, 'folders': []}
-                parent['folders'].append(node)
-                index[rel] = node
-                seen += 1
-        roots_out.append(tree)
-    out = {'roots': roots_out}
-    if truncated:
-        out['truncated'] = True
-        out['folder_count'] = seen
+class RpcError(Exception):
+    def __init__(self, code: int, message: str, status: int = 400, data: Any = None):
+        super().__init__(message)
+        self.code, self.message, self.status, self.data = code, message, status, data
+
+
+def _mcp_text(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _mcp_response(payload: Any, status: int = 200) -> web.Response:
+    return web.json_response(payload, status=status, headers={"Cache-Control": "no-store"})
+
+
+def _mcp_error_body(msg_id: Any, exc: RpcError) -> dict:
+    return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": exc.code, "message": exc.message, **({"data": exc.data} if exc.data is not None else {})}}
+
+
+def _mcp_header_text(value: str) -> str:
+    """Names that are not plain ASCII arrive as =?base64?...?=."""
+    if value.startswith("=?base64?") and value.endswith("?="):
+        try:
+            return base64.b64decode(value[9:-2], validate=True).decode("utf-8")
+        except ValueError:
+            return ""
+    return value
+
+
+def _mcp_is_modern(headers: Any, msg: dict) -> bool:
+    """Check the version of a request. True for 2026-07-28, False for versions with an initialize handshake."""
+    method, params = msg.get("method"), msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+    header, body = str(headers.get("MCP-Protocol-Version") or "").strip(), meta.get(_META + "protocolVersion")
+    if body is None and header != MODERN_VERSION:
+        if header and header not in LEGACY_VERSIONS and method != "initialize":
+            raise RpcError(-32022, "Unsupported protocol version", data={"supported": SUPPORTED_VERSIONS, "requested": header})
+        return False
+    if "id" not in msg and body is None:
+        return True
+    if header != body:
+        raise RpcError(-32020, "The MCP-Protocol-Version header and the version in _meta do not match")
+    if body != MODERN_VERSION:
+        raise RpcError(-32022, "Unsupported protocol version", data={"supported": SUPPORTED_VERSIONS, "requested": str(body)})
+    if str(headers.get("Mcp-Method") or "").strip() != method:
+        raise RpcError(-32020, "The Mcp-Method header does not match the method")
+    if method in {"tools/call", "prompts/get", "resources/read"}:
+        name = params.get("uri" if method == "resources/read" else "name")
+        if _mcp_header_text(str(headers.get("Mcp-Name") or "").strip()) != name:
+            raise RpcError(-32020, "The Mcp-Name header does not match the request")
+    return True
+
+
+async def _mcp_call_tool(params: dict, tools: Tools) -> dict:
+    name, args = str(params.get("name") or ""), params.get("arguments")
+    spec = next((tool for tool in TOOLS if tool["name"] == name), None)
+    if spec is None:
+        raise RpcError(-32602, f'Unknown tool "{name}". Use: {", ".join(tool["name"] for tool in TOOLS)}.')
+    args = args if isinstance(args, dict) else {}
+    _emit_event("ai", "info", f"MCP tool {name}", source="mcp", kind="tool-call")
+    try:
+        unknown = [key for key in args if key not in spec["inputSchema"]["properties"]]
+        if unknown:
+            raise ToolError(f'Unknown argument: {", ".join(unknown)}. This tool takes: {", ".join(spec["inputSchema"]["properties"])}.')
+        return {"content": [{"type": "text", "text": _mcp_text(await tools.call(name, args))}], "isError": False}
+    except ToolError as exc:
+        message = str(exc)
+    except Exception as exc:
+        _emit_event("ai", "error", f"MCP tool {name} failed: {type(exc).__name__}: {exc}"[:500], source="mcp", kind="tool-error")
+        message = f"DebriPod hit an unexpected error ({type(exc).__name__}). The details are in its log."
+    return {"content": [{"type": "text", "text": "Error: " + message}], "isError": True}
+
+
+async def _mcp_read_resource(params: dict, tools: Tools) -> dict:
+    uri = str(params.get("uri") or "")
+    if uri in _RESOURCES:
+        _name, _about, tool, args = _RESOURCES[uri]
+    else:
+        prefix = next((item for item in _TEMPLATES if uri.startswith(item) and len(uri) > len(item)), "")
+        if not prefix:
+            raise RpcError(-32602, f"Unknown resource: {uri}", data={"uri": uri})
+        tool, args = _TEMPLATES[prefix][3], {_TEMPLATES[prefix][4]: unquote(uri[len(prefix):])}
+    try:
+        data = await tools.call("debripod_" + tool, args)
+    except ToolError as exc:
+        raise RpcError(-32602, str(exc), data={"uri": uri}) from exc
+    return {"contents": [{"uri": uri, "mimeType": "application/json", "text": _mcp_text(data)}]}
+
+
+def _mcp_get_prompt(params: dict) -> dict:
+    name, args = str(params.get("name") or ""), params.get("arguments")
+    if name not in _PROMPTS:
+        raise RpcError(-32602, f'Unknown prompt "{name}"')
+    _title, about, key, _help, text = _PROMPTS[name]
+    value = str((args if isinstance(args, dict) else {}).get(key) or "").strip()
+    if not value and name != "suggest_next":
+        raise RpcError(-32602, f'"{key}" is required')
+    return {"description": about, "messages": [{"role": "user", "content": {"type": "text", "text": text.replace("{value}", value or "none")}}]}
+
+
+async def _mcp_dispatch(method: str, params: dict, tools: Tools, modern: bool) -> dict:
+    server_info = {"name": "debripod", "title": "DebriPod", "version": str(VERSION)}
+    ttl = None
+    if method == "server/discover" and modern:
+        out, ttl = {"supportedVersions": SUPPORTED_VERSIONS, "capabilities": _CAPABILITIES, "instructions": INSTRUCTIONS}, 3_600_000
+    elif method == "initialize" and not modern:
+        wanted = params.get("protocolVersion")
+        return {"protocolVersion": wanted if wanted in LEGACY_VERSIONS else LEGACY_VERSIONS[0], "capabilities": _CAPABILITIES,
+                "serverInfo": server_info, "instructions": INSTRUCTIONS}
+    elif method == "ping" and not modern:
+        return {}
+    elif method == "tools/list":
+        out, ttl = {"tools": TOOLS}, 3_600_000
+    elif method == "tools/call":
+        out = await _mcp_call_tool(params, tools)
+    elif method == "resources/list":
+        out, ttl = {"resources": [{"uri": uri, "name": name, "description": about, "mimeType": "application/json"}
+                                  for uri, (name, about, _tool, _args) in _RESOURCES.items()]}, 3_600_000
+    elif method == "resources/templates/list":
+        out, ttl = {"resourceTemplates": [{"uriTemplate": prefix + variable, "name": name, "description": about, "mimeType": "application/json"}
+                                          for prefix, (variable, name, about, _tool, _key) in _TEMPLATES.items()]}, 3_600_000
+    elif method == "resources/read":
+        out, ttl = await _mcp_read_resource(params, tools), 0
+    elif method == "prompts/list":
+        out, ttl = {"prompts": [{"name": name, "title": title, "description": about,
+                                 "arguments": [{"name": key, "description": note, "required": name != "suggest_next"}]}
+                                for name, (title, about, key, note, _text) in _PROMPTS.items()]}, 3_600_000
+    elif method == "prompts/get":
+        out = _mcp_get_prompt(params)
+    else:
+        raise RpcError(-32601, "Method not found", status=404)
+    if modern:
+        out = {**out, "resultType": "complete", "_meta": {_META + "serverInfo": server_info}}
+        if ttl is not None:
+            out.update(ttlMs=ttl, cacheScope="private")
     return out
 
 
-async def _mcp_handle_tool_call(name: str, args: dict, http, runtime: UserRuntime) -> dict:
-    name = str(name or '').strip()
-    args = args if isinstance(args, dict) else {}
-    searches = {'debripod_torrent_search': _mcp_search_torrents, 'debripod_soulseek_search': _mcp_search_soulseek}
-    if name in searches:
-        query = str(args.get('query') or '').strip()
-        if not query:
-            return _mcp_tool_result({'ok': False, 'error': 'Missing query'}, 'Error: Missing query', is_error=True)
-        limit = _mcp_get_limit(args, runtime)
-        data = await searches[name](query, limit, runtime)
-        ok = not data.get('error')
-        text = json.dumps(data, ensure_ascii=False, indent=2)
-        data['ok'] = ok
-        return _mcp_tool_result(data, text, is_error=not ok)
-
-    if name == 'debripod_download':
-        ident = str(args.get('identifier') or '').strip()
-        if not ident:
-            return _mcp_tool_result({'ok': False, 'error': 'Missing identifier'}, 'Error: Missing identifier', is_error=True)
-        try:
-            payload = _mcp_identifier_decode(ident)
-        except Exception:
-            return _mcp_tool_result({'ok': False, 'error': 'Invalid identifier'}, 'Error: Invalid identifier', is_error=True)
-        kind = str(payload.get('kind') or '').strip().lower()
-        try:
-            if kind == 'slsk_dir':
-                out = await _mcp_start_slsk_download(
-                    str(payload.get('user') or '').strip(),
-                    _slsk_norm_remote_path(str(payload.get('directory') or '').strip()),
-                    payload.get('files') if isinstance(payload.get('files'), list) else [],
-                    runtime,
-                    str(payload.get('title') or '').strip(),
-                )
-                data = {'ok': True, 'source': 'soulseek', 'status': 'started', **out}
-                text = f"Soulseek download started. Files are downloading to {out.get('task_dir')}."
-                return _mcp_tool_result(data, text)
-            if kind == 'torrent_item':
-                out = await _mcp_start_debrid_download(str(payload.get('title') or 'Torrent').strip() or 'Torrent', str(payload.get('magnet') or '').strip(), http, runtime)
-                data = {'ok': True, 'source': 'torrent', 'status': 'started', **out}
-                text = f"Torrent download started. Files are downloading to {out.get('task_dir')}."
-                return _mcp_tool_result(data, text)
-            return _mcp_tool_result({'ok': False, 'error': 'Unsupported identifier type'}, 'Error: Unsupported identifier type', is_error=True)
-        except Exception:
-            return _mcp_tool_result({'ok': False, 'error': 'Tool call failed'}, 'Error: Tool call failed', is_error=True)
-
-    if name == 'debripod_get_tasks':
-        tasks = []
-        for t in list_tasks_for_user(runtime.user_id):
-            try:
-                tasks.append(task_public_dict(t))
-            except Exception:
-                continue
-        data = {'ok': True, 'tasks': tasks}
-        return _mcp_tool_result(data, json.dumps(data, ensure_ascii=False, indent=2))
-
-    if name == 'debripod_get_library':
-        data = {'ok': True, **(await asyncio.to_thread(_mcp_build_library_tree, runtime))}
-        return _mcp_tool_result(data, json.dumps(data, ensure_ascii=False, indent=2))
-
-    if name == 'debripod_get_recents':
-        try:
-            limit = int(args.get('limit') or 20)
-        except Exception:
-            limit = 20
-        limit = max(1, min(limit, 100))
-        snap = playback_snapshot_public(runtime.playback)
-        recent = list((snap.get('recent') or [])[:limit])
-        data = {'ok': True, 'recent': recent, 'count': len(recent)}
-        return _mcp_tool_result(data, json.dumps(data, ensure_ascii=False, indent=2))
-
-    return _mcp_tool_result({'ok': False, 'error': 'Unknown tool: ' + name}, 'Error: Unknown tool: ' + name, is_error=True)
-
-
-def _mcp_tools_list() -> List[dict]:
-    return [
-        {
-            'name': 'debripod_torrent_search',
-            'title': 'DebriPod Torrent Search',
-            'description': 'Search the enabled structured torrent APIs in DebriPod. Returns DebriPod download identifiers.',
-            'inputSchema': {
-                'type': 'object',
-                'properties': {
-                    'query': {'type': 'string'},
-                    'limit': {'type': 'integer', 'minimum': 1},
-                },
-                'required': ['query'],
-            },
-        },
-        {
-            'name': 'debripod_soulseek_search',
-            'title': 'DebriPod Soulseek Search',
-            'description': 'Search Soulseek directory results. Returns DebriPod download identifiers.',
-            'inputSchema': {
-                'type': 'object',
-                'properties': {
-                    'query': {'type': 'string'},
-                    'limit': {'type': 'integer', 'minimum': 1},
-                },
-                'required': ['query'],
-            },
-        },
-        {
-            'name': 'debripod_download',
-            'title': 'DebriPod Download',
-            'description': 'Start a DebriPod download from a search result identifier. Soulseek downloads use whole directories; torrent downloads queue the whole selection.',
-            'inputSchema': {
-                'type': 'object',
-                'properties': {'identifier': {'type': 'string'}},
-                'required': ['identifier'],
-            },
-        },
-        {
-            'name': 'debripod_get_tasks',
-            'title': 'DebriPod Get Tasks',
-            'description': 'List current DebriPod tasks and their status.',
-            'inputSchema': {'type': 'object', 'properties': {}},
-        },
-        {
-            'name': 'debripod_get_library',
-            'title': 'DebriPod Get Library',
-            'description': 'Return a folder tree for every configured library root. Files are omitted.',
-            'inputSchema': {'type': 'object', 'properties': {}},
-        },
-        {
-            'name': 'debripod_get_recents',
-            'title': 'DebriPod Get Recents',
-            'description': 'Return recently watched and recently listened items.',
-            'inputSchema': {
-                'type': 'object',
-                'properties': {'limit': {'type': 'integer', 'minimum': 1}},
-            },
-        },
-    ]
-
-
-async def _mcp_handle_message(msg: dict, session_id: str = '', http=None, runtime: UserRuntime | None = None) -> Tuple[Optional[dict], str, int]:
-    if not isinstance(msg, dict):
-        return {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32600, 'message': 'Invalid Request'}}, session_id, 400
-    method = str(msg.get('method') or '').strip()
-    if method:
-        _emit_event("ai", "info", f"MCP {method}", source="mcp", kind="mcp-request")
-    msg_id = msg.get('id')
-    params = msg.get('params') if isinstance(msg.get('params'), dict) else {}
-    if method == 'initialize':
-        client_info = params.get('clientInfo') if isinstance(params.get('clientInfo'), dict) else {}
-        requested_version = str(params.get('protocolVersion') or '').strip() or MCP_PROTOCOL_VERSION
-        session_id = _mcp_ensure_session(session_id, client_info)
-        result = {
-            'protocolVersion': MCP_PROTOCOL_VERSION if requested_version != MCP_PROTOCOL_VERSION else requested_version,
-            'capabilities': {'tools': {'listChanged': False}},
-            'serverInfo': {'name': 'debripod', 'version': str(VERSION)},
-            'instructions': 'Use the search tool to get download identifiers, then pass one identifier to the download tool.',
-        }
-        return {'jsonrpc': '2.0', 'id': msg_id, 'result': result}, session_id, 200
-    if method == 'notifications/initialized':
-        session_id = _mcp_ensure_session(session_id)
-        _mcp_set_initialized(session_id, True)
-        return None, session_id, 202
-    if method == 'ping':
-        session_id = _mcp_ensure_session(session_id)
-        return {'jsonrpc': '2.0', 'id': msg_id, 'result': {}}, session_id, 200
-    if method == 'tools/list':
-        session_id = _mcp_ensure_session(session_id)
-        return {'jsonrpc': '2.0', 'id': msg_id, 'result': {'tools': _mcp_tools_list()}}, session_id, 200
-    if method == 'tools/call':
-        session_id = _mcp_ensure_session(session_id)
-        tool_name = str(params.get('name') or '').strip()
-        _emit_event("ai", "info", f"MCP tool {tool_name}", source="mcp", kind="tool-call")
-        tool_args = params.get('arguments') if isinstance(params.get('arguments'), dict) else {}
-        if runtime is None:
-            return {'jsonrpc': '2.0', 'id': msg_id, 'error': {'code': -32001, 'message': 'User runtime unavailable'}}, session_id, 500
-        return {'jsonrpc': '2.0', 'id': msg_id, 'result': await _mcp_handle_tool_call(tool_name, tool_args, http, runtime)}, session_id, 200
-    if msg_id is None:
-        session_id = _mcp_ensure_session(session_id) if method else session_id
-        return None, session_id, 202
-    session_id = _mcp_ensure_session(session_id) if method else session_id
-    return {'jsonrpc': '2.0', 'id': msg_id, 'error': {'code': -32601, 'message': 'Method not found'}}, session_id, 404
-
-
-async def mcp_get(request: web.Request):
-    bad = _mcp_validate_origin(request)
-    if bad is not None:
-        return bad
-    await _mcp_runtime(request)
-    session_id = (request.headers.get('Mcp-Session-Id') or '').strip()
-    return await _mcp_sse_response(request, session_id)
-
-
-async def mcp_delete(request: web.Request):
-    bad = _mcp_validate_origin(request)
-    if bad is not None:
-        return bad
-    await _mcp_runtime(request)
-    session_id = (request.headers.get('Mcp-Session-Id') or '').strip()
-    if session_id:
-        with MCP_SESSIONS_LOCK:
-            MCP_SESSIONS.pop(session_id, None)
-    return web.Response(status=204)
+async def _mcp_handle_message(msg: Any, headers: Any, tools: Tools) -> Tuple[Optional[dict], int]:
+    """(reply, HTTP status); no reply for notifications."""
+    msg_id = msg.get("id") if isinstance(msg, dict) else None
+    modern = False
+    try:
+        if not isinstance(msg, dict) or not isinstance(msg.get("method"), str):
+            raise RpcError(-32600, "Invalid Request")
+        modern = _mcp_is_modern(headers, msg)
+        if msg_id is None:
+            return None, 202
+        _emit_event("ai", "info", f"MCP {msg['method']}", source="mcp", kind="mcp-request")
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        return {"jsonrpc": "2.0", "id": msg_id, "result": await _mcp_dispatch(msg["method"], params, tools, modern)}, 200
+    except RpcError as exc:
+        # Older clients read an HTTP 404 as "session expired", so their method and parameter errors come with 200.
+        status = 200 if not modern and exc.code in {-32601, -32602} else exc.status
+        return _mcp_error_body(msg_id, exc), status
 
 
 async def mcp_post(request: web.Request):
@@ -728,34 +391,28 @@ async def mcp_post(request: web.Request):
         return bad
     try:
         body = await request.json()
-    except Exception:
-        return _mcp_error(None, -32700, 'Parse error', status=400)
-    header_session_id = (request.headers.get('Mcp-Session-Id') or '').strip()
-    runtime = await _mcp_runtime(request)
-    msgs = body if isinstance(body, list) else [body]
-    replies = []
-    status = 200
-    session_id = header_session_id
-    for msg in msgs:
-        reply, session_id, this_status = await _mcp_handle_message(msg, session_id=session_id, http=request.app[SERVICES_KEY].http, runtime=runtime)
-        status = max(status, this_status)
-        if reply is not None:
-            replies.append(reply)
-    if not replies:
-        session_id = _mcp_ensure_session(session_id or header_session_id) if msgs else session_id
-        resp = web.Response(status=202)
-        if session_id:
-            resp.headers['Mcp-Session-Id'] = session_id
-        resp.headers['Cache-Control'] = 'no-cache'
-        return resp
-    payload = replies if isinstance(body, list) else replies[0]
-    return _mcp_json_response(payload, status=200 if status < 400 else status, session_id=session_id)
+    except ValueError:
+        return _mcp_response(_mcp_error_body(None, RpcError(-32700, "Parse error")), 400)
+    tools = Tools(await _mcp_runtime(request), request.app[SERVICES_KEY].http)
+    if not isinstance(body, list):
+        reply, status = await _mcp_handle_message(body, request.headers, tools)
+        return web.Response(status=status) if reply is None else _mcp_response(reply, status)
+    # Only 2025-03-26 clients may send several messages at once.
+    if not body:
+        return _mcp_response(_mcp_error_body(None, RpcError(-32600, "Invalid Request")), 400)
+    replies = [reply for reply, _status in [await _mcp_handle_message(msg, request.headers, tools) for msg in body] if reply is not None]
+    return _mcp_response(replies) if replies else web.Response(status=202)
+
+
+async def mcp_no_stream(request: web.Request):
+    """There are no sessions to end and no server-sent stream to open."""
+    return _mcp_validate_origin(request) or web.Response(status=405, headers={"Allow": "POST"})
 
 
 def register_mcp_routes(app: web.Application) -> None:
-    app.router.add_get('/mcp', mcp_get)
-    app.router.add_delete('/mcp', mcp_delete)
-    app.router.add_post('/mcp', mcp_post)
+    app.router.add_get("/mcp", mcp_no_stream)
+    app.router.add_delete("/mcp", mcp_no_stream)
+    app.router.add_post("/mcp", mcp_post)
 
 
 __all__ = [name for name in globals() if not name.startswith("__")]

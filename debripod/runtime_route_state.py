@@ -8,10 +8,6 @@ from .user_runtime import SearchStreamStore, UserRuntime
 
 _LEGACY_STREAM_STORE = SearchStreamStore()
 
-MCP_SESSIONS: Dict[str, Dict[str, Any]] = {}
-MCP_SESSIONS_LOCK = threading.Lock()
-
-
 def _guess_media_from_name(name: str) -> str:
     ext = os.path.splitext(str(name or "").strip().lower())[1]
     if ext in AUDIO_EXTS:

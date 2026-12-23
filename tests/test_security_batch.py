@@ -42,9 +42,9 @@ def test_debrid_generic_errors_do_not_embed_exception_text():
 
 
 def test_mcp_get_tasks_uses_the_caller_scope():
-    src = (BASE / "MCP" / "routes.py").read_text(encoding="utf-8")
-    assert "list_tasks_for_user(runtime.user_id)" in src
-    assert "for t in list_tasks():" not in src
+    src = (BASE / "MCP" / "tools.py").read_text(encoding="utf-8")
+    assert "list_tasks_for_user(self.runtime.user_id)" in src
+    assert "list_tasks()" not in src
 
 
 def test_log_budget_keys_on_client_ip():
