@@ -121,3 +121,18 @@ def test_each_engine_has_its_own_limit():
         runtime.settings = {**runtime.settings, "MCP_YOUTUBE_SEARCH_LIMIT": 0}
         assert store.open(runtime, "pink floyd") is not session
     asyncio.run(run())
+
+
+def test_youtube_kinds_take_turns_so_channels_cannot_fill_the_page():
+    from debripod.MCP.search import mix_kinds
+
+    rows = [{"kind": "channel", "n": n} for n in range(40)]
+    rows += [{"kind": "video", "n": n} for n in range(3)]
+    rows += [{"kind": "song", "n": n} for n in range(2)]
+    mixed = mix_kinds(rows)
+
+    assert [(row["kind"], row["n"]) for row in mixed[:7]] == [
+        ("song", 0), ("video", 0), ("channel", 0), ("song", 1), ("video", 1), ("channel", 1), ("video", 2),
+    ]
+    assert len(mixed) == len(rows)
+    assert [row["n"] for row in mixed if row["kind"] == "channel"] == list(range(40))

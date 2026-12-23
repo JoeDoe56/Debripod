@@ -89,6 +89,26 @@ def result_row(row: dict[str, Any]) -> dict[str, Any]:
     return compact(out)
 
 
+# YouTube kinds in the order they take turns; kinds not listed go just before channels.
+YOUTUBE_KIND_TURNS = ("song", "album", "music_video", "video", "episode", "playlist")
+
+
+def mix_kinds(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per kind in turn, best first. By name alone, an artist's fan channels would outrank every song."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault(str(row.get("kind") or ""), []).append(row)
+
+    def turn_of(kind: str) -> int:
+        if kind in YOUTUBE_KIND_TURNS:
+            return YOUTUBE_KIND_TURNS.index(kind)
+        return len(YOUTUBE_KIND_TURNS) + (kind == "channel")
+
+    queues = [groups[kind] for kind in sorted(groups, key=turn_of)]
+    longest = max((len(queue) for queue in queues), default=0)
+    return [queue[turn] for turn in range(longest) for queue in queues if turn < len(queue)]
+
+
 class SearchSession:
     """One query. Each source runs on its own, so a slow one never holds back the rest."""
 
@@ -157,7 +177,8 @@ class SearchSession:
             queue = []
             limit = self.limits.get(source, 0)
             room = limit - sum(self.origin.get(ident) == source for ident in order)
-            for row in self._ranked(source):
+            ranked = self._ranked(source)
+            for row in mix_kinds(ranked) if source == "youtube" else ranked:
                 ident = public_id(row)
                 self.rows[ident] = row
                 self.origin.setdefault(ident, source)
