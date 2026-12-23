@@ -1198,6 +1198,12 @@
     }catch(e){ restoreSel = null; restoreScroll = null; }
 
     const nextItems = Array.isArray(items) ? items : [];
+    if(!preserveSel && state.current && !state.current._dpFilled){
+      // Entering the page (also with Back) places its rows like every other page.
+      state.current._dpFilled = true;
+      resetList(nextItems);
+      return;
+    }
     if(preserveSel){
       // Selection follows the row's identity (see updateListItemsInPlace).
     }else if(restoreSel != null){
@@ -1213,9 +1219,7 @@
       updateListItemsInPlace(nextItems, {animate:true, selectionIndex:state.sel, reason:"search results"});
       return;
     }
-    const pageSwap = !!(state.current && !state.current._dpFilled);
-    if(state.current) state.current._dpFilled = true;
-    replaceListItems(nextItems, {animate:true, preserveSelection:false, preserveScroll:true, selectionIndex:state.sel, reason:"search results", pageSwap:pageSwap});
+    replaceListItems(nextItems, {animate:true, preserveSelection:false, preserveScroll:true, selectionIndex:state.sel, reason:"search results"});
 
     if(!preserveSel && restoreScroll != null && libList){
       const top = Math.max(0, restoreScroll);
@@ -1325,6 +1329,12 @@ function libTasksRefreshList(preserveSel){
   }catch(e){ restoreSel = null; restoreScroll = null; }
 
   const nextItems = Array.isArray(items) ? items : [];
+  if(!preserveSel && state.current && !state.current._dpFilled){
+    // Entering the page (also with Back) places its rows like every other page.
+    state.current._dpFilled = true;
+    resetList(nextItems);
+    return;
+  }
   if(preserveSel){
     // Selection follows the row's identity (see updateListItemsInPlace).
   }else if(restoreSel != null){
@@ -1339,9 +1349,7 @@ function libTasksRefreshList(preserveSel){
     updateListItemsInPlace(nextItems, {animate:true, selectionIndex:state.sel, reason:"task list"});
     return;
   }
-  const pageSwap = !!(state.current && !state.current._dpFilled);
-  if(state.current) state.current._dpFilled = true;
-  replaceListItems(nextItems, {animate:true, preserveSelection:false, preserveScroll:true, selectionIndex:state.sel, reason:"task list", pageSwap:pageSwap});
+  replaceListItems(nextItems, {animate:true, preserveSelection:false, preserveScroll:true, selectionIndex:state.sel, reason:"task list"});
 
   if(!preserveSel && restoreScroll != null && libList){
     const top = Math.max(0, restoreScroll);

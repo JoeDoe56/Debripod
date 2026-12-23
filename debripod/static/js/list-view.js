@@ -1784,6 +1784,24 @@ function vibeTick(){
       }
     }catch(e){ restoreSel = null; restoreScroll = null; restoreAnchorY = null; }
 
+    // Back restores the page as it was left. A page that shows a loading row
+    // first is still returning until its real rows arrive.
+    const returningView = state.current && state.current._dpReturning ? state.current : null;
+    const onlyLoading = arr.length === 1 && !!arr[0] && (arr[0].kind === "loading" || !!arr[0].loading);
+    let sameRows = false;
+    if(returningView && !onlyLoading){
+      returningView._dpReturning = false;
+      const identity = returningView.savedSelIdentity;
+      if(restoreSel != null && identity){
+        const unmoved = !!arr[restoreSel] && virtualItemIdentity(arr[restoreSel], restoreSel) === identity;
+        sameRows = unmoved && arr.length === returningView.savedCount;
+        if(!unmoved){
+          const found = arr.findIndex((item, index)=>virtualItemIdentity(item, index) === identity);
+          if(found >= 0) restoreSel = found;
+        }
+      }
+    }
+
     if(restoreSel != null){
       const max = Math.max(0, arr.length - 1);
       state.sel = Math.max(0, Math.min(max, restoreSel));
@@ -1791,16 +1809,32 @@ function vibeTick(){
       state.sel = 0;
     }
 
-    // Settings edits reload the same rows. Restore the actual list geometry,
-    // rather than anchoring a new first row at the old selection's position.
+    // Settings edits and Back show the same rows again. Restore the actual list
+    // geometry, rather than anchoring a new first row at the old selection's position.
     const savedPosition = state.current || {};
-    if(settingsViewIdentity(savedPosition) && restoreScroll != null &&
+    if((sameRows || settingsViewIdentity(savedPosition)) && restoreScroll != null &&
         Number.isFinite(savedPosition.savedPageAnchorOffset)){
       state.pageAnchorOffset = savedPosition.savedPageAnchorOffset;
       state.pageAnchorBottomSlack = savedPosition.savedPageAnchorBottomSlack || 0;
       if(libList) libList.scrollTop = Math.max(0, restoreScroll);
       replaceListItems(arr, {preserveSelection:false, preserveScroll:true, preserveEntryAnchor:true, selectionIndex:state.sel, reason:"settings refresh"});
       if(libList) libList.scrollTop = Math.max(0, restoreScroll);
+      if(sameRows && libList){
+        // Rows far down are rendered only once the list is scrolled there, and
+        // their estimated heights can be slightly off: correct before painting.
+        try{
+          if(libList._dpVirtualized){
+            libList._dpProgrammaticUntil=performance.now()+150;
+            renderList({preserveEntryAnchor:true});
+          }
+          const row = libList.querySelector(".ipodItem.sel");
+          if(row && Number.isFinite(savedPosition.savedRowY)){
+            const rowY = row.getBoundingClientRect().top - libList.getBoundingClientRect().top;
+            const drift = rowY - savedPosition.savedRowY;
+            if(Math.abs(drift) > .5) libList.scrollTop = Math.max(0, libList.scrollTop + drift);
+          }
+        }catch(e){}
+      }
       setHeader();
       try{
         if(window.DebriPod && DebriPod.clientSync && DebriPod.clientSync.saveRenderedViewSnapshot){
@@ -1816,14 +1850,19 @@ function vibeTick(){
     state.pageAnchorBottomSlack = 0;
     if(libList){
       libList.classList.toggle("dpLibraryRoot", !!(state.current && state.current.kind === "roots"));
-      requestedAnchorY = resolveListAnchorY(
-        liveAnchorY,
-        restoreAnchorY,
-        state.current && state.current.entryAnchorY,
-      );
+      const entryAnchorY = state.current && state.current.entryAnchorY;
+      requestedAnchorY = returningView
+        ? resolveListAnchorY(restoreAnchorY, entryAnchorY, liveAnchorY)
+        : resolveListAnchorY(liveAnchorY, restoreAnchorY, entryAnchorY);
       if(Number.isFinite(requestedAnchorY)){
         const style = window.getComputedStyle ? window.getComputedStyle(libList) : null;
         const paddingTop = style ? (parseFloat(style.paddingTop || "0") || 0) : 0;
+        // Refreshing a page around a selected row leaves the pill alone.
+        if(returningView || state.sel === 0){
+          const paddingBottom = style ? (parseFloat(style.paddingBottom || "0") || 0) : 0;
+          requestedAnchorY = limitListAnchorY(requestedAnchorY, paddingTop, libList.clientHeight - paddingBottom,
+            arr.slice(state.sel, state.sel + 4).map(estimatedItemHeight));
+        }
         // Include the restored selection's natural prefix in the spacer so
         // back navigation can keep a selected row at the live glass position,
         // even when that row is not the first item in a short destination.
@@ -1878,12 +1917,26 @@ function vibeTick(){
         state.current.savedSel = state.sel;
         state.current.savedPageAnchorOffset = Number(state.pageAnchorOffset || 0);
         state.current.savedPageAnchorBottomSlack = Number(state.pageAnchorBottomSlack || 0);
+        const selected = state.items && state.items[state.sel];
+        state.current.savedCount = (state.items || []).filter((item)=>!(item && item.kind === "random")).length;
+        state.current.savedSelIdentity = selected ? virtualItemIdentity(selected, state.sel) : "";
         if(libList){
-          state.current.savedScroll = libList.scrollTop;
+          // Leaving in the middle of a scroll saves where that scroll was going.
+          const remaining = libList._dpScrollAnimTarget == null ? 0 : libList._dpScrollAnimTarget - libList.scrollTop;
+          state.current.savedScroll = libList.scrollTop + remaining;
           state.current.savedAnchorY = selectedRowViewportY();
+          const row = libList.querySelector(".ipodItem.sel");
+          state.current.savedRowY = row ? row.getBoundingClientRect().top - libList.getBoundingClientRect().top - remaining : null;
         }
       }
     }catch(e){}
+  }
+
+  // A new page starts at the height the selection pill already has, unless its
+  // first rows (up to four) would then not fit: it moves up just enough for them.
+  function limitListAnchorY(anchorY, top, bottom, rowHeights){
+    const needed = rowHeights.reduce((sum, height)=>sum + height, 0);
+    return Math.min(anchorY, Math.max(top, bottom - needed));
   }
 
   function resolveListAnchorY(liveAnchorY, savedAnchorY, entryAnchorY){

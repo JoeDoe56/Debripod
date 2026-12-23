@@ -276,6 +276,8 @@ async function goBack(){
     }
     if(state.history.length){
       state.current = state.history.pop();
+      // The page comes back exactly as it was left (see resetList).
+      state.current._dpReturning = true;
       setHeader();
       try{
         await state.current.load();
