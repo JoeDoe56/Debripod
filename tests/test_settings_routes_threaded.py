@@ -187,9 +187,19 @@ def test_settings_import_persists_off_loop_then_reloads(monkeypatch):
 def test_mcp_reset_token_writes_config_off_loop(monkeypatch):
     events = []
     _install_settings(monkeypatch, events)
-    loop_thread, status, body = _call(rr.api_settings_mcp_reset_token, "POST", "/api/settings/mcp_reset_token")
+    token = "aB3_-" * 12 + "wxyz"
+    loop_thread, status, body = _call(rr.api_settings_mcp_reset_token, "POST", "/api/settings/mcp_reset_token", body={"token": token})
     assert status == 200
     assert body == {"ok": True, "saved": True}
     assert [e[0] for e in events] == ["save_config"]
     assert events[0][1] != loop_thread
-    assert events[0][2]["ENABLE_MCP"] is True and events[0][2]["MCP_TOKEN"]
+    assert events[0][2]["ENABLE_MCP"] is True and events[0][2]["MCP_TOKEN"] == token
+
+
+def test_mcp_reset_token_refuses_a_missing_or_malformed_token(monkeypatch):
+    events = []
+    _install_settings(monkeypatch, events)
+    for body in ({}, {"token": ""}, {"token": "short"}, {"token": "a" * 63 + " "}, {"token": 5}, []):
+        _, status, reply = _call(rr.api_settings_mcp_reset_token, "POST", "/api/settings/mcp_reset_token", body=body)
+        assert status == 400 and reply["ok"] is False
+    assert events == []

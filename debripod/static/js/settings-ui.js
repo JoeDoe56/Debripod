@@ -324,6 +324,88 @@
   }
   try{ window.reportUiStatus = reportUiStatus; }catch(e){}
 
+  // The old copy command also works on plain http, where browsers hide navigator.clipboard.
+  function copyWithCommand(text){
+    const previous = document.activeElement;
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.readOnly = true;   // keeps the phone keyboard closed
+    area.setAttribute("aria-hidden", "true");
+    area.setAttribute("data-liquid-ignore", "");
+    area.setAttribute("data-sf-transition-exempt", "");
+    area.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px;-webkit-user-select:text;user-select:text";
+    document.body.appendChild(area);
+    try{
+      area.focus({preventScroll:true});
+      area.select();
+      area.setSelectionRange(0, text.length);
+      return !!document.execCommand("copy");
+    }catch(e){
+      return false;
+    }finally{
+      area.remove();
+      try{ if(previous && previous !== document.body && previous.focus) previous.focus({preventScroll:true}); }catch(e){}
+    }
+  }
+
+  // Call this before any await in a tap, click or key handler: browsers (Safari
+  // above all) only allow a copy while that input is being handled, so both ways
+  // start at once. Resolves to whether either one worked.
+  async function copyTextToClipboard(value){
+    const text = String(value == null ? "" : value);
+    if(!text) return false;
+    let modern = Promise.resolve(false);
+    try{
+      if(navigator.clipboard && navigator.clipboard.writeText){
+        modern = navigator.clipboard.writeText(text).then(()=>true, ()=>false);
+      }
+    }catch(e){}
+    return copyWithCommand(text) || await modern;
+  }
+
+  // Same strength and format as the server's token_urlsafe(48).
+  function newMcpToken(){
+    const bytes = crypto.getRandomValues(new Uint8Array(48));
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_");
+  }
+
+  // Holds a new token only when the browser refused the copy, so it is not lost.
+  let uncopiedMcpToken = "";
+
+  // The token is made here, not on the server, so it can be copied during the
+  // tap itself; waiting for a server reply first would lose the right to copy.
+  async function resetMcpToken(){
+    const view = state.current;
+    if(!view || view.mcpResetRunning) return;
+    view.mcpResetRunning = true;
+    const token = newMcpToken();
+    const copying = copyTextToClipboard(token);
+    let error = "";
+    try{
+      const res = await apiPost("/api/settings/mcp_reset_token", {token});
+      const js = (res && res.json) ? res.json : {};
+      if(!res || !res.ok || !js.ok) error = String(js.error || "the server refused the change");
+    }catch(e){
+      error = String(e && e.message ? e.message : e);
+    }
+    const copied = await copying;
+    if(!error) uncopiedMcpToken = copied ? "" : token;
+    if(state.current === view) await goBack();
+    if(error) reportUiStatus("MCP token was not reset: " + error, "warn");
+    else if(copied) reportUiStatus("New MCP token copied to clipboard.", "ok");
+    else reportUiStatus("MCP token reset, but this browser blocked the copy. Select Copy new MCP token.", "warn");
+  }
+
+  async function copyUncopiedMcpToken(){
+    if(!await copyTextToClipboard(uncopiedMcpToken)){
+      reportUiStatus("This browser blocked the copy.", "warn");
+      return;
+    }
+    uncopiedMcpToken = "";
+    await viewLibAdvancedCategory("mcp", false);
+    reportUiStatus("New MCP token copied to clipboard.", "ok");
+  }
+
   async function viewSettingsEditor(options, push){
     const opts = options || {};
     await setView({
@@ -430,13 +512,10 @@
       saveLabel:"Copy export",
       savePill:"Copy",
       onSave: async function(value){
-        try{
-          if(navigator.clipboard && navigator.clipboard.writeText){
-            await navigator.clipboard.writeText(value);
-            reportUiStatus("Settings export copied to clipboard.", "ok");
-            return true;
-          }
-        }catch(e){}
+        if(await copyTextToClipboard(value)){
+          reportUiStatus("Settings export copied to clipboard.", "ok");
+          return true;
+        }
         reportUiStatus("Select and copy the export text from this page.", "warn");
         return false;
       }
@@ -760,9 +839,9 @@
         load: async function(){
           libControlsHide();
           resetList([
-            {kind:"info", label:"Reset the MCP token?", sub_label:"The replacement is shown once. Update any connected MCP client after copying it.", pills:[{text:"Owner", tone:"warn"}], forceTwoLine:true},
-            {kind:"libinfo_action", label:"Reset token", action:"mcp_token_reset_confirmed", pills:["Reset"]},
-            {kind:"libinfo_action", label:"Cancel", action:"mcp_token_reset_cancel"}
+            {kind:"info", label:"Reset the MCP token?", sub_label:"Yes copies a new token to your clipboard. Connected MCP clients stop working until you give them the new one.", pills:[{text:"Owner", tone:"warn"}], forceTwoLine:true},
+            {kind:"libinfo_action", label:"Yes", action:"mcp_token_reset_confirmed"},
+            {kind:"libinfo_action", label:"No", action:"mcp_token_reset_cancel"}
           ]);
         }
       }, true);
@@ -2006,7 +2085,9 @@ async function libDoSearch(engine, q){
     }
     if(cat === "mcp"){
       const mcpKeys = new Set(["ENABLE_MCP", "MCP_TOKEN", "MCP_PROTOCOL_VERSION", "MCP_SEARCH_RESULT_LIMIT", "MCP_SSE_KEEPALIVE_SECONDS", "MCP_SESSION_TTL_SECONDS"]);
-      return settingRowsForCategory("advanced").filter((row)=> row && mcpKeys.has(String(row.key || ""))).map(settingRowToListItem);
+      const rows = settingRowsForCategory("advanced").filter((row)=> row && mcpKeys.has(String(row.key || ""))).map(settingRowToListItem);
+      if(uncopiedMcpToken) rows.push({kind:"libinfo_action", label:"Copy new MCP token", action:"mcp_token_copy", pills:["Copy"]});
+      return rows;
     }
     if(cat === "animations") return animationRows();
     if(cat === "system"){
@@ -2080,7 +2161,7 @@ async function libDoSearch(engine, q){
     LASTFM_API_ROOT:"Last.fm API address.",
     LASTFM_REQUEST_TIMEOUT_SECONDS:"How long to wait for Last.fm before giving up.",
     ENABLE_MCP:"Turns on the MCP server so AI clients can search and control DebriPod.",
-    MCP_TOKEN:"Token MCP clients use to connect. Resetting shows a new one once.",
+    MCP_TOKEN:"Token MCP clients use to connect. Resetting copies a new one to your clipboard.",
     MCP_PROTOCOL_VERSION:"MCP protocol version offered to clients.",
     MCP_SEARCH_RESULT_LIMIT:"Most search results returned to an MCP client.",
     MCP_SSE_KEEPALIVE_SECONDS:"How often an idle MCP connection gets a keepalive.",
@@ -2178,7 +2259,7 @@ async function libDoSearch(engine, q){
     }else if(type === "secret" || type === "mcp_token"){
       const set = item.value === "***" || item.value === "Saved" || (item.value != null && item.value !== "" && item.value !== "Unset");
       panel.current = set ? "Saved" : "Not set";
-      panel.accepts = type === "mcp_token" ? "Select to reset; the new token is shown once" : SETTING_ACCEPTS.secret;
+      panel.accepts = type === "mcp_token" ? "Select to reset; the new token is copied to your clipboard" : SETTING_ACCEPTS.secret;
     }else{
       panel.current = Array.isArray(item.value) ? (item.value.length ? item.value.join(", ") : "None") : settingValueLabel(item.value);
       if(type === "json" && item.value && typeof item.value === "object") panel.current = Object.keys(item.value).length ? Object.keys(item.value).join(", ") : "None";
@@ -2440,7 +2521,7 @@ async function libDoSearch(engine, q){
       reportUiStatus(String((js && js.error) ? js.error : "Could not issue a login token"), "warn");
       return false;
     }
-    await viewSettingsEditor({label:"New login token for "+username, description:"Copy this token now. It is not shown again. Older login tokens for this user no longer work.", value:String(js.login_token || ""), multiline:true, readOnly:true, saveLabel:"Copy token", savePill:"Copy", onSave:async function(value){ try{ if(navigator.clipboard && navigator.clipboard.writeText){ await navigator.clipboard.writeText(value); reportUiStatus("Login token copied to clipboard.", "ok"); return true; } }catch(e){} reportUiStatus("Select and copy the token from this page.", "warn"); return false; }}, false);
+    await viewSettingsEditor({label:"New login token for "+username, description:"Copy this token now. It is not shown again. Older login tokens for this user no longer work.", value:String(js.login_token || ""), multiline:true, readOnly:true, saveLabel:"Copy token", savePill:"Copy", onSave:async function(value){ if(await copyTextToClipboard(value)){ reportUiStatus("Login token copied to clipboard.", "ok"); return true; } reportUiStatus("Select and copy the token from this page.", "warn"); return false; }}, false);
     return true;
   }
 
@@ -2476,17 +2557,15 @@ async function libDoSearch(engine, q){
       return true;
     }
     if(action === "mcp_token_reset_confirmed"){
-      const res = await apiPost("/api/settings/mcp_reset_token", {});
-      const js = (res && res.json) ? res.json : {};
-      if(!res || !res.ok || !js.ok){
-        reportUiStatus(String((js && js.error) ? js.error : "Failed to reset token"), "warn");
-        return false;
-      }
-      await viewSettingsEditor({label:"New MCP token", description:"Copy this token now. It is not shown again.", value:String(js.token || ""), multiline:true, readOnly:true, saveLabel:"Copy token", savePill:"Copy", onSave:async function(value){ try{ if(navigator.clipboard && navigator.clipboard.writeText){ await navigator.clipboard.writeText(value); reportUiStatus("MCP token copied to clipboard.", "ok"); return true; } }catch(e){} reportUiStatus("Select and copy the token from this page.", "warn"); return false; }}, false);
+      await resetMcpToken();
       return true;
     }
     if(action === "mcp_token_reset_cancel"){
-      await viewLibAdvancedCategory("mcp", false);
+      await goBack();
+      return true;
+    }
+    if(action === "mcp_token_copy"){
+      await copyUncopiedMcpToken();
       return true;
     }
     if(String(action || "").indexOf("setup_page:") === 0){

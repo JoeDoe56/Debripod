@@ -151,9 +151,9 @@ def _persist_startup_config(startup_updates: dict[str, Any]) -> None:
     save_config(cfg)
 
 
-def _reset_mcp_token() -> None:
+def _reset_mcp_token(token: str) -> None:
     cfg = ensure_startup_security_config()
-    cfg["MCP_TOKEN"] = secrets.token_urlsafe(48)
+    cfg["MCP_TOKEN"] = token
     cfg["ENABLE_MCP"] = True
     save_config(cfg)
 
@@ -1939,7 +1939,15 @@ async def api_settings_save(request: web.Request):
 async def api_settings_mcp_reset_token(request: web.Request):
     if not is_owner(current_user(request)):
         return json_response({"ok": False, "error": "Only the owner can reset the MCP token."}, status=403)
-    await asyncio.to_thread(_reset_mcp_token)
+    # The page makes the token so it can copy it during the owner's tap (see resetMcpToken in settings-ui.js).
+    try:
+        payload = await request.json()
+    except ValueError:
+        payload = None
+    token = payload.get("token") if isinstance(payload, dict) else None
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{64}", token):
+        return json_response({"ok": False, "error": "The new MCP token is missing or malformed. Reload the page and try again."}, status=400)
+    await asyncio.to_thread(_reset_mcp_token, token)
     return json_response({"ok": True, "saved": True})
 
 
