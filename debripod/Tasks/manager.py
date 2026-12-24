@@ -127,6 +127,113 @@ def _soulseek_service_for_task(task: Task) -> Any:
     return _soulseek_service_provider(str(getattr(task, "owner_user_id", "") or ""))
 
 
+# Tasks whose download worker is running. The value says whether another start
+# was asked for meanwhile (a resume or retry that arrived as the worker ended).
+_RUNNING_WORKERS: Dict[str, bool] = {}
+_CANCELED_FILE_STATES = frozenset({"canceled", "cancelled", "aborted"})
+
+
+def _files_field(source: Any) -> str:
+    src = str(source or "debrid").lower()
+    return "slsk_files" if src == "soulseek" else ("youtube_files" if src == "youtube" else "debrid_files")
+
+
+def _task_files(t: Task) -> List[Dict[str, Any]]:
+    files = getattr(t, _files_field(t.source), None)
+    return [f for f in files if isinstance(f, dict)] if isinstance(files, list) else []
+
+
+def _file_state(entry: Dict[str, Any]) -> str:
+    return str(entry.get("state") or "").lower()
+
+
+def _file_control_locked(t: Task, entry: Dict[str, Any]) -> Dict[str, Any]:
+    """The live control flags of a file. Call with TASKS_LOCK held."""
+    if not isinstance(t.file_controls, dict):
+        t.file_controls = {}
+    return t.file_controls.setdefault(first_identifier(entry, "file_id", "id") or "", {})
+
+
+def claim_worker(task_id: str) -> bool:
+    """Allow one download worker per task; a refused start is remembered."""
+    with TASKS_LOCK:
+        if task_id in _RUNNING_WORKERS:
+            _RUNNING_WORKERS[task_id] = True
+            return False
+        _RUNNING_WORKERS[task_id] = False
+        return True
+
+
+def release_worker(task_id: str) -> bool:
+    """End a worker's claim. True means keep going: files were resumed meanwhile."""
+    with TASKS_LOCK:
+        wanted = _RUNNING_WORKERS.pop(task_id, False)
+        t = TASKS.get(task_id)
+        if not wanted or t is None or t.cancel_event.is_set():
+            return False
+        runnable = any(
+            _file_state(f) == "queued"
+            or (_file_state(f) == "paused" and not _file_control_locked(t, f).get("paused"))
+            for f in _task_files(t)
+        )
+        if runnable:
+            _RUNNING_WORKERS[task_id] = False
+        return runnable
+
+
+def _start_worker(task_id: str, source: str) -> None:
+    target = _retry_worker_provider(source)
+    if target:
+        threading.Thread(target=target, args=(task_id,), daemon=True).start()
+
+
+def task_percent(t: Task) -> Optional[int]:
+    """Progress of the whole task (0-100), or None before its files are known.
+
+    Bytes are only added up when every size is known. Otherwise, and always for
+    YouTube (sizes appear one file at a time), each file counts equally, so the
+    task never shows just the progress of the file downloading now.
+    """
+    if t.state == "done":
+        return 100
+    files = [f for f in _task_files(t) if _file_state(f) not in _CANCELED_FILE_STATES]
+    if not files:
+        return None
+    done: List[int] = []
+    totals: List[int] = []
+    fractions: List[float] = []
+    for f in files:
+        total = max(0, int(f.get("total") or 0))
+        got = max(0, int(f.get("done") or 0))
+        complete = _file_state(f) == "complete"
+        if total:
+            got = total if complete else min(got, total)
+        done.append(got)
+        totals.append(total)
+        fractions.append(1.0 if complete else (got / total if total else 0.0))
+    if str(t.source or "").lower() != "youtube" and all(totals):
+        percent = int(100 * sum(done) / sum(totals))
+    else:
+        percent = int(100 * sum(fractions) / len(fractions) + 1e-9)
+    if percent >= 100 and any(_file_state(f) != "complete" for f in files):
+        return 99
+    return max(0, min(100, percent))
+
+
+def recompute_task_progress(task_id: str) -> Optional[int]:
+    """Refresh a task's byte totals from its files and return its percentage."""
+    with TASKS_LOCK:
+        t = TASKS.get(task_id)
+        if not t:
+            return None
+        files = [f for f in _task_files(t) if _file_state(f) not in _CANCELED_FILE_STATES]
+        done = sum(max(0, int(f.get("done") or 0)) for f in files)
+        totals = [max(0, int(f.get("total") or 0)) for f in files]
+        percent = task_percent(t)
+    set_task(task_id, overall_done=done, overall_total=sum(totals) if totals and all(totals) else None)
+    return percent
+
+
 def set_task(task_id: str, **kwargs: Any) -> None:
     changed = None
     completed = False
@@ -311,9 +418,15 @@ def cancel_task(task_id: str) -> bool:
         if t.state in {"done", "error", "canceled"}:
             return True
         t.cancel_event.set()
-        t.state = "canceling"
-        t.message = "Cancel requested"
         src = (t.source or "debrid").lower()
+        if src != "soulseek" and t.state == "paused" and task_id not in _RUNNING_WORKERS:
+            # Every file left was paused, so no worker is around to finish this.
+            t.state = "canceled"
+            t.message = "Canceled"
+            t.lifecycle_state = "canceled"
+        else:
+            t.state = "canceling"
+            t.message = "Cancel requested"
 
     if src == "soulseek":
         svc = _soulseek_service_for_task(t)
@@ -356,15 +469,21 @@ def resume_task(task_id: str) -> bool:
         t = TASKS.get(task_id)
         if not t:
             return False
-        if not t.paused:
+        if t.state in {"canceled", "canceling"}:
             return True
+        was_paused = t.paused or t.state == "paused"
         t.paused = False
         t.pause_event.clear()
+        # Resuming a task resumes everything in it, also files paused one by one.
+        resumed = [_resume_file_locked(t, f) for f in _task_files(t)]
+        if not was_paused and not any(resumed):
+            return True
         prev_state = (t.pre_pause_state or "").strip()
         prev_msg = (t.pre_pause_message or "").strip()
         if t.state == "paused":
             t.state = prev_state if prev_state and prev_state != "paused" else "downloading"
-            t.message = prev_msg if prev_msg else "Resumed"
+            t.message = prev_msg if prev_msg and prev_msg != "Paused" else "Resumed"
+            t.lifecycle_state = task_lifecycle_for_state(t.state)
         src = (t.source or "debrid").lower()
 
     if src == "soulseek":
@@ -374,7 +493,38 @@ def resume_task(task_id: str) -> bool:
                 svc.resume_task(task_id)
             except Exception:
                 pass
+    else:
+        _start_worker(task_id, src)
     return True
+
+
+def _resume_file_locked(t: Task, entry: Dict[str, Any]) -> bool:
+    """Lift a file's pause; True if it was waiting. Call with TASKS_LOCK held."""
+    _file_control_locked(t, entry)["paused"] = False
+    entry["paused"] = False
+    if _file_state(entry) != "paused":
+        return False
+    entry["state"] = "queued"
+    return True
+
+
+def _resume_one_file(t: Task, file_id: str) -> None:
+    with TASKS_LOCK:
+        whole_task_paused = t.paused
+        for entry in _task_files(t):
+            if first_identifier(entry, "file_id", "id") == file_id:
+                _resume_file_locked(t, entry)
+            elif whole_task_paused and _file_state(entry) not in _CANCELED_FILE_STATES | {"complete", "failed"}:
+                # Only this file was asked for: the rest stay paused one by one.
+                _file_control_locked(t, entry)["paused"] = True
+                entry.update(paused=True, state="paused", speed=0.0)
+        if whole_task_paused:
+            t.paused = False
+            t.pause_event.clear()
+        if t.state == "paused":
+            t.state = "downloading"
+            t.message = "Resumed"
+            t.lifecycle_state = task_lifecycle_for_state(t.state)
 
 
 def _get_file_control(task_id: str, file_id: str) -> Dict[str, Any]:
@@ -425,8 +575,7 @@ def _update_task_file_entry(task_id: str, which: str, file_id: str, **kwargs: An
 
 # (control flags, entry updates) for each file action; shared by soulseek and debrid/youtube.
 _FILE_ACTIONS = {
-    "pause": (dict(paused=True, canceled=False), dict(paused=True, state="paused")),
-    "resume": (dict(paused=False), dict(paused=False)),
+    "pause": (dict(paused=True, canceled=False), dict(paused=True, state="paused", speed=0.0)),
     "cancel": (dict(canceled=True), dict(canceled=True, state="canceled")),
     "retry": (dict(paused=False, canceled=False), dict(paused=False, canceled=False, done=0, speed=0.0, error="", state="queued")),
 }
@@ -445,10 +594,12 @@ def task_file_action(task_id: str, file_id: str, action: str) -> bool:
             return False
         src = (t.source or "debrid").lower()
 
-    control, update = _FILE_ACTIONS[action]
-    list_name = "slsk_files" if src == "soulseek" else ("debrid_files" if src == "debrid" else "youtube_files")
-    _set_file_control(task_id, file_id, **control)
-    _update_task_file_entry(task_id, list_name, file_id, **update)
+    if action == "resume":
+        _resume_one_file(t, file_id)
+    else:
+        control, update = _FILE_ACTIONS[action]
+        _set_file_control(task_id, file_id, **control)
+        _update_task_file_entry(task_id, _files_field(src), file_id, **update)
 
     if src == "soulseek":
         svc = _soulseek_service_for_task(t)
@@ -461,14 +612,17 @@ def task_file_action(task_id: str, file_id: str, action: str) -> bool:
 
     if action == "retry":
         with TASKS_LOCK:
-            t = TASKS.get(task_id)
-            st = (t.state or "").lower() if t else ""
-            src2 = (t.source or "debrid").lower() if t else "debrid"
-        if st in {"done", "error", "canceled"}:
-            target = _retry_worker_provider(src2)
-            if target:
-                th = threading.Thread(target=target, args=(task_id,), daemon=True)
-                th.start()
+            if t.state == "canceled":
+                t.cancel_event.clear()
+        _start_worker(task_id, src)
+    elif action == "resume":
+        _start_worker(task_id, src)
+    elif action == "cancel":
+        with TASKS_LOCK:
+            # Without a worker nothing else would notice that the task is over.
+            unattended = t.state == "paused" and task_id not in _RUNNING_WORKERS
+        if unattended:
+            _start_worker(task_id, src)
     return True
 
 
@@ -537,6 +691,7 @@ def task_public_dict(t: Task) -> dict:
         "debrid_task_id": getattr(t, "debrid_task_id", None),
         "source": t.source,
         "origin_client_id": getattr(t, "origin_client_id", ""),
+        "overall_percent": task_percent(t),
         "overall_done": int(t.overall_done or 0),
         "overall_total": (int(t.overall_total) if t.overall_total is not None else None),
         "slsk_user": t.slsk_user,

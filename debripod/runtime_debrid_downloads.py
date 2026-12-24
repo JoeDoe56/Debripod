@@ -9,6 +9,7 @@ import aiohttp
 from typing import Any, Dict, List, Optional
 
 from .storage.tasks import save_task_metadata
+from .Tasks.manager import claim_worker, recompute_task_progress, release_worker
 from .event_log import emit as _emit_event, progress_milestone
 from .Services.debrid import DebridFile, DebridProviderError, get_provider
 from .Services.http import HttpClient
@@ -33,6 +34,10 @@ class DownloadHTTPError(RuntimeError):
     def __init__(self, status_code: int, message: str):
         super().__init__(message)
         self.status_code = int(status_code or 0)
+
+
+class PausedFile(Exception):
+    """The file was paused: its connection is closed and the partial file kept."""
 
 
 def _debrid_settings(task: Task) -> dict[str, Any]:
@@ -63,44 +68,59 @@ async def download_stream(url: str, out_path: str, task: Task, file_id: Optional
         await _download_stream_inner(url, out_path, task, file_id=file_id)
 
 
+def _take_partial(task: Task, file_id: Optional[str], out_path: str) -> tuple[int, int]:
+    """(bytes on disk, full size) of a file paused halfway; (0, 0) starts over."""
+    with TASKS_LOCK:
+        entry = next((f for f in task.debrid_files if first_identifier(f, "file_id", "id") == file_id), None) if file_id else None
+        if not entry or not entry.pop("partial", False):
+            return 0, 0
+        total = int(entry.get("total") or 0)
+    try:
+        size = os.path.getsize(out_path)
+    except OSError:
+        return 0, 0
+    return (size, total) if 0 < size < total else (0, 0)
+
+
+async def _open_download(url: str, offset: int, total: int):
+    """Open a download, from ``offset`` if the server agrees. Returns (response, offset)."""
+    if offset:
+        response = await _HTTP.session.get(url, timeout=_HTTP.timeouts.download, headers={"Range": f"bytes={offset}-"})
+        expected = f"bytes {offset}-{total - 1}/{total}"
+        if response.status == 206 and str(response.headers.get("Content-Range") or "").strip() == expected:
+            return response, offset
+        if response.status == 200:
+            return response, 0
+        response.close()
+    return await _HTTP.session.get(url, timeout=_HTTP.timeouts.download), 0
+
+
 async def _download_stream_inner(url: str, out_path: str, task: Task, file_id: Optional[str] = None) -> None:
     if _HTTP is None:
         raise RuntimeError("Download HTTP service is unavailable")
-    try:
-        response = await _HTTP.session.get(url, timeout=_HTTP.timeouts.download)
-    except (aiohttp.ClientError, asyncio.TimeoutError):
-        raise
+    offset, full_size = await asyncio.to_thread(_take_partial, task, file_id, out_path)
+    response, offset = await _open_download(url, offset, full_size)
     try:
         if response.status >= 400:
             raise DownloadHTTPError(response.status, f"Download failed ({response.status})")
         total_raw = response.headers.get("Content-Length")
-        total = int(total_raw) if total_raw and str(total_raw).isdigit() else None
-        if file_id:
-            _update_task_file_entry(task.id, "debrid_files", file_id, total=int(total or 0))
-        set_task(task.id, current_total=total, current_done=0)
+        total = offset + int(total_raw) if total_raw and str(total_raw).isdigit() else None
+        if file_id and total:
+            _update_task_file_entry(task.id, "debrid_files", file_id, total=total)
+        set_task(task.id, current_total=total, current_done=offset)
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
-        done = 0
+        done = offset
         last_time = time.time()
-        last_done = 0
-        handle = await asyncio.to_thread(open, out_path, "wb")
+        last_done = offset
+        handle = await asyncio.to_thread(open, out_path, "ab" if offset else "wb")
         try:
             async for chunk in response.content.iter_chunked(256 * 1024):
                 check_canceled(task)
-                while task.pause_event.is_set():
-                    check_canceled(task)
-                    if file_id:
-                        _update_task_file_entry(task.id, "debrid_files", file_id, state="paused")
-                    await asyncio.sleep(0.15)
-                if file_id:
-                    while True:
-                        check_canceled(task)
-                        control = _get_file_control(task.id, file_id)
-                        if control.get("canceled"):
-                            raise CancelledFile("Canceled file")
-                        if not control.get("paused"):
-                            break
-                        _update_task_file_entry(task.id, "debrid_files", file_id, state="paused")
-                        await asyncio.sleep(0.15)
+                control = _get_file_control(task.id, file_id) if file_id else {}
+                if control.get("canceled"):
+                    raise CancelledFile("Canceled file")
+                if task.pause_event.is_set() or control.get("paused"):
+                    raise PausedFile("Paused file")
                 if not chunk:
                     continue
                 await asyncio.to_thread(handle.write, chunk)
@@ -138,14 +158,8 @@ def _file_from_entry(entry: dict) -> DebridFile:
 
 
 def _recompute_overall(task_id: str) -> None:
-    with TASKS_LOCK:
-        task = TASKS.get(task_id)
-        files = list(getattr(task, "debrid_files", []) or []) if task else []
-    done = sum(max(0, int(item.get("done") or 0)) for item in files)
-    totals = [max(0, int(item.get("total") or 0)) for item in files]
-    total = sum(totals) if any(totals) else None
-    set_task(task_id, overall_done=done, overall_total=total)
-    mark = progress_milestone(task_id, done, total)
+    percent = recompute_task_progress(task_id)
+    mark = progress_milestone(task_id, percent or 0, 100)
     if mark:
         _emit_event("tasks", "info", f"Debrid download {mark}% complete", source="tasks", kind="progress")
 
@@ -181,6 +195,13 @@ def _remove_partial_download(path: str) -> None:
         pass
 
 
+def _is_runnable(task_id: str, entry: dict) -> bool:
+    state = str(entry.get("state") or "").lower()
+    if state == "paused":
+        return not _get_file_control(task_id, first_identifier(entry, "file_id", "id") or "").get("paused")
+    return state == "queued"
+
+
 async def _download_from_queue(task_id: str) -> list[str]:
     task = get_task(task_id)
     if not task:
@@ -191,13 +212,16 @@ async def _download_from_queue(task_id: str) -> list[str]:
         if not task:
             break
         check_canceled(task)
-        while task.pause_event.is_set():
-            check_canceled(task)
-            await asyncio.sleep(0.2)
+        if task.pause_event.is_set():
+            set_task(task_id, state="paused", message="Paused")
+            while task.pause_event.is_set():
+                check_canceled(task)
+                await asyncio.sleep(0.2)
+            set_task(task_id, state="downloading", message="Downloading")
         with TASKS_LOCK:
             current = TASKS.get(task_id)
             entries = list(getattr(current, "debrid_files", []) or []) if current else []
-        entry = next((item for item in entries if str(item.get("state") or "").lower() == "queued"), None)
+        entry = next((item for item in entries if _is_runnable(task_id, item)), None)
         if not entry:
             break
         file_id = first_identifier(entry, "file_id", "id") or ""
@@ -227,6 +251,8 @@ async def _download_from_queue(task_id: str) -> list[str]:
                         raise
                     resolved = await provider.resolve_file_url(file)
             _update_task_file_entry(task_id, "debrid_files", file_id, state="complete", error="")
+        except PausedFile:
+            _update_task_file_entry(task_id, "debrid_files", file_id, state="paused", speed=0.0, partial=True)
         except CancelledFile:
             await asyncio.to_thread(_remove_partial_download, out_path)
             _update_task_file_entry(task_id, "debrid_files", file_id, state="canceled", error="")
@@ -242,10 +268,15 @@ def _finish_debrid_download(task_id: str, completed: list, *, done_only_if_compl
     with TASKS_LOCK:
         current = TASKS.get(task_id)
         entries = list(getattr(current, "debrid_files", []) or []) if current else []
+    if any(_is_runnable(task_id, item) for item in entries):
+        return  # resumed just now: the worker goes on with it
     failed = any(str(item.get("state") or "").lower() == "failed" for item in entries)
+    paused = any(str(item.get("state") or "").lower() == "paused" for item in entries)
     complete = bool(entries) and all(str(item.get("state") or "").lower() in {"complete", "canceled"} for item in entries)
     set_task(task_id, downloaded_files=completed, current_file="", current_done=0, current_total=None, downloads_complete=complete and not failed)
-    if failed:
+    if paused:
+        set_task(task_id, state="paused", message="Paused")
+    elif failed:
         set_task(task_id, state="error", message="Some files failed. You can retry failed files.")
         _emit_event("tasks", "error", "Debrid download: some files failed", source="tasks", kind="failed")
     elif complete or not done_only_if_complete:
@@ -253,12 +284,26 @@ def _finish_debrid_download(task_id: str, completed: list, *, done_only_if_compl
         _emit_event("tasks", "ok", "Debrid download finished", source="tasks", kind="finished")
 
 
+async def _run_claimed(task_id: str, first_run) -> None:
+    """Run as the task's only worker, going on if files are resumed at the end."""
+    if not claim_worker(task_id):
+        return
+    await first_run(task_id)
+    while release_worker(task_id):
+        await _download_remaining(task_id)
+
+
 async def debrid_download_remaining_worker(task_id: str) -> None:
     task = get_task(task_id)
     if not task or str(task.source or "").lower() != "debrid":
         return
+    # Without files the task was paused before the provider listed them.
+    await _run_claimed(task_id, _download_remaining if task.debrid_files else _prepare_and_download)
+
+
+async def _download_remaining(task_id: str) -> None:
     try:
-        set_task(task_id, state="downloading", message="Retrying queued files")
+        set_task(task_id, state="downloading", message="Downloading")
         completed = await _download_from_queue(task_id)
         _finish_debrid_download(task_id, completed, done_only_if_complete=True)
     except Cancelled:
@@ -283,6 +328,13 @@ def schedule_debrid_download_remaining(task_id: str) -> None:
 async def worker(task_id: str) -> None:
     task = get_task(task_id)
     if not task or str(task.source or "").lower() != "debrid":
+        return
+    await _run_claimed(task_id, _prepare_and_download)
+
+
+async def _prepare_and_download(task_id: str) -> None:
+    task = get_task(task_id)
+    if not task:
         return
     provider = None
     try:

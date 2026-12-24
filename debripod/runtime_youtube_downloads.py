@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from .runtime_state import *
 from .Services.youtube import validate_ytdlp_output, ytdlp_format_selectors
+from .Tasks.manager import claim_worker, recompute_task_progress, release_worker
 from .event_log import emit as _emit_event, progress_milestone
 
 YTDLP_PROCESS_SEMAPHORE = threading.BoundedSemaphore(2)
@@ -9,14 +10,8 @@ YTDLP_DOWNLOAD_TIMEOUT_SECONDS = 6 * 3600
 
 
 def _youtube_recompute_overall(task_id: str) -> None:
-    with TASKS_LOCK:
-        task = TASKS.get(task_id)
-        files = list(getattr(task, "youtube_files", []) or []) if task else []
-    done = sum(max(0, int(item.get("done") or 0)) for item in files)
-    totals = [max(0, int(item.get("total") or 0)) for item in files]
-    overall_total = sum(totals) if any(totals) else None
-    set_task(task_id, overall_done=done, overall_total=overall_total)
-    mark = progress_milestone(task_id, done, overall_total)
+    percent = recompute_task_progress(task_id)
+    mark = progress_milestone(task_id, percent or 0, 100)
     if mark:
         _emit_event("tasks", "info", f"YouTube download {mark}% complete", source="tasks", kind="progress")
 
@@ -330,18 +325,27 @@ def _youtube_run_guarded(task_id: str, run) -> None:
         _youtube_emit_outcome(task_id)
 
 
+def _youtube_run_claimed(task_id: str, first_run) -> None:
+    """Run as the task's only worker, going on if files are resumed at the end."""
+    if not claim_worker(task_id):
+        return
+    _youtube_run_guarded(task_id, first_run)
+    while release_worker(task_id):
+        _youtube_run_guarded(task_id, lambda: _youtube_run_remaining(task_id))
+
+
+def _youtube_run_remaining(task_id: str) -> None:
+    set_task(task_id, state='downloading', message='Downloading')
+    _youtube_download_from_queue(task_id)
+
+
 def youtube_download_remaining_worker(task_id: str) -> None:
     task = get_task(task_id)
     if not task:
         return
     if (task.source or '').lower() != 'youtube':
         return
-
-    def _run() -> None:
-        set_task(task_id, state='downloading', message='Retrying queued YouTube files')
-        _youtube_download_from_queue(task_id)
-
-    _youtube_run_guarded(task_id, _run)
+    _youtube_run_claimed(task_id, lambda: _youtube_run_remaining(task_id))
 
 
 def youtube_worker(task_id: str) -> None:
@@ -357,7 +361,7 @@ def youtube_worker(task_id: str) -> None:
         _emit_event("tasks", "info", f"YouTube download started: {len(entries)} file(s)", source="tasks", kind="started")
         _youtube_download_from_queue(task_id)
 
-    _youtube_run_guarded(task_id, _run)
+    _youtube_run_claimed(task_id, _run)
 
 
 
