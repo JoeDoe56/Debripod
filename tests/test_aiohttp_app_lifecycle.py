@@ -1,0 +1,48 @@
+from __future__ import annotations
+
+import asyncio
+import gc
+import inspect
+import warnings
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from debripod import auth
+from debripod import runtime_routes
+from debripod.factory import SERVICES_KEY
+
+
+def test_full_aiohttp_app_routes_and_shared_session_lifecycle(monkeypatch, tmp_path):
+    monkeypatch.setenv("DEBRIPOD_DATABASE", str(tmp_path / "app-lifecycle.sqlite3"))
+    monkeypatch.setattr(
+        runtime_routes,
+        "ensure_startup_security_config",
+        lambda: {},
+    )
+    monkeypatch.setattr(
+        auth,
+        "ensure_startup_security_config",
+        lambda: {"AUTH_USERS": []},
+    )
+    async def scenario():
+        app = await runtime_routes.create_app()
+        routes = list(app.router.routes())
+        assert len(routes) >= 100
+        assert all(inspect.iscoroutinefunction(route.handler) for route in routes)
+
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        session = app[SERVICES_KEY].http.session
+        try:
+            setup = await client.get("/setup", allow_redirects=False)
+            assert setup.status in {200, 302}
+            favicon = await client.get("/favicon.ico", allow_redirects=False)
+            assert favicon.status == 200
+            assert not session.closed
+        finally:
+            await client.close()
+        assert session.closed
+
+    asyncio.run(scenario())
+
+

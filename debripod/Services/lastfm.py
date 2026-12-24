@@ -1,94 +1,313 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
-import hashlib
+import asyncio
 import json
-import os
-import threading
+import logging
+import re
 import time
+from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
-import requests
+from ..secrets import set_secret
+from ..storage.lastfm import load_loved, save_loved
+from ..storage import settings as settings_repository
+from .http import HttpClient, HttpStatusError
 
-LASTFM_API_KEY = ""
-LASTFM_API_SECRET = ""
-LASTFM_SESSION_KEY = ""
-LASTFM_CALLBACK_URL = ""
-LASTFM_API_ROOT = ""
-LASTFM_REQUEST_TIMEOUT_SECONDS = 0
+# Address of the server that signs Last.fm requests with DebriPod's shared
+# secret, so the secret never ships with the app. Used when the owner leaves
+# the LASTFM_SIGNER_URL setting empty.
+DEFAULT_LASTFM_SIGNER_URL = "https://debripod-lastfm.debripod.workers.dev"
 
-def configure_lastfm(
-    *,
-    api_key: str,
-    api_secret: str,
-    session_key: str,
-    callback_url: str,
-    api_root: str = "",
-    request_timeout_seconds: int = 0,
-    session_cache_path: str = "",
-    loved_db_path: str = "",
-) -> None:
-    global LASTFM_API_KEY, LASTFM_API_SECRET, LASTFM_SESSION_KEY, LASTFM_CALLBACK_URL
-    global LASTFM_API_ROOT, LASTFM_REQUEST_TIMEOUT_SECONDS
-    global _LASTFM_SESSION_CACHE_PATH, _LASTFM_LOVED_DB_PATH
-    LASTFM_API_KEY = api_key or ""
-    LASTFM_API_SECRET = api_secret or ""
-    LASTFM_SESSION_KEY = session_key or ""
-    LASTFM_CALLBACK_URL = callback_url or ""
-    if api_root:
-        LASTFM_API_ROOT = api_root
-    if request_timeout_seconds:
-        LASTFM_REQUEST_TIMEOUT_SECONDS = int(request_timeout_seconds)
-    if session_cache_path:
-        _LASTFM_SESSION_CACHE_PATH = session_cache_path
-    if loved_db_path:
-        _LASTFM_LOVED_DB_PATH = loved_db_path
+LASTFM_ERROR_INVALID_SESSION = 9
+LASTFM_ERROR_NOT_AUTHORIZED_YET = 14
 
-def initialize_lastfm_cache() -> None:
-    _lastfm_load_session_cache()
-    _lastfm_loved_load()
+_HEX32 = re.compile(r"[0-9a-f]{32}")
 
 
-def reset_lastfm_runtime_state() -> None:
-    with _LASTFM_SESSION_LOCK:
-        _LASTFM_SESSION["sk"] = ""
-        _LASTFM_SESSION["username"] = ""
-        _LASTFM_SESSION["ts"] = 0
-    with _LASTFM_LOVED_LOCK:
-        _LASTFM_LOVED["version"] = 1
-        _LASTFM_LOVED["updated"] = 0
-        _LASTFM_LOVED["tracks"] = {}
+class LastfmError(RuntimeError):
+    def __init__(self, message: str, code: int = 0):
+        self.code = int(code or 0)
+        super().__init__(message)
 
 
-def lastfm_loved_updated() -> int:
-    with _LASTFM_LOVED_LOCK:
-        return int(_LASTFM_LOVED.get("updated") or 0)
-
-_LASTFM_SESSION_LOCK = threading.Lock()
-_LASTFM_SESSION_CACHE_PATH = ""  # set after CACHE_DIR is initialized
-_LASTFM_LOVED_DB_PATH = ""       # set after CACHE_DIR is initialized
-
-_LASTFM_SESSION = {
-    "sk": "",
-    "username": "",
-    "ts": 0,
-}
-
-_LASTFM_LOVED = {
-    "version": 1,
-    "updated": 0,
-    "tracks": {},  # key -> 1
-}
-_LASTFM_LOVED_LOCK = threading.Lock()
+class LastfmSignerError(LastfmError):
+    """The signing server is missing, unreachable or misconfigured."""
 
 
-def lastfm_enabled() -> bool:
-    # Enabled when we have API credentials and a session key.
-    return bool((LASTFM_API_KEY or "").strip() and (LASTFM_API_SECRET or "").strip() and (lastfm_session_key() or "").strip())
+def signer_endpoint(value: str) -> str:
+    """Return the full signing URL, or "" when the address cannot be used.
+
+    Session keys pass through the signing server, so plain http is only
+    accepted for a server on this machine.
+    """
+    url = str(value or "").strip() or DEFAULT_LASTFM_SIGNER_URL
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return ""
+    local = host in {"localhost", "127.0.0.1", "::1"}
+    if not host or not (parts.scheme == "https" or (parts.scheme == "http" and local)):
+        return ""
+    path = parts.path.rstrip("/")
+    return f"{parts.scheme}://{parts.netloc}{path if path.endswith('/sign') else path + '/sign'}"
 
 
-def _md5_hex(s: str) -> str:
-    return hashlib.md5((s or "").encode("utf-8", "ignore")).hexdigest()
+@dataclass(slots=True)
+class LastfmClient:
+    """Per-user Last.fm state and requests backed by one shared HTTP client."""
+
+    user_id: str
+    settings: dict[str, Any]
+    http: HttpClient
+    session_username: str = ""
+    tracks: dict[str, int] = field(default_factory=dict)
+    loved_updated: int = 0
+    _background_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
+    # (token, api_key, signature) of the login being approved. The signature
+    # never changes for a token, so polling does not ask the signer each time.
+    _login_signature: tuple[str, str, str] = ("", "", "")
+
+    def __post_init__(self) -> None:
+        self.user_id = str(self.user_id or "").strip()
+        self.session_username = str(self.settings.get("LASTFM_USERNAME") or "").strip()
+        self.tracks, self.loved_updated = load_loved(self.user_id)
+
+    @property
+    def signer_url(self) -> str:
+        return signer_endpoint(str(self.settings.get("LASTFM_SIGNER_URL") or ""))
+
+    @property
+    def session_key(self) -> str:
+        return str(self.settings.get("LASTFM_SESSION_KEY") or "").strip()
+
+    @property
+    def api_root(self) -> str:
+        return str(self.settings.get("LASTFM_API_ROOT") or "https://ws.audioscrobbler.com/2.0/").strip()
+
+    @property
+    def timeout(self) -> int:
+        try:
+            return max(1, int(self.settings.get("LASTFM_REQUEST_TIMEOUT_SECONDS") or 12))
+        except Exception:
+            return 12
+
+    def available(self) -> bool:
+        """True when a user can connect an account on this server."""
+        return bool(self.signer_url)
+
+    def enabled(self) -> bool:
+        return bool(self.available() and self.session_key)
+
+    async def _sign(self, params: Dict[str, str]) -> tuple[str, str]:
+        """Ask the signing server for (api_key, api_sig)."""
+        url = self.signer_url
+        if not url:
+            raise LastfmSignerError("Last.fm is not set up on this server")
+        try:
+            signed = await self.http.json("POST", url, json_body={"params": params}, timeout=self.timeout)
+        except Exception as exc:
+            raise LastfmSignerError("The Last.fm signing server could not be reached") from exc
+        signed = signed if isinstance(signed, dict) else {}
+        api_key = str(signed.get("api_key") or "").strip()
+        api_sig = str(signed.get("api_sig") or "").strip()
+        if not _HEX32.fullmatch(api_key) or not _HEX32.fullmatch(api_sig):
+            raise LastfmSignerError("The Last.fm signing server has no valid API key")
+        return api_key, api_sig
+
+    async def _api(self, method: str, params: Dict[str, Any] | None = None, *, auth: bool = False, verb: str = "POST", signature: tuple[str, str] | None = None) -> Dict[str, Any]:
+        payload: Dict[str, str] = {"method": method}
+        payload.update({key: _lastfm_param_str(value) for key, value in (params or {}).items()})
+        session_key = self.session_key if auth else ""
+        if auth:
+            if not session_key:
+                raise LastfmError("Last.fm is not connected")
+            payload["sk"] = session_key
+        api_key, api_sig = signature or await self._sign(payload)
+        payload.update({"api_key": api_key, "api_sig": api_sig, "format": "json"})
+        try:
+            response = await self.http.json(verb, self.api_root, timeout=self.timeout, **{"data" if verb == "POST" else "params": payload})
+        except HttpStatusError as exc:
+            # Last.fm reports its own errors in the body of a 4xx response.
+            try:
+                response = json.loads(exc.body)
+            except ValueError:
+                response = None
+            if not isinstance(response, dict) or not response.get("error"):
+                raise LastfmError(f"Last.fm returned HTTP {exc.status}") from exc
+        if isinstance(response, dict) and response.get("error"):
+            code = _int_or_zero(response.get("error"))
+            if code == LASTFM_ERROR_INVALID_SESSION and session_key and session_key == self.session_key:
+                # Access was revoked on Last.fm, or the API key was replaced.
+                self.disconnect()
+            raise LastfmError(str(response.get("message") or "Last.fm API error"), code)
+        return response if isinstance(response, dict) else {}
+
+    def _persist_session(self, session_key: str, username: str) -> None:
+        clean_key = str(session_key or "").strip()
+        self.settings["LASTFM_SESSION_KEY"] = clean_key
+        self.settings["LASTFM_USERNAME"] = str(username or "").strip()
+        self.settings["LASTFM_SESSION_UPDATED"] = int(time.time())
+        set_secret(self.user_id, "LASTFM_SESSION_KEY", clean_key)
+        stored = settings_repository.load(self.user_id)
+        stored.update({
+            "LASTFM_USERNAME": self.settings["LASTFM_USERNAME"],
+            "LASTFM_SESSION_UPDATED": self.settings["LASTFM_SESSION_UPDATED"],
+        })
+        settings_repository.save(stored, self.user_id)
+        self.session_username = self.settings["LASTFM_USERNAME"]
+
+    def disconnect(self) -> None:
+        """Forget this user's Last.fm session. Loved tracks stay saved locally."""
+        self._persist_session("", "")
+
+    async def auth_start(self) -> Dict[str, Any]:
+        api_key, api_sig = await self._sign({"method": "auth.getToken"})
+        response = await self._api("auth.getToken", signature=(api_key, api_sig))
+        token = str((response.get("token") or {}).get("#text") if isinstance(response.get("token"), dict) else response.get("token") or "").strip()
+        if not token:
+            raise LastfmError("Could not get a Last.fm token")
+        return {"token": token, "auth_url": f"https://www.last.fm/api/auth/?api_key={quote(api_key)}&token={quote(token, safe='')}"}
+
+    async def auth_finish(self, token: str) -> Dict[str, Any]:
+        """Exchange an approved token for a session.
+
+        Returns ``{"pending": True}`` while the user has not approved it yet.
+        """
+        clean_token = str(token or "").strip()
+        if not clean_token:
+            raise LastfmError("Missing token")
+        if self._login_signature[0] != clean_token:
+            self._login_signature = (clean_token, *await self._sign({"method": "auth.getSession", "token": clean_token}))
+        try:
+            response = await self._api("auth.getSession", {"token": clean_token}, signature=self._login_signature[1:])
+        except LastfmError as exc:
+            if exc.code == LASTFM_ERROR_NOT_AUTHORIZED_YET:
+                return {"pending": True}
+            raise
+        session = response.get("session") if isinstance(response.get("session"), dict) else {}
+        key = str(session.get("key") or "").strip()
+        username = str(session.get("name") or "").strip()
+        if not key:
+            raise LastfmError("Missing session key")
+        self._login_signature = ("", "", "")
+        self._persist_session(key, username)
+        self.spawn(self.sync_loved_from_remote, username)
+        return {"username": username}
+
+    async def sync_loved_from_remote(self, username: str = "", max_pages: int = 20, limit: int = 200) -> int:
+        account = str(username or self.session_username or "").strip()
+        if not account:
+            return 0
+        seen = 0
+        page = 1
+        total_pages: int | None = None
+        while page <= max(1, int(max_pages)) and (total_pages is None or page <= total_pages):
+            response = await self._api("user.getLovedTracks", {"user": account, "limit": str(min(200, max(10, int(limit)))), "page": str(page)}, verb="GET")
+            loved = response.get("lovedtracks") if isinstance(response.get("lovedtracks"), dict) else {}
+            attr = loved.get("@attr") if isinstance(loved.get("@attr"), dict) else {}
+            try:
+                total_pages = int(attr.get("totalPages") or 0) or None
+            except Exception:
+                total_pages = None
+            rows = loved.get("track")
+            rows = rows if isinstance(rows, list) else ([rows] if isinstance(rows, dict) else [])
+            if not rows:
+                break
+            for row in rows:
+                artist_data = row.get("artist") if isinstance(row, dict) else {}
+                artist = str(artist_data.get("name") or artist_data.get("#text") or "") if isinstance(artist_data, dict) else str(artist_data or "")
+                title = str(row.get("name") or "") if isinstance(row, dict) else ""
+                key = _lastfm_track_key(artist, title, "")
+                if key.strip():
+                    self.tracks[key] = 1
+                    seen += 1
+            page += 1
+        if seen:
+            self._save_loved()
+        return seen
+
+    def _save_loved(self) -> None:
+        self.loved_updated = save_loved(self.tracks, self.user_id)
+
+    def is_loved(self, artist: str, title: str, album: str = "") -> bool:
+        return bool(self.tracks.get(_lastfm_track_key(artist, title, album)) or self.tracks.get(_lastfm_track_key(artist, title, "")))
+
+    def set_loved_local(self, artist: str, title: str, album: str, loved: bool) -> bool:
+        key = _lastfm_track_key(artist, title, album)
+        broad = _lastfm_track_key(artist, title, "")
+        if not key.strip():
+            return False
+        if loved:
+            self.tracks[key] = 1
+            self.tracks[broad] = 1
+        else:
+            self.tracks.pop(key, None)
+            self.tracks.pop(broad, None)
+        self._save_loved()
+        return True
+
+    async def remote_is_loved(self, artist: str, title: str, username: str = "") -> Optional[bool]:
+        account = str(username or self.session_username or "").strip()
+        if not artist or not title or not account:
+            return None
+        try:
+            response = await self._api("track.getInfo", {"artist": artist, "track": title, "username": account, "autocorrect": "1"}, verb="GET")
+            track = response.get("track") if isinstance(response.get("track"), dict) else {}
+            return str(track.get("userloved")).strip() == "1" if track.get("userloved") is not None else None
+        except Exception:
+            return None
+
+    async def love_track(self, artist: str, title: str) -> bool:
+        await self._api("track.love", {"artist": artist, "track": title}, auth=True)
+        return True
+
+    async def unlove_track(self, artist: str, title: str) -> bool:
+        await self._api("track.unlove", {"artist": artist, "track": title}, auth=True)
+        return True
+
+    async def update_now_playing(self, artist: str, title: str, album: str = "", duration: Optional[int] = None) -> bool:
+        payload: Dict[str, Any] = {"artist": artist, "track": title}
+        if album:
+            payload["album"] = album
+        if duration and int(duration) > 0:
+            payload["duration"] = str(int(duration))
+        await self._api("track.updateNowPlaying", payload, auth=True)
+        return True
+
+    async def scrobble(self, artist: str, title: str, album: str = "", duration: Optional[int] = None, start_ts: Optional[int] = None) -> bool:
+        payload: Dict[str, Any] = {"artist[0]": artist, "track[0]": title, "timestamp[0]": str(int(start_ts) if start_ts else int(time.time()))}
+        if album:
+            payload["album[0]"] = album
+        if duration and int(duration) > 0:
+            payload["duration[0]"] = str(int(duration))
+        await self._api("track.scrobble", payload, auth=True)
+        return True
+
+    def spawn(self, operation, *args: Any) -> None:
+        if not self.enabled():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(operation(*args), name=f"lastfm:{self.user_id}")
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_done)
+
+    def _background_done(self, task: asyncio.Task[Any]) -> None:
+        self._background_tasks.discard(task)
+        error = None if task.cancelled() else task.exception()
+        if error is not None:
+            logging.warning("Last.fm background request failed: %s", error)
+
+
+def _int_or_zero(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _lastfm_param_str(v: Any) -> str:
@@ -97,398 +316,8 @@ def _lastfm_param_str(v: Any) -> str:
     return str(v)
 
 
-def lastfm_session_key() -> str:
-    # Prefer explicit config override, otherwise use cached session.
-    sk = (LASTFM_SESSION_KEY or "").strip()
-    if sk:
-        return sk
-    with _LASTFM_SESSION_LOCK:
-        return str(_LASTFM_SESSION.get("sk") or "").strip()
-
-
-def lastfm_username() -> str:
-    with _LASTFM_SESSION_LOCK:
-        return str(_LASTFM_SESSION.get("username") or "").strip()
-
-
-def _lastfm_sign(params: Dict[str, Any]) -> str:
-    # Per Last.fm auth spec: sort params by name, concat <name><value>, exclude format/callback, append secret, md5.
-    items = []
-    for k, v in (params or {}).items():
-        if k in ("format", "callback"):
-            continue
-        items.append((str(k), _lastfm_param_str(v)))
-    items.sort(key=lambda kv: kv[0])
-    s = "".join([k + v for k, v in items]) + (LASTFM_API_SECRET or "")
-    return _md5_hex(s)
-
-
-def _lastfm_api_post(method: str, params: Dict[str, Any], require_auth: bool = True) -> Dict[str, Any]:
-    if not (LASTFM_API_KEY or "").strip() or not (LASTFM_API_SECRET or "").strip():
-        raise RuntimeError("Last.fm API key/secret not configured")
-
-    base: Dict[str, Any] = {"method": method, "api_key": (LASTFM_API_KEY or "").strip(), "format": "json"}
-    if params:
-        base.update(params)
-
-    if require_auth:
-        sk = lastfm_session_key()
-        if not sk:
-            raise RuntimeError("Last.fm session key not configured")
-        base["sk"] = sk
-
-    base["api_sig"] = _lastfm_sign(base)
-
-    r = requests.post(
-        LASTFM_API_ROOT,
-        data={k: _lastfm_param_str(v) for k, v in base.items()},
-        timeout=LASTFM_REQUEST_TIMEOUT_SECONDS,
-    )
-    try:
-        js = r.json()
-    except Exception:
-        js = {}
-    if isinstance(js, dict) and js.get("error"):
-        raise RuntimeError(str(js.get("message") or "Last.fm API error"))
-    return js if isinstance(js, dict) else {}
-
-
-
-def _lastfm_api_get(method: str, params: Optional[Dict[str, Any]] = None, require_auth: bool = False) -> Dict[str, Any]:
-    # Some Last.fm methods are typically called via GET. This helper mirrors _lastfm_api_post.
-    if not (LASTFM_API_KEY or "").strip() or not (LASTFM_API_SECRET or "").strip():
-        raise RuntimeError("Last.fm API key/secret not configured")
-
-    base: Dict[str, Any] = {"method": method, "api_key": (LASTFM_API_KEY or "").strip(), "format": "json"}
-    if params:
-        base.update(params)
-
-    if require_auth:
-        sk = lastfm_session_key()
-        if not sk:
-            raise RuntimeError("Last.fm session key not configured")
-        base["sk"] = sk
-
-    # Only sign if we have a secret; keep consistent with authspec rules.
-    base["api_sig"] = _lastfm_sign(base)
-
-    r = requests.get(
-        LASTFM_API_ROOT,
-        params={k: _lastfm_param_str(v) for k, v in base.items()},
-        timeout=LASTFM_REQUEST_TIMEOUT_SECONDS,
-    )
-    try:
-        js = r.json()
-    except Exception:
-        js = {}
-    if isinstance(js, dict) and js.get("error"):
-        raise RuntimeError(str(js.get("message") or "Last.fm API error"))
-    return js if isinstance(js, dict) else {}
-
-
-def _lastfm_load_session_cache() -> None:
-    global _LASTFM_SESSION_CACHE_PATH
-    with _LASTFM_SESSION_LOCK:
-        _LASTFM_SESSION["sk"] = ""
-        _LASTFM_SESSION["username"] = ""
-        _LASTFM_SESSION["ts"] = 0
-    if not _LASTFM_SESSION_CACHE_PATH:
-        return
-    try:
-        if os.path.isfile(_LASTFM_SESSION_CACHE_PATH):
-            with open(_LASTFM_SESSION_CACHE_PATH, "r", encoding="utf-8") as f:
-                js = json.load(f) or {}
-            with _LASTFM_SESSION_LOCK:
-                _LASTFM_SESSION["sk"] = str(js.get("sk") or "").strip()
-                _LASTFM_SESSION["username"] = str(js.get("username") or "").strip()
-                _LASTFM_SESSION["ts"] = int(js.get("ts") or 0)
-    except Exception:
-        pass
-
-
-def _lastfm_save_session_cache(sk: str, username: str = "") -> None:
-    global _LASTFM_SESSION_CACHE_PATH
-    if not _LASTFM_SESSION_CACHE_PATH:
-        return
-    try:
-        js = {"sk": (sk or "").strip(), "username": (username or "").strip(), "ts": int(time.time())}
-        with open(_LASTFM_SESSION_CACHE_PATH, "w", encoding="utf-8") as f:
-            json.dump(js, f, indent=2)
-        with _LASTFM_SESSION_LOCK:
-            _LASTFM_SESSION.update(js)
-    except Exception:
-        pass
-
-
-def lastfm_auth_start() -> Dict[str, Any]:
-    # Desktop auth flow: auth.getToken + user approves in browser.
-    # Docs: https://www.last.fm/api/authspec
-    js = _lastfm_api_post("auth.getToken", {}, require_auth=False)
-    token = ""
-    try:
-        token = str(((js.get("token") or {}).get("#text") if isinstance(js.get("token"), dict) else js.get("token")) or "").strip()
-    except Exception:
-        token = str(js.get("token") or "").strip()
-    if not token:
-        raise RuntimeError("Could not get Last.fm token")
-    auth_url = f"https://www.last.fm/api/auth/?api_key={quote((LASTFM_API_KEY or '').strip())}&token={quote(token)}"
-    cb = (LASTFM_CALLBACK_URL or "").strip()
-    if cb:
-        auth_url += f"&cb={quote(cb, safe='')}"
-    return {"token": token, "auth_url": auth_url}
-
-
-def lastfm_auth_finish(token: str) -> Dict[str, Any]:
-    token = (token or "").strip()
-    if not token:
-        raise RuntimeError("Missing token")
-    js = _lastfm_api_post("auth.getSession", {"token": token}, require_auth=False)
-    sess = js.get("session") if isinstance(js, dict) else None
-    if not isinstance(sess, dict):
-        raise RuntimeError("Invalid session response")
-    sk = str(sess.get("key") or "").strip()
-    name = str(sess.get("name") or "").strip()
-    if not sk:
-        raise RuntimeError("Missing session key")
-    _lastfm_save_session_cache(sk, name)
-    # Best-effort: pull loved tracks so UI can show â™¥ immediately for existing likes.
-    _lastfm_async(lastfm_sync_loved_from_remote, name)
-    return {"sk": sk, "username": name}
-
-
-
-def lastfm_sync_loved_from_remote(username: str = "", max_pages: int = 20, limit: int = 200) -> int:
-    # Fetch the user's loved tracks from Last.fm and cache them locally.
-    # This allows fast loved lookups without hitting Last.fm for every track.
-    user = (username or "").strip() or lastfm_username()
-    if not user:
-        return 0
-
-    max_pages_i = int(max(1, max_pages))
-    limit_i = int(min(200, max(10, limit)))
-
-    page = 1
-    seen = 0
-    total_pages = None
-
-    while page <= max_pages_i and (total_pages is None or page <= total_pages):
-        js = _lastfm_api_get("user.getLovedTracks", {"user": user, "limit": str(limit_i), "page": str(page)}, require_auth=False)
-        loved = js.get("lovedtracks") if isinstance(js, dict) else None
-        if not isinstance(loved, dict):
-            break
-
-        # totalPages lives under @attr in most responses
-        if total_pages is None:
-            try:
-                attr = loved.get("@attr") if isinstance(loved.get("@attr"), dict) else {}
-                total_pages = int(attr.get("totalPages") or 0) or None
-            except Exception:
-                total_pages = None
-
-        tracks_obj = loved.get("track")
-        tracks_list: List[dict] = []
-        if isinstance(tracks_obj, list):
-            tracks_list = tracks_obj
-        elif isinstance(tracks_obj, dict):
-            tracks_list = [tracks_obj]
-        else:
-            tracks_list = []
-
-        if not tracks_list:
-            break
-
-        with _LASTFM_LOVED_LOCK:
-            db = _LASTFM_LOVED.get("tracks") or {}
-            for tr in tracks_list:
-                try:
-                    title = str(tr.get("name") or "").strip()
-                    artist_obj = tr.get("artist")
-                    artist = ""
-                    if isinstance(artist_obj, dict):
-                        artist = str(artist_obj.get("name") or artist_obj.get("#text") or "").strip()
-                    else:
-                        artist = str(artist_obj or "").strip()
-                    if not artist or not title:
-                        continue
-                    # Store album-blank key for broad matching
-                    k = _lastfm_track_key(artist, title, "")
-                    if k.strip():
-                        db[k] = 1
-                        seen += 1
-                except Exception:
-                    continue
-            _LASTFM_LOVED["tracks"] = db
-
-        page += 1
-
-    if seen > 0:
-        _lastfm_loved_save()
-    return seen
-
-
 def _lastfm_track_key(artist: str, title: str, album: str = "") -> str:
     a = (artist or "").strip().lower()
     t = (title or "").strip().lower()
     b = (album or "").strip().lower()
     return a + "\n" + t + "\n" + b
-
-
-def _lastfm_loved_load() -> None:
-    global _LASTFM_LOVED_DB_PATH
-    with _LASTFM_LOVED_LOCK:
-        _LASTFM_LOVED["version"] = 1
-        _LASTFM_LOVED["updated"] = 0
-        _LASTFM_LOVED["tracks"] = {}
-    if not _LASTFM_LOVED_DB_PATH:
-        return
-    try:
-        if os.path.isfile(_LASTFM_LOVED_DB_PATH):
-            with open(_LASTFM_LOVED_DB_PATH, "r", encoding="utf-8") as f:
-                js = json.load(f) or {}
-            if isinstance(js, dict) and isinstance(js.get("tracks"), dict):
-                with _LASTFM_LOVED_LOCK:
-                    _LASTFM_LOVED["version"] = int(js.get("version") or 1)
-                    _LASTFM_LOVED["updated"] = int(js.get("updated") or 0)
-                    _LASTFM_LOVED["tracks"] = dict(js.get("tracks") or {})
-    except Exception:
-        pass
-
-
-def _lastfm_loved_save() -> None:
-    global _LASTFM_LOVED_DB_PATH
-    if not _LASTFM_LOVED_DB_PATH:
-        return
-    try:
-        with _LASTFM_LOVED_LOCK:
-            js = {"version": int(_LASTFM_LOVED.get("version") or 1), "updated": int(time.time()), "tracks": dict(_LASTFM_LOVED.get("tracks") or {})}
-        with open(_LASTFM_LOVED_DB_PATH, "w", encoding="utf-8") as f:
-            json.dump(js, f, indent=2)
-        with _LASTFM_LOVED_LOCK:
-            _LASTFM_LOVED["updated"] = int(js.get("updated") or 0)
-    except Exception:
-        pass
-
-
-def lastfm_is_loved(artist: str, title: str, album: str = "") -> bool:
-    # Check exact match first, then fallback to album-blank key so remote loved tracks
-    # (which often don't include album) still show as loved.
-    k = _lastfm_track_key(artist, title, album)
-    if not k.strip():
-        return False
-    k2 = _lastfm_track_key(artist, title, "")
-    with _LASTFM_LOVED_LOCK:
-        tracks = _LASTFM_LOVED.get("tracks") or {}
-        return bool(tracks.get(k) or tracks.get(k2))
-
-
-def lastfm_remote_is_loved(artist: str, title: str, username: str = "") -> Optional[bool]:
-    # Best-effort remote check for whether the user has loved this track.
-    # Uses track.getInfo with username; returns True/False on success, or None on failure.
-    a = (artist or "").strip()
-    t = (title or "").strip()
-    if not a or not t:
-        return None
-    user = (username or "").strip() or lastfm_username()
-    if not user:
-        return None
-    try:
-        js = _lastfm_api_get(
-            "track.getInfo",
-            {"artist": a, "track": t, "username": user, "autocorrect": "1"},
-            require_auth=False,
-        )
-        tr = js.get("track") if isinstance(js, dict) else None
-        if not isinstance(tr, dict):
-            return None
-        val = tr.get("userloved")
-        # Last.fm commonly returns "1" / "0" here.
-        if val is None:
-            return None
-        try:
-            return str(val).strip() == "1"
-        except Exception:
-            return None
-    except Exception:
-        return None
-
-
-def lastfm_set_loved_local(artist: str, title: str, album: str, loved: bool) -> bool:
-    # Store both album-specific and album-blank keys for better matching across sources.
-    k = _lastfm_track_key(artist, title, album)
-    k2 = _lastfm_track_key(artist, title, "")
-    if not k.strip():
-        return False
-    with _LASTFM_LOVED_LOCK:
-        tracks = _LASTFM_LOVED.get("tracks") or {}
-        if loved:
-            tracks[k] = 1
-            tracks[k2] = 1
-        else:
-            tracks.pop(k, None)
-            tracks.pop(k2, None)
-        _LASTFM_LOVED["tracks"] = tracks
-    _lastfm_loved_save()
-    return True
-
-
-def lastfm_love_track(artist: str, title: str) -> bool:
-    artist = (artist or "").strip()
-    title = (title or "").strip()
-    if not artist or not title:
-        return False
-    _lastfm_api_post("track.love", {"artist": artist, "track": title}, require_auth=True)
-    return True
-
-
-def lastfm_unlove_track(artist: str, title: str) -> bool:
-    artist = (artist or "").strip()
-    title = (title or "").strip()
-    if not artist or not title:
-        return False
-    _lastfm_api_post("track.unlove", {"artist": artist, "track": title}, require_auth=True)
-    return True
-
-
-def lastfm_update_now_playing(artist: str, title: str, album: str = "", duration: Optional[int] = None) -> bool:
-    artist = (artist or "").strip()
-    title = (title or "").strip()
-    album = (album or "").strip()
-    if not artist or not title:
-        return False
-    params: Dict[str, Any] = {"artist": artist, "track": title}
-    if album:
-        params["album"] = album
-    if duration and int(duration) > 0:
-        params["duration"] = str(int(duration))
-    _lastfm_api_post("track.updateNowPlaying", params, require_auth=True)
-    return True
-
-
-def lastfm_scrobble(artist: str, title: str, album: str = "", duration: Optional[int] = None, start_ts: Optional[int] = None) -> bool:
-    artist = (artist or "").strip()
-    title = (title or "").strip()
-    album = (album or "").strip()
-    if not artist or not title:
-        return False
-    ts = int(start_ts) if start_ts else int(time.time())
-    params: Dict[str, Any] = {"artist[0]": artist, "track[0]": title, "timestamp[0]": str(ts)}
-    if album:
-        params["album[0]"] = album
-    if duration and int(duration) > 0:
-        params["duration[0]"] = str(int(duration))
-    _lastfm_api_post("track.scrobble", params, require_auth=True)
-    return True
-
-
-def _lastfm_async(fn, *args, **kwargs) -> None:
-    if not lastfm_enabled():
-        return
-
-    def _run():
-        try:
-            fn(*args, **kwargs)
-        except Exception:
-            pass
-
-    th = threading.Thread(target=_run, daemon=True)
-    th.start()

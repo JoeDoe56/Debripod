@@ -1,10 +1,41 @@
-  function swapAudios(){
-    activeAudio = audioMain;
-    standbyAudio = null;
-  }
 
   function canMediaSession(){
-    return !!(navigator.mediaSession && window.MediaMetadata);
+    // Safari can expose Media Session controls before exposing the metadata
+    // constructor. Keep transport actions available in that partial API.
+    return !!(navigator.mediaSession && typeof navigator.mediaSession.setActionHandler === "function");
+  }
+
+  function mediaSessionGaplessSnapshot(){
+    try{
+      return typeof gaplessPlaybackSnapshot === "function" ? gaplessPlaybackSnapshot() : null;
+    }catch(e){ return null; }
+  }
+
+  function mediaSessionCurrentMedia(){
+    return isVideoActive() ? npVideo : activeAudio;
+  }
+
+  function mediaSessionPositionState(){
+    const snap = mediaSessionGaplessSnapshot();
+    const media = mediaSessionCurrentMedia();
+    const duration = snap ? Number(snap.duration || 0) : Number(media && media.duration || 0);
+    const position = snap ? Number(snap.position || 0) : Number(media && media.currentTime || 0);
+    const rate = snap ? Number(snap.playbackRate || 1) : Number(media && media.playbackRate || 1);
+    return {media, duration, position, rate};
+  }
+
+  function mediaSessionSeekTo(position){
+    const current = mediaSessionPositionState();
+    if(!(current.duration > 0) || !isFinite(current.duration)) return;
+    const target = Math.max(0, Math.min(current.duration, Number(position) || 0));
+    try{
+      const snap = mediaSessionGaplessSnapshot();
+      const api = (typeof gaplessAudioApi === "function") ? gaplessAudioApi() : (window.DebriPod && DebriPod.gaplessAudio);
+      if(snap && api && typeof api.seek === "function") api.seek(target);
+      else if(current.media) current.media.currentTime = target;
+    }catch(e){}
+    try{ syncMediaSessionPosition(); }catch(e){}
+    try{ if(typeof updateGaplessUi === "function") updateGaplessUi(); }catch(e){}
   }
 
   function ensurePlaybackAudioSession(){
@@ -15,18 +46,16 @@
     }catch(e){}
   }
 
-  function mediaSessionHasPrev(){
-    try{
-      if(isVideoActive()) return !!(Array.isArray(state.videoPlaylist) && state.videoPlaylist.length > 1 && prevVideoIndexPeek() !== null);
-      return !!(Array.isArray(state.playlist) && state.playlist.length > 1 && prevIndexPeek() !== null);
-    }catch(e){ return false; }
-  }
 
-  function mediaSessionHasNext(){
+
+  let lastPositionSet = null;
+  let lastHandlerTarget = null;
+  let handlersRegistered = false;
+  function mediaSessionNow(){
     try{
-      if(isVideoActive()) return !!(Array.isArray(state.videoPlaylist) && state.videoPlaylist.length > 1 && nextVideoIndexPeek() !== null);
-      return !!(Array.isArray(state.playlist) && state.playlist.length > 1 && nextIndexPeek() !== null);
-    }catch(e){ return false; }
+      if(typeof performance !== "undefined" && performance && typeof performance.now === "function") return performance.now();
+    }catch(e){}
+    return Date.now();
   }
 
   function syncMediaSessionPosition(){
@@ -34,32 +63,56 @@
     const ms = navigator.mediaSession;
     if(!ms || typeof ms.setPositionState !== "function") return;
     try{
-      const m = isVideoActive() ? npVideo : activeAudio;
-      if(!m) return;
-      const d = Number(m.duration || 0);
-      const t = Number(m.currentTime || 0);
-      const rate = Number(m.playbackRate || 1) || 1;
+      const current = mediaSessionPositionState();
+      const d = current.duration;
+      const t = current.position;
+      const rate = current.rate || 1;
       if(!(d > 0) || !isFinite(d) || !isFinite(t) || !isFinite(rate)) return;
+      const pos = Math.max(0, Math.min(t, d));
+      const now = mediaSessionNow();
+      const last = lastPositionSet;
+      if(last && last.duration === d && last.rate === rate && now - last.at < 1000){
+        const expected = last.position + ((now - last.at) / 1000) * rate;
+        if(Math.abs(pos - expected) < 0.75) return;
+      }
       ms.setPositionState({
         duration: d,
         playbackRate: rate,
-        position: Math.max(0, Math.min(t, d))
+        position: pos
       });
+      lastPositionSet = {duration: d, rate: rate, position: pos, at: now};
     }catch(e){}
   }
 
   function updateMediaSession(meta){
     if(!canMediaSession()) return;
+    const normalized = typeof normalizePlaybackMetadata === "function"
+      ? normalizePlaybackMetadata(meta || {}, meta || {}, meta && meta.label)
+      : (meta || {});
     try{
+      const artwork = normalized.art ? [{
+        src: typeof playbackArtworkUrl === "function" ? playbackArtworkUrl(normalized.art) : normalized.art,
+        sizes: "512x512"
+      }] : [];
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: meta.title || "",
-        artist: meta.artist || "",
-        album: meta.album || "",
-        artwork: meta.art ? [{src: meta.art, sizes: "400x400", type: "image/jpeg"}] : []
+        title: normalized.title || normalized.label || "Track",
+        artist: normalized.artist || "",
+        album: normalized.album || "",
+        artwork: artwork
       });
     }catch(e){}
     try{ syncMediaSessionControls(); }catch(e){}
     try{ syncMediaSessionPosition(); }catch(e){}
+  }
+
+  // The OS track buttons run the same previous/next action as the keyboard and wheel (control-dispatcher).
+  function runTrackAction(name){
+    try{
+      const dispatcher = window.DebriPod && DebriPod.controlDispatcher;
+      if(dispatcher && typeof dispatcher.execute === "function"){ Promise.resolve(dispatcher.execute(name)).catch(()=>{}); return; }
+      const queue = window.DebriPod && DebriPod.playbackQueue;
+      if(queue && typeof queue[name] === "function") queue[name]();
+    }catch(e){}
   }
 
   function setMediaActionHandler(name, handler){
@@ -67,12 +120,46 @@
     try{ navigator.mediaSession.setActionHandler(name, handler); }catch(e){}
   }
 
-  function syncMediaSessionControls(){
+  // Transport intent, not the element's paused flag: a pause ramp keeps the element playing for 260 ms,
+  // and a resume leaves it paused until play() settles. Without a transport, the element decides.
+  function mediaSessionIntentPaused(media){
+    try{
+      const transport = window.DebriPod && DebriPod.playbackTransport;
+      if(transport && typeof transport.isPaused === "function" && media) return !!transport.isPaused(media);
+    }catch(e){}
+    return !media || !!media.paused;
+  }
+
+  // The gapless feed emits play/pause only to its own listeners, so the OS state must subscribe once per feed element.
+  const gaplessSyncBound = new WeakSet();
+  function bindGaplessPlaybackEvents(target){
+    if(!target || !target.__gapless || typeof target.addEventListener !== "function" || gaplessSyncBound.has(target)) return;
+    gaplessSyncBound.add(target);
+    try{
+      target.addEventListener("play", ()=>syncMediaSessionPlaybackState());
+      target.addEventListener("pause", ()=>syncMediaSessionPlaybackState());
+    }catch(e){}
+  }
+
+  function syncMediaSessionPlaybackState(){
     if(!canMediaSession()) return;
     const ms = navigator.mediaSession;
+    const target = (typeof isVideoActive === "function" && isVideoActive()) ? npVideo : activeAudio;
     try{
-      ms.playbackState = ((isVideoActive() ? npVideo : activeAudio) && !(isVideoActive() ? npVideo : activeAudio).paused) ? "playing" : "paused";
+      const state = mediaSessionIntentPaused(target) ? "paused" : "playing";
+      if(ms.playbackState !== state) ms.playbackState = state;
     }catch(e){}
+  }
+
+  function syncMediaSessionControls(){
+    if(!canMediaSession()) return;
+    // Runs at load, before library-browser.js defines isVideoActive.
+    const target = (typeof isVideoActive === "function" && isVideoActive()) ? npVideo : activeAudio;
+    syncMediaSessionPlaybackState();
+    bindGaplessPlaybackEvents(target);
+    if(handlersRegistered && target === lastHandlerTarget) return;
+    handlersRegistered = true;
+    lastHandlerTarget = target;
     setMediaActionHandler("play", ()=>{
       try{ ensurePlaybackAudioSession(); }catch(e){}
       try{
@@ -83,47 +170,55 @@
           return;
         }
       }catch(e){}
+      const transport = window.DebriPod && DebriPod.playbackTransport;
+      const currentMedia = mediaSessionCurrentMedia();
+      if(transport && transport.resume(currentMedia)){ syncMediaSessionPlaybackState(); return; }
       if(isVideoActive()){
+        try{ preparePlaybackMediaAudio(npVideo); }catch(e){}
+        try{ unlockPlaybackMediaAudio(); }catch(e){}
         try{ npVideo.play().catch(()=>{}); }catch(e){}
         return;
       }
       try{ if(standbyAudio && !standbyAudio.paused) standbyAudio.pause(); }catch(e){}
       try{ enforceSingleAudio(); }catch(e){}
+      try{ preparePlaybackMediaAudio(activeAudio); }catch(e){}
+      try{ unlockPlaybackMediaAudio(); }catch(e){}
       try{ activeAudio.play().catch(()=>{}); }catch(e){}
     });
     setMediaActionHandler("pause", ()=>{
       try{
         const m = isVideoActive() ? npVideo : activeAudio;
+        if(typeof cancelVisualizerTrackTransition === "function") cancelVisualizerTrackTransition();
+        const transport = window.DebriPod && DebriPod.playbackTransport;
+        if(transport && transport.pause(m)){ syncMediaSessionPlaybackState(); return; }
         if(m) m.pause();
       }catch(e){}
     });
     setMediaActionHandler("stop", ()=>{
       try{
         const m = isVideoActive() ? npVideo : activeAudio;
+        if(typeof cancelVisualizerTrackTransition === "function") cancelVisualizerTrackTransition();
+        const transport = window.DebriPod && DebriPod.playbackTransport;
+        if(transport && transport.pause(m)){ syncMediaSessionPlaybackState(); return; }
         if(m) m.pause();
       }catch(e){}
     });
+    // iOS shows skip -10/+10 buttons whenever these are set. Clear them so the track buttons show.
     setMediaActionHandler("seekbackward", null);
     setMediaActionHandler("seekforward", null);
-    setMediaActionHandler("seekto", null);
-    setMediaActionHandler("previoustrack", mediaSessionHasPrev() ? ()=>{
+    setMediaActionHandler("seekto", details=>{
+      if(details && Number.isFinite(Number(details.seekTime))) mediaSessionSeekTo(Number(details.seekTime));
+    });
+    setMediaActionHandler("previoustrack", ()=>{
       try{ ensurePlaybackAudioSession(); }catch(e){}
-      if(isVideoActive()){
-        try{ playVideoPrev(); }catch(e){}
-      }else{
-        try{ playPrev(); }catch(e){}
-      }
+      runTrackAction("previous");
       setTimeout(()=>{ try{ syncMediaSessionControls(); }catch(e){} }, 50);
-    } : null);
-    setMediaActionHandler("nexttrack", mediaSessionHasNext() ? ()=>{
+    });
+    setMediaActionHandler("nexttrack", ()=>{
       try{ ensurePlaybackAudioSession(); }catch(e){}
-      if(isVideoActive()){
-        try{ playVideoNext(); }catch(e){}
-      }else{
-        try{ playNext(); }catch(e){}
-      }
+      runTrackAction("next");
       setTimeout(()=>{ try{ syncMediaSessionControls(); }catch(e){} }, 50);
-    } : null);
+    });
   }
   syncMediaSessionControls();
 
@@ -162,94 +257,64 @@
     }catch(e){}
   }
 
-  async function lastfmGetLoved(meta){
-    if(!lastfmIsEnabled()) return;
-    try{
-      const a = encodeURIComponent((meta && meta.artist) ? meta.artist : "");
-      const t = encodeURIComponent((meta && meta.title) ? meta.title : "");
-      const b = encodeURIComponent((meta && meta.album) ? meta.album : "");
-      if(!a || !t) return;
-      const js = await apiGet("/api/lastfm/loved?artist=" + a + "&title=" + t + "&album=" + b);
-      if(js && js.ok){
-        lastfmState.loved = !!js.loved;
-        lastfmState.lovedKnown = true;
-        updateWheelLabels();
-      }
-    }catch(e){}
+  // Called by media-actions.js whenever the playing track's like status is read
+  // or changed.
+  function updateNowPlayingHeartState(liked){
+    lastfmState.loved = !!liked;
+    lastfmState.lovedKnown = true;
+    updateWheelLabels();
   }
 
-  async function lastfmToggleLoved(meta){
-    if(!lastfmIsEnabled()) return;
-    let prevKnown = false;
-    let prevLoved = false;
-    let havePrev = false;
-    try{
-      const artist = (meta && meta.artist) ? meta.artist : "";
-      const title = (meta && meta.title) ? meta.title : "";
-      const album = (meta && meta.album) ? meta.album : "";
-      if(!artist.trim() || !title.trim()) return;
-
-      prevKnown = !!lastfmState.lovedKnown;
-      prevLoved = !!lastfmState.loved;
-      havePrev = true;
-
-      // Optimistic flip so the UI responds immediately.
-      const optimistic = prevKnown ? (!prevLoved) : true;
-      lastfmState.loved = optimistic;
-      lastfmState.lovedKnown = true;
-      updateWheelLabels();
-
-      const res = await apiPost("/api/lastfm/toggle_loved", {artist: artist, title: title, album: album});
-      const js = (res && res.json) ? res.json : null;
-
-      if(res && res.ok && js && js.ok){
-        lastfmState.loved = !!js.loved;
-        lastfmState.lovedKnown = true;
-        updateWheelLabels();
-
-        // Reconcile after propagation and any metadata normalization differences.
-        setTimeout(()=>{ lastfmGetLoved(meta); }, 1500);
-      }else{
-        // Revert if server rejected.
-        lastfmState.loved = prevLoved;
-        lastfmState.lovedKnown = prevKnown;
-        updateWheelLabels();
-      }
-    }catch(e){
-      if(havePrev){
-        lastfmState.loved = prevLoved;
-        lastfmState.lovedKnown = prevKnown;
-        updateWheelLabels();
-      }
-    }
+  async function refreshNowPlayingHeart(){
+    const actions = window.DebriPod && DebriPod.mediaActions;
+    if(actions && actions.refreshNowPlayingLike) await actions.refreshNowPlayingLike();
   }
+
 
   // Server-side playback sync (Now Playing + History)
-  async function playbackPost(payload){
-    try{
-      if(payload && typeof payload === "object"){
+  var playbackWriteQueue = Promise.resolve();
+  function flushPlaybackWrites(){ return playbackWriteQueue; }
+
+  function playbackPost(payload){
+    const wire = Object.assign({}, payload || {});
+    const session = wire.session || state.playbackSession || {};
+    // History is a server-owned result, never an input to a playback update.
+    // Copy now: queued writes must not inherit a later track's session.
+    wire.session = {};
+    for(const key of ["queue", "queueIndex", "queueSessionId", "nav", "sourceView", "revision", "updatedAt"]){
+      if(session[key] != null) wire.session[key] = session[key];
+    }
+    const body = JSON.stringify(wire);
+    const bytes = typeof TextEncoder === "function" ? new TextEncoder().encode(body).length : body.length * 3;
+    const send = async()=>{
+      for(let attempt = 0; attempt < 2; attempt++){
         try{
-          payload.session = state.playbackSession || payload.session || null;
-          if(window.DebriPod && DebriPod.clientSync && DebriPod.clientSync.savePlaybackSession){
-            DebriPod.clientSync.savePlaybackSession(state.playbackSession);
+          const response = await fetch("/api/playback/update", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body, cache:"no-store", keepalive:bytes < 60000
+          });
+          if(response.ok === false) throw new Error("Playback update failed: " + response.status);
+          state.playbackSyncError = false;
+          return;
+        }catch(error){
+          if(attempt === 1){
+            state.playbackSyncError = true;
+            try{ console.warn("Playback history update failed", error); }catch(e){}
           }
-        }catch(e){}
+        }
       }
-      await fetch("/api/playback/update", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(payload || {}),
-        cache: "no-store",
-        keepalive: true
-      });
-    }catch(e){}
+    };
+    playbackWriteQueue = playbackWriteQueue.then(send, send);
+    return playbackWriteQueue;
   }
 
   async function syncPlaybackFromServer(){
     try{
+      await flushPlaybackWrites();
       const js = await apiGet("/api/playback/snapshot");
       state.serverNow = (js && js.now) ? js.now : null;
       state.serverRecent = (js && Array.isArray(js.recent)) ? js.recent : [];
+      state.serverMediaProgress = (js && js.media_progress && typeof js.media_progress === "object") ? js.media_progress : {};
       state.serverLoaded = true;
       try{
         if(typeof applyServerPlaybackSession === "function"){
@@ -271,72 +336,48 @@
     }
   }
 
-  function nowBadgeText(){
-    try{
-      if(isVideoActive()){
-        return (npVideo && !npVideo.paused) ? "playing" : "";
-      }
-      if(activeAudio && !activeAudio.paused){
-        return "playing";
-      }
-      if(state.serverNow && state.serverNow.playing){
-        return "playing";
-      }
-      return "";
-    }catch(e){
-      return "";
-    }
-  }
 
   function captureNavContext(){
-    const nav = {};
-    try{
-      if(state.root && state.root.id){
-        nav.root_id = state.root.id;
-        nav.root_name = state.root.name || "";
-      }
-      if(state.current && state.current.kind){
-        nav.kind = state.current.kind;
-        nav.label = state.current.label || "";
-        if(state.current.kind === "folder"){
-          nav.rel = state.current.rel || "";
-        }else if(state.current.kind === "metatop"){
-          // nothing extra
-        }else if(state.current.kind === "metalist"){
-          nav.level = state.current.level || "";
-          nav.value = state.current.value || "";
-        }
-      }
-      // if we're on now playing screen, try to use the last non-now view for better restore
-      if(nowPlaying && nowPlaying.style.display === "block" && state.history && state.history.length){
-        const v = state.history[state.history.length - 1];
-        if(v && v.kind){
-          nav.kind = v.kind;
-          nav.label = v.label || nav.label || "";
-          if(v.kind === "folder") nav.rel = v.rel || "";
-          if(v.kind === "metalist"){ nav.level = v.level || ""; nav.value = v.value || ""; }
-        }
-      }
-    }catch(e){}
+    const queue = window.DebriPod && window.DebriPod.playbackQueue;
+    if(queue && queue.isDispatching && queue.isDispatching() && state.nowNavContext) return state.nowNavContext;
+    const breadcrumb = typeof rememberedLibraryBreadcrumb === "function" ? rememberedLibraryBreadcrumb() : {current:state.current, root:state.root, history:state.history};
+    const current = breadcrumb.current || {};
+    const root = current.root || breadcrumb.root || {};
+    const describe = view=>({kind:view.kind || "", label:view.label || "", root_id:(view.root && view.root.id) || root.id || "", rel:view.rel || "", level:view.level || "", value:view.value || ""});
+    const nav = describe(current);
+    nav.root_name = root.name || "";
+    nav.history = (breadcrumb.history || []).filter(view=>view && ["roots","metatop","metalist","folder","folder_sources"].includes(view.kind)).map(describe);
     return nav;
   }
 
-  async function openNavContext(nav){
+  async function openNavContext(nav, options){
     try{
       if(!nav || !nav.root_id){
         return;
       }
       const cfg = await loadConfig();
-      const root = (cfg.roots || []).find(r => r.id === nav.root_id);
+      const roots = (cfg.roots || []).concat(cfg.aggregate_root ? [cfg.aggregate_root] : []);
+      const root = roots.find(r => r.id === nav.root_id);
       if(!root) return;
 
       state.root = root;
-      state.history = [];
-      state.current = null;
+      const opts = options || {};
+      showNowPlaying(false);
+      if(opts.history && Array.isArray(opts.history)) state.history = opts.history.slice();
+      else state.history = (Array.isArray(nav.history) ? nav.history : []).map(desc=>{
+        const parentRoot = roots.find(r=>r.id === desc.root_id) || root;
+        return Object.assign({}, desc, {root:parentRoot, load:async function(){
+          if(desc.kind === "metalist") return viewMetaList(parentRoot, desc.level, desc.value || "", desc.label, false);
+          if(desc.kind === "metatop") return viewMetaTop(parentRoot, false);
+          if(desc.kind === "folder") return viewFolder(parentRoot, desc.rel || "", desc.label, false);
+          if(desc.kind === "folder_sources") return viewFolderSources(false);
+          return showRoots();
+        }});
+      });
 
       if(nav.kind === "folder"){
         const rel = (nav.rel || "").trim();
-        if(rel){
+        if(rel && !state.history.length){
           const segs = rel.split("/");
           state.history.push(folderViewObj(root, "", ""));
           for(let i = 0; i < segs.length - 1; i++){
@@ -379,7 +420,6 @@
   }
 
   function lastfmOnTrack(meta){
-    if(!lastfmIsEnabled()) return;
     if(!meta) return;
     const k = lastfmTrackKey(meta);
     if(!k.trim()) return;
@@ -390,7 +430,7 @@
       lastfmState.sentScrobble = false;
       lastfmState.lovedKnown = false;
       lastfmState.loved = false;
-      lastfmGetLoved(meta);
+      refreshNowPlayingHeart();
     }
     lastfmState.meta = meta;
     const d0 = (meta.duration && isFinite(meta.duration)) ? meta.duration : 0;

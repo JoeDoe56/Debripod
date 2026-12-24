@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from logging.handlers import RotatingFileHandler
 import math
 import os
 import re
-import shutil
 import threading
 import time
 import uuid
@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..media_types import AUDIO_EXTS, VIDEO_EXTS
 from ..paths import cache_dir
-from ..utils import sanitize_filename, sanitize_folder_name
+from ..utils import sanitize_filename
 
 SOULSEEK_DOWNLOAD_DIR = ""
 SOULSEEK_SEARCH_IDLE_STOP_SEC = 0.0
@@ -21,8 +21,8 @@ SOULSEEK_SEARCH_HARD_MAX_SEC = 0.0
 TASKS: Dict[str, Any] = {}
 TASKS_LOCK = threading.Lock()
 SOULSEEK_ENQUEUE_SEMAPHORE = asyncio.Semaphore(3)
-_SLSK_SESS_LOCK = threading.Lock()
-_SLSK_SESSIONS: Dict[str, Dict[str, Any]] = {}
+_SLSK_PORT_LOCK = threading.Lock()
+_SLSK_RESERVED_PORTS: Dict[int, str] = {}
 
 
 def _missing_task(_task_id: str) -> Any:
@@ -71,146 +71,107 @@ def configure_soulseek_module(
     _set_file_control = set_file_control_func
     _get_file_control = get_file_control_func
 
-def _slsk_gc_sessions(max_keep: int = 20) -> None:
-    with _SLSK_SESS_LOCK:
-        if len(_SLSK_SESSIONS) <= max_keep:
+
+class SoulseekSearchSessions:
+    """Runtime-owned live Soulseek search state."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sessions: Dict[str, Dict[str, Any]] = {}
+
+    def _gc_locked(self, max_keep: int = 20) -> None:
+        if len(self._sessions) <= max_keep:
             return
-        # Drop oldest done sessions first
-        items = list(_SLSK_SESSIONS.items())
-        items.sort(key=lambda kv: float(kv[1].get("created") or 0.0))
-        for sid, sess in items:
-            if len(_SLSK_SESSIONS) <= max_keep:
+        for sid, session in sorted(self._sessions.items(), key=lambda item: float(item[1].get("created") or 0.0)):
+            if len(self._sessions) <= max_keep:
                 break
-            if sess.get("done"):
-                _SLSK_SESSIONS.pop(sid, None)
+            if session.get("done"):
+                self._sessions.pop(sid, None)
 
-def _slsk_session_create(cache_key: str, q: str) -> str:
-    sid = uuid.uuid4().hex
-    with _SLSK_SESS_LOCK:
-        _slsk_gc_sessions()
-        _SLSK_SESSIONS[sid] = {
-            "id": sid,
-            "cache_key": cache_key,
-            "q": q,
-            "created": time.time(),
-            "rev": 0,
-            "done": False,
-            "error": "",
-            "items": {},
-            "user_speed": {},
-            "file_count": 0,
-            "dir_count": 0,
-            "last_touch": time.time(),
-        }
-    return sid
-
-def _slsk_session_touch(sid: str) -> None:
-    with _SLSK_SESS_LOCK:
-        s = _SLSK_SESSIONS.get(sid)
-        if s:
-            s["last_touch"] = time.time()
-
-def _slsk_session_add_items(session_id: str, items: List[Dict[str, Any]]) -> None:
-    if not items:
-        return
-    with _SLSK_SESS_LOCK:
-        s = _SLSK_SESSIONS.get(session_id)
-        if not s or s.get("done"):
-            return
-        store = s.get("items")
-        if not isinstance(store, dict):
-            store = {}
-            s["items"] = store
-        user_speed = s.get("user_speed")
-        if not isinstance(user_speed, dict):
-            user_speed = {}
-            s["user_speed"] = user_speed
-
-        new_any = False
-        for it in items:
-            user = (it.get("user") or "").strip()
-            rp = str(it.get("remote_path") or "")
-            if not user or not rp:
-                continue
-            rp_norm = _slsk_norm_remote_path(rp)
-            parts = rp_norm.split("\\")
-            fname = parts[-1] if parts else rp_norm
-            directory = "\\".join(parts[:-1]) if len(parts) > 1 else ""
-            key = user + "|" + rp_norm
-            if key in store:
-                continue
-            kind, ext, br, bd, sr, dur, vbr, codec = _slsk_guess_kind_ext_attrs(fname, it)
-            try:
-                size = int(it.get("size") or 0)
-            except Exception:
-                size = 0
-            try:
-                speed = int(it.get("speed") or 0)
-            except Exception:
-                speed = 0
-
-            store[key] = {
-                "user": user,
-                "directory": directory,
-                "name": fname,
-                "remote_path": rp_norm,
-                "size": size,
-                "ext": ext,
-                "kind": kind,
-                "bitrate": br,
-                "bit_depth": bd,
-                "sample_rate": sr,
-                "duration": dur,
-                "vbr": vbr,
-                "codec": codec,
-                "speed": speed,
+    def create(self, cache_key: str, query: str) -> str:
+        sid = uuid.uuid4().hex
+        now = time.time()
+        with self._lock:
+            self._gc_locked()
+            self._sessions[sid] = {
+                "id": sid, "cache_key": cache_key, "q": query, "created": now,
+                "rev": 0, "done": False, "error": "", "items": {}, "user_speed": {},
+                "file_count": 0, "dir_count": 0, "last_touch": now,
             }
-            if speed and (user_speed.get(user, 0) < speed):
-                user_speed[user] = speed
-            new_any = True
+        return sid
 
-        if new_any:
-            # Recompute counts
-            file_count = len(store)
-            dirs = set()
-            for v in store.values():
-                dirs.add((v.get("user") or "", v.get("directory") or ""))
-            s["file_count"] = int(file_count)
-            s["dir_count"] = int(len(dirs))
-            s["rev"] = int(s.get("rev") or 0) + 1
-            s["last_touch"] = time.time()
+    def touch(self, session_id: str) -> None:
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if session:
+                session["last_touch"] = time.time()
 
-def _slsk_session_mark_done(session_id: str, error: str = "") -> None:
-    with _SLSK_SESS_LOCK:
-        s = _SLSK_SESSIONS.get(session_id)
-        if not s:
+    def add_items(self, session_id: str, items: List[Dict[str, Any]]) -> None:
+        if not items:
             return
-        if s.get("done"):
-            return
-        s["done"] = True
-        s["error"] = str(error or "")
-        s["rev"] = int(s.get("rev") or 0) + 1
-        s["last_touch"] = time.time()
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if not session or session.get("done"):
+                return
+            store = session.setdefault("items", {})
+            speeds = session.setdefault("user_speed", {})
+            changed = False
+            for item in items:
+                user = str(item.get("user") or "").strip()
+                remote_path = _slsk_norm_remote_path(str(item.get("remote_path") or ""))
+                if not user or not remote_path:
+                    continue
+                key = user + "|" + remote_path
+                if key in store:
+                    continue
+                name = remote_path.rsplit("\\", 1)[-1]
+                directory = remote_path.rsplit("\\", 1)[0] if "\\" in remote_path else ""
+                kind, ext, br, bd, sr, dur, vbr, codec = _slsk_guess_kind_ext_attrs(name, item)
+                try:
+                    size = int(item.get("size") or 0)
+                except Exception:
+                    size = 0
+                try:
+                    speed = int(item.get("speed") or 0)
+                except Exception:
+                    speed = 0
+                store[key] = {
+                    "user": user, "directory": directory, "name": name, "remote_path": remote_path,
+                    "size": size, "ext": ext, "kind": kind, "bitrate": br, "bit_depth": bd,
+                    "sample_rate": sr, "duration": dur, "vbr": vbr, "codec": codec, "speed": speed,
+                }
+                if speed > int(speeds.get(user) or 0):
+                    speeds[user] = speed
+                changed = True
+            if changed:
+                session["file_count"] = len(store)
+                session["dir_count"] = len({(item.get("user") or "", item.get("directory") or "") for item in store.values()})
+                session["rev"] = int(session.get("rev") or 0) + 1
+                session["last_touch"] = time.time()
 
-def _slsk_session_snapshot(session_id: str) -> Optional[Dict[str, Any]]:
-    with _SLSK_SESS_LOCK:
-        s = _SLSK_SESSIONS.get(session_id)
-        if not s:
-            return None
-        # Lightweight copy
-        return {
-            "id": s.get("id") or "",
-            "cache_key": s.get("cache_key") or "",
-            "q": s.get("q") or "",
-            "created": float(s.get("created") or 0.0),
-            "rev": int(s.get("rev") or 0),
-            "done": bool(s.get("done")),
-            "error": s.get("error") or "",
-            "file_count": int(s.get("file_count") or 0),
-            "dir_count": int(s.get("dir_count") or 0),
-            "items": dict(s.get("items") or {}),
-            "user_speed": dict(s.get("user_speed") or {}),
-        }
+    def mark_done(self, session_id: str, error: str = "") -> None:
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if not session or session.get("done"):
+                return
+            session["done"] = True
+            session["error"] = str(error or "")
+            session["rev"] = int(session.get("rev") or 0) + 1
+            session["last_touch"] = time.time()
+
+    def snapshot(self, session_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if not session:
+                return None
+            return {
+                "id": session.get("id") or "", "cache_key": session.get("cache_key") or "",
+                "q": session.get("q") or "", "created": float(session.get("created") or 0.0),
+                "rev": int(session.get("rev") or 0), "done": bool(session.get("done")),
+                "error": session.get("error") or "", "file_count": int(session.get("file_count") or 0),
+                "dir_count": int(session.get("dir_count") or 0), "items": dict(session.get("items") or {}),
+                "user_speed": dict(session.get("user_speed") or {}),
+            }
 
 def _slsk_download_state_priority(state: str) -> int:
     s = _slsk_clean_state_token(state)
@@ -223,7 +184,7 @@ def _slsk_download_state_priority(state: str) -> int:
     return 0
 
 
-def _slsk_lookup_download_state(user: str, remote_path: str) -> Dict[str, Any]:
+def _slsk_lookup_download_state(user: str, remote_path: str, owner_user_id: str = "") -> Dict[str, Any]:
     user_s = str(user or "").strip()
     rp_norm = _slsk_norm_remote_path(remote_path or "")
     if not user_s or not rp_norm:
@@ -236,6 +197,8 @@ def _slsk_lookup_download_state(user: str, remote_path: str) -> Dict[str, Any]:
 
     for t in tasks:
         if (getattr(t, "source", "") or "").lower() != "soulseek":
+            continue
+        if owner_user_id and str(getattr(t, "owner_user_id", "") or "") != str(owner_user_id):
             continue
         for f in list(getattr(t, "slsk_files", []) or []):
             try:
@@ -266,16 +229,16 @@ def _slsk_lookup_download_state(user: str, remote_path: str) -> Dict[str, Any]:
     return best
 
 
-def _slsk_annotate_file_with_download_state(file_obj: Dict[str, Any], user: str) -> Dict[str, Any]:
+def _slsk_annotate_file_with_download_state(file_obj: Dict[str, Any], user: str, owner_user_id: str = "") -> Dict[str, Any]:
     if not isinstance(file_obj, dict):
         return file_obj
-    info = _slsk_lookup_download_state(user, str(file_obj.get("remote_path") or ""))
+    info = _slsk_lookup_download_state(user, str(file_obj.get("remote_path") or ""), owner_user_id)
     if info:
         file_obj.update(info)
     return file_obj
 
 
-def _slsk_group_snapshot_to_users(snap: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _slsk_group_snapshot_to_users(snap: Dict[str, Any], owner_user_id: str = "") -> List[Dict[str, Any]]:
     store = snap.get("items") or {}
     user_speed = snap.get("user_speed") or {}
     users: Dict[str, Dict[str, Any]] = {}
@@ -308,7 +271,7 @@ def _slsk_group_snapshot_to_users(snap: Dict[str, Any]) -> List[Dict[str, Any]]:
             "vbr": v.get("vbr"),
             "codec": v.get("codec") or "",
         }
-        fobj = _slsk_annotate_file_with_download_state(fobj, user)
+        fobj = _slsk_annotate_file_with_download_state(fobj, user, owner_user_id)
         dd["files"].append(fobj)
         dd["total_size"] = int(dd.get("total_size") or 0) + int(fobj.get("size") or 0)
         u["total_files"] = int(u.get("total_files") or 0) + 1
@@ -358,25 +321,16 @@ def _slsk_safe_remote_parts(p: str) -> List[str]:
     return [x for x in out if x]
 
 
-def _slsk_local_path(download_dir: str, remote_path: str) -> str:
-    parts = _slsk_safe_remote_parts(remote_path)
-    base = os.path.realpath(os.path.abspath(download_dir))
-    candidate = os.path.realpath(os.path.abspath(os.path.join(base, *parts))) if parts else base
-    try:
-        if os.path.commonpath([base, candidate]) != base:
-            return base
-    except Exception:
-        return base
-    return candidate
-
-
 def soulseek_log_file_path() -> str:
     # Keeps Soulseek (aioslsk) logs out of the terminal; written to a dedicated file.
-    return os.path.join(cache_dir(), "soulseek_aioslsk.log")
+    return os.path.join(cache_dir(), "incoming", "soulseek_aioslsk.log")
 
 
-def soulseek_incoming_dir() -> str:
-    return os.path.join(SOULSEEK_DOWNLOAD_DIR, "_incoming")
+def soulseek_incoming_dir(user_id: str = "") -> str:
+    clean_user_id = sanitize_filename(str(user_id or "").strip())
+    if clean_user_id:
+        return os.path.join(cache_dir(), "incoming", "soulseek", clean_user_id)
+    return os.path.join(cache_dir(), "incoming", "soulseek")
 
 
 def _slsk_sanitized_dir_name(remote_directory: str) -> str:
@@ -384,10 +338,6 @@ def _slsk_sanitized_dir_name(remote_directory: str) -> str:
     base = d.split("\\")[-1].strip() if d else ""
     base = sanitize_filename(base) if base else ""
     return base or "soulseek"
-
-
-def _slsk_task_download_dir(remote_directory: str) -> str:
-    return os.path.join(SOULSEEK_DOWNLOAD_DIR, _slsk_sanitized_dir_name(remote_directory))
 
 
 def _slsk_relative_under_directory(remote_directory: str, remote_path: str) -> str:
@@ -506,7 +456,7 @@ def _slsk_collect_browse_items(obj: Any, user: str = "", base_dir: str = "", _se
     return items
 
 
-def _slsk_group_items_to_dirs(user: str, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _slsk_group_items_to_dirs(user: str, items: List[Dict[str, Any]], owner_user_id: str = "") -> List[Dict[str, Any]]:
     dirs: Dict[str, Dict[str, Any]] = {}
     seen: set = set()
     for it in (items or []):
@@ -537,7 +487,7 @@ def _slsk_group_items_to_dirs(user: str, items: List[Dict[str, Any]]) -> List[Di
             "vbr": it.get("vbr"),
             "codec": it.get("codec") or "",
         }
-        fobj = _slsk_annotate_file_with_download_state(fobj, user)
+        fobj = _slsk_annotate_file_with_download_state(fobj, user, owner_user_id)
         dd["files"].append(fobj)
         dd["total_size"] = int(dd.get("total_size") or 0) + int(fobj.get("size") or 0)
         dd["total_files"] = int(dd.get("total_files") or 0) + 1
@@ -547,9 +497,72 @@ def _slsk_group_items_to_dirs(user: str, items: List[Dict[str, Any]]) -> List[Di
     return out
 
 
-def _slsk_expected_incoming_path(remote_path: str) -> str:
-    fn = _slsk_norm_remote_path(remote_path or "").split("\\")[-1]
-    return os.path.join(soulseek_incoming_dir(), fn) if fn else soulseek_incoming_dir()
+class _SlskOwnFolderNaming:
+    """aioslsk naming strategy: every download gets its own incoming folder.
+
+    Most albums name their art cover.jpg, so in one shared folder two albums
+    can end up with each other's file.
+    """
+
+    def should_be_applied(self, local_dir: str, local_filename: str) -> bool:
+        return True
+
+    def apply(self, remote_path: str, local_dir: str, local_filename: str) -> tuple[str, str]:
+        name = _slsk_norm_remote_path(remote_path or "").split("\\")[-1]
+        return os.path.join(local_dir, uuid.uuid4().hex), sanitize_filename(name)
+
+
+def _slsk_in_own_folder(path: str, incoming_dir: str) -> bool:
+    """True for <incoming_dir>/<own folder>/<file>, false for a file in the shared folder itself."""
+    if not path or not incoming_dir:
+        return False
+    parent = os.path.dirname(os.path.dirname(os.path.abspath(path)))
+    return os.path.normcase(parent) == os.path.normcase(os.path.abspath(incoming_dir))
+
+
+def _slsk_incoming_path(tr: Any, stored: str, incoming_dir: str) -> str:
+    """Where this transfer is being written, or "" while that is not known.
+
+    Never guess from the file name: another album's file can have the same one.
+    """
+    if tr is not None:
+        return str(getattr(tr, "local_path", "") or "")
+    stored = str(stored or "")
+    return stored if _slsk_in_own_folder(stored, incoming_dir) else ""
+
+
+def _slsk_remove_empty_folders(incoming_dir: str) -> None:
+    """Remove own folders whose download was moved or canceled."""
+    try:
+        folders = [entry.path for entry in os.scandir(incoming_dir) if entry.is_dir()]
+    except OSError:
+        return
+    for folder in folders:
+        try:
+            os.rmdir(folder)  # refuses folders that still hold a file
+        except OSError:
+            pass
+
+
+def _slsk_local_progress(incoming_lp: str, final_lp: str, fallback_done: int) -> tuple[str, int]:
+    """Return (progress path, bytes on disk) for one file; runs off the event loop."""
+    lp_progress = ""
+    for cand in (incoming_lp, final_lp):
+        if not cand:
+            continue
+        p = _slsk_resolve_local_progress_path(cand)
+        try:
+            if p and os.path.exists(p):
+                lp_progress = p
+                break
+        except Exception:
+            continue
+    try:
+        if os.path.exists(lp_progress):
+            return lp_progress, int(os.path.getsize(lp_progress))
+    except Exception:
+        return lp_progress, int(fallback_done)
+    return lp_progress, 0
 
 
 def _safe_move_file(src_path: str, dst_path: str) -> str:
@@ -587,21 +600,77 @@ class _DropAioslskFilter(logging.Filter):
             return True
 
 
-def configure_aioslsk_logging() -> str:
-    """Route aioslsk logs to a dedicated file and prevent them from printing to the terminal."""
+class _RedactAioslskFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            from ..logging_setup import redact_text
+            record.msg = redact_text(record.getMessage())
+            record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+_AIOSLSK_FILE_HANDLER: logging.FileHandler | None = None
+_AIOSLSK_ROOT_FILTER: _DropAioslskFilter | None = None
+
+
+def configure_aioslsk_logging(enabled: bool = True) -> str:
+    """Enable dedicated aioslsk diagnostics, or fully silence them when disabled."""
+    global _AIOSLSK_FILE_HANDLER, _AIOSLSK_ROOT_FILTER
     log_file = soulseek_log_file_path()
+
+    try:
+        names = list(logging.root.manager.loggerDict.keys())
+    except Exception:
+        names = []
+    if "aioslsk" not in names:
+        names.append("aioslsk")
+    loggers = [
+        logging.getLogger(name)
+        for name in names
+        if name == "aioslsk" or str(name).startswith("aioslsk.")
+    ]
+
+    if _AIOSLSK_FILE_HANDLER is not None:
+        for logger in loggers:
+            logger.removeHandler(_AIOSLSK_FILE_HANDLER)
+        try:
+            _AIOSLSK_FILE_HANDLER.close()
+        finally:
+            _AIOSLSK_FILE_HANDLER = None
+
+    root = logging.getLogger()
+    if _AIOSLSK_ROOT_FILTER is not None:
+        for handler in list(getattr(root, "handlers", []) or []):
+            handler.removeFilter(_AIOSLSK_ROOT_FILTER)
+        _AIOSLSK_ROOT_FILTER = None
+
+    for logger in loggers:
+        logger.handlers.clear()
+        logger.propagate = False
+        logger.disabled = False
+
+    if not enabled:
+        parent = logging.getLogger("aioslsk")
+        parent.setLevel(logging.CRITICAL + 1)
+        parent.addHandler(logging.NullHandler())
+        return ""
+
     try:
         os.makedirs(os.path.dirname(log_file), exist_ok=True)
     except Exception:
         pass
 
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    fh = logging.FileHandler(log_file, encoding="utf-8")
+    fh = RotatingFileHandler(log_file, maxBytes=2 * 1024 * 1024, backupCount=4, encoding="utf-8")
+    fh.addFilter(_RedactAioslskFilter())
     fh.setFormatter(fmt)
+    _AIOSLSK_FILE_HANDLER = fh
 
     # Prevent any existing root handlers from printing aioslsk logs.
     drop = _DropAioslskFilter()
-    root = logging.getLogger()
+    _AIOSLSK_ROOT_FILTER = drop
     for h in list(getattr(root, "handlers", []) or []):
         try:
             h.addFilter(drop)
@@ -609,26 +678,9 @@ def configure_aioslsk_logging() -> str:
             pass
 
     # Attach our handler to aioslsk loggers and stop propagation.
-    try:
-        names = list(logging.root.manager.loggerDict.keys())
-    except Exception:
-        names = []
-    if "aioslsk" not in names:
-        names.append("aioslsk")
-    for name in names:
-        if name == "aioslsk" or str(name).startswith("aioslsk."):
-            lg = logging.getLogger(name)
-            lg.setLevel(logging.DEBUG)
-            try:
-                lg.handlers.clear()
-            except Exception:
-                for old in list(getattr(lg, "handlers", []) or []):
-                    try:
-                        lg.removeHandler(old)
-                    except Exception:
-                        pass
-            lg.addHandler(fh)
-            lg.propagate = False
+    for logger in loggers:
+        logger.setLevel(logging.DEBUG)
+        logger.addHandler(fh)
 
     return log_file
 
@@ -736,6 +788,12 @@ def _slsk_normalize_state(raw_state: str, paused: bool, canceled: bool, done: in
 
 
 
+def _slsk_state_token(tr: Any) -> str:
+    """The state of a transfer; aioslsk keeps it as an enum in ``state.VALUE``."""
+    state = getattr(tr, "state", "")
+    return _slsk_clean_state_token(getattr(state, "VALUE", state))
+
+
 def _slsk_extract_transfer_progress(tr: Any) -> Tuple[int, int, float, str]:
     """Best-effort extraction of (done_bytes, total_bytes, speed_bps, state_str) from aioslsk transfer objects."""
     done = 0
@@ -745,20 +803,7 @@ def _slsk_extract_transfer_progress(tr: Any) -> Tuple[int, int, float, str]:
     if tr is None:
         return done, total, speed, state
 
-    # state
-    try:
-        st = getattr(tr, "state", "")
-        if hasattr(st, "name"):
-            state = str(getattr(st, "name", "")).lower()
-        else:
-            s = str(st or "")
-            if "." in s:
-                s = s.split(".")[-1]
-            state = s.lower()
-    except Exception:
-        state = ""
-
-    state = _slsk_clean_state_token(state) if state else ""
+    state = _slsk_state_token(tr)
 
     # total
     for attr in ("filesize", "file_size", "size", "total", "total_bytes", "bytes_total", "expected_size"):
@@ -819,7 +864,7 @@ def _slsk_extract_transfer_progress(tr: Any) -> Tuple[int, int, float, str]:
 def _slsk_extract_transfer_error(tr: Any) -> str:
     if tr is None:
         return ""
-    for attr in ("error", "exception", "reason", "failure_reason", "last_error", "message"):
+    for attr in ("fail_reason", "error", "exception", "reason", "failure_reason", "last_error", "message"):
         try:
             v = getattr(tr, attr, None)
             if v:
@@ -854,15 +899,7 @@ def _slsk_transfer_is_paused(tr: Any) -> bool:
                 return v
         except Exception:
             continue
-    # state string sometimes includes paused
-    try:
-        st = getattr(tr, "state", "")
-        s = str(getattr(st, "name", st) or "").lower()
-        if "pause" in s:
-            return True
-    except Exception:
-        pass
-    return False
+    return "pause" in _slsk_state_token(tr)
 
 
 def _slsk_as_mapping(x: Any) -> Optional[Dict[str, Any]]:
@@ -1377,6 +1414,7 @@ def _slsk_guess_kind_ext_attrs(name: str, shared_item: Any) -> Tuple[str, str, O
 class SoulseekService:
     def __init__(
         self,
+        user_id: str,
         username: str,
         password: str,
         download_dir: str,
@@ -1384,22 +1422,31 @@ class SoulseekService:
         obfuscated_port: int,
         search_timeout_sec: int = 8,
         search_max_results: int = 60,
+        search_idle_stop_sec: float = 2.5,
+        search_hard_max_sec: float = 60.0,
     ):
+        self.user_id = str(user_id or "").strip()
         self.username = (username or "").strip()
         self.password = (password or "").strip()
         self.download_dir = os.path.abspath(download_dir)
         self.listening_port = int(listening_port)
         self.obfuscated_port = int(obfuscated_port)
         self.search_timeout_sec = max(2, int(search_timeout_sec))
-        self.search_max_results = max(10, int(search_max_results))
+        # 0 means no limit.
+        self.search_max_results = max(10, int(search_max_results)) if int(search_max_results) > 0 else 0
+        self.search_idle_stop_sec = max(0.1, float(search_idle_stop_sec or 2.5))
+        self.search_hard_max_sec = max(self.search_idle_stop_sec, float(search_hard_max_sec or 60.0))
 
-        self._thread = None
-        self._loop = None
+        self._loop = asyncio.get_running_loop()
+        self._start_task = None
+        self._poll_task = None
         self._ready = threading.Event()
         self._stop = threading.Event()
         self._client = None
         self._start_error = None
         self._start_warning = ""
+        self._sessions = SoulseekSearchSessions()
+        self._reserved_ports: set[int] = set()
         self._startup_status = {
             "username_set": bool(self.username),
             "download_dir": self.download_dir,
@@ -1416,15 +1463,34 @@ class SoulseekService:
             "warning": "",
         }
 
-        os.makedirs(self.download_dir, exist_ok=True)
-        self.incoming_dir = os.path.join(self.download_dir, "_incoming")
+        self.incoming_dir = soulseek_incoming_dir(self.user_id)
         os.makedirs(self.incoming_dir, exist_ok=True)
 
-        self._thread = threading.Thread(target=self._thread_main, name="SoulseekLoop", daemon=True)
-        self._thread.start()
+    def create_search_session(self, cache_key: str, query: str) -> str:
+        return self._sessions.create(cache_key, query)
 
-        # Wait briefly for startup to either succeed or fail
-        self._ready.wait(timeout=15)
+    def touch_search_session(self, session_id: str) -> None:
+        self._sessions.touch(session_id)
+
+    def search_session_snapshot(self, session_id: str) -> Optional[Dict[str, Any]]:
+        return self._sessions.snapshot(session_id)
+
+    def mark_search_session_done(self, session_id: str, error: str = "") -> None:
+        self._sessions.mark_done(session_id, error)
+
+    def _add_search_session_items(self, session_id: str, items: List[Dict[str, Any]]) -> None:
+        self._sessions.add_items(session_id, items)
+
+    def task_download_dir(self, remote_directory: str) -> str:
+        return os.path.join(self.download_dir, _slsk_sanitized_dir_name(remote_directory))
+
+    async def start(self) -> None:
+        """Start the long-lived aioslsk client on the aiohttp application loop."""
+        if asyncio.get_running_loop() is not self._loop:
+            raise RuntimeError("Soulseek must start on the aiohttp application event loop")
+        if self._start_task is None or self._start_task.done():
+            self._stop.clear()
+            self._start_task = self._loop.create_task(self._async_start(), name="soulseek-client-start")
 
     def is_ready(self) -> bool:
         return bool(self._ready.is_set() and self._client is not None and self._start_error is None)
@@ -1440,60 +1506,79 @@ class SoulseekService:
         return status
 
     def shutdown(self) -> None:
+        """Request shutdown from synchronous compatibility call sites."""
         self._stop.set()
         loop = self._loop
-        client = self._client
-
-        async def _stop_client():
-            for name in ("stop", "close", "disconnect"):
-                fn = getattr(client, name, None)
-                if not fn:
-                    continue
-                try:
-                    result = fn()
-                    if hasattr(result, "__await__"):
-                        await result
-                    break
-                except Exception:
-                    continue
-
-        if loop:
-            try:
-                if client:
-                    fut = asyncio.run_coroutine_threadsafe(_stop_client(), loop)
-                    try:
-                        fut.result(timeout=5)
-                    except Exception:
-                        pass
-                loop.call_soon_threadsafe(loop.stop)
-            except Exception:
-                pass
+        if not loop or not loop.is_running():
+            return
         try:
-            if self._thread and self._thread.is_alive():
-                self._thread.join(timeout=5)
-        except Exception:
-            pass
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            loop.create_task(self.shutdown_async(), name="soulseek-client-stop")
+        else:
+            loop.call_soon_threadsafe(
+                lambda: loop.create_task(self.shutdown_async(), name="soulseek-client-stop")
+            )
 
-    def _thread_main(self):
-        try:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            self._loop = loop
-            loop.create_task(self._async_start())
-            loop.run_forever()
-        except Exception as e:
-            self._start_error = str(e)
+    async def stop(self) -> None:
+        """Stop the aioslsk client on the aiohttp application loop."""
+        if asyncio.get_running_loop() is not self._loop:
+            raise RuntimeError("Soulseek must stop on the aiohttp application event loop")
+        await self.shutdown_async()
+
+    async def shutdown_async(self) -> None:
+        self._stop.set()
+        poll_task = self._poll_task
+        self._poll_task = None
+        if poll_task is not None and not poll_task.done():
+            poll_task.cancel()
             try:
-                self._startup_status["error"] = self._start_error
-                self._startup_status["ready"] = False
-            except Exception:
+                await poll_task
+            except (asyncio.CancelledError, Exception):
                 pass
-        finally:
-            self._ready.set()
+        start_task = self._start_task
+        if start_task is not None and not start_task.done():
+            start_task.cancel()
+            try:
+                await start_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        await self._stop_client_obj(self._client)
+        self._client = None
+        self._ready.clear()
+        self._release_ports()
 
     def _is_non_obfuscated_listen_error(self, exc: Exception) -> bool:
         text = str(exc or "").lower().replace("_", "-")
         return "non-obfuscated" in text and "listening port" in text
+
+    @staticmethod
+    def _is_port_collision_error(exc: Exception) -> bool:
+        text = str(exc or "").lower()
+        return "address already in use" in text or "eaddrinuse" in text or "already bound" in text
+
+    def _reserve_ports(self) -> None:
+        requested = {port for port in (self.listening_port, self.obfuscated_port) if int(port or 0) > 0}
+        with _SLSK_PORT_LOCK:
+            for port in requested:
+                holder = _SLSK_RESERVED_PORTS.get(port)
+                if holder and holder != self.user_id:
+                    raise RuntimeError(
+                        f"Soulseek port {port} is already used by another DebriPod account. "
+                        "Choose a different per-user port in Services."
+                    )
+            for port in requested:
+                _SLSK_RESERVED_PORTS[port] = self.user_id
+            self._reserved_ports = requested
+
+    def _release_ports(self) -> None:
+        with _SLSK_PORT_LOCK:
+            for port in self._reserved_ports:
+                if _SLSK_RESERVED_PORTS.get(port) == self.user_id:
+                    _SLSK_RESERVED_PORTS.pop(port, None)
+            self._reserved_ports.clear()
 
     async def _stop_client_obj(self, client: Any) -> None:
         if not client:
@@ -1566,6 +1651,8 @@ class SoulseekService:
             })
 
             client = SoulSeekClient(settings)
+            client.shares.naming_strategies = [_SlskOwnFolderNaming()]
+            _slsk_remove_empty_folders(self.incoming_dir)
             self._client = client
 
             await client.start()
@@ -1582,7 +1669,7 @@ class SoulseekService:
                 pass
 
             # Background poller to integrate transfer progress into DebriPod tasks
-            asyncio.create_task(self._poll_transfers_loop())
+            self._poll_task = asyncio.create_task(self._poll_transfers_loop())
 
             self._start_error = None
             self._start_warning = warning
@@ -1590,12 +1677,18 @@ class SoulseekService:
             self._ready.set()
 
         try:
+            self._reserve_ports()
             try:
                 await _attempt_start(_build_settings(self.listening_port, self.obfuscated_port))
                 return
             except Exception as first_exc:
                 await self._stop_client_obj(self._client)
                 self._client = None
+                if self._is_port_collision_error(first_exc):
+                    raise RuntimeError(
+                        "Soulseek could not bind this account's configured port because it is already in use. "
+                        "Choose another port in Services."
+                    ) from first_exc
                 if not self._is_non_obfuscated_listen_error(first_exc):
                     raise
                 warning = f"Configured listening port failed; Soulseek started with fallback listener settings. Original error: {first_exc}"
@@ -1611,34 +1704,46 @@ class SoulseekService:
             self._startup_status["error"] = self._start_error
             self._startup_status["ready"] = False
             self._ready.set()
+            self._release_ports()
 
-    def submit(self, coro, timeout: int = 30):
-        if not self._loop:
+    def _schedule(self, coroutine_factory, *, name: str) -> None:
+        """Schedule a Soulseek operation on the application loop without blocking."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
             raise RuntimeError("Soulseek loop not initialized")
-        fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return fut.result(timeout=timeout)
 
-    def submit_nowait(self, coro):
-        if not self._loop:
-            raise RuntimeError("Soulseek loop not initialized")
-        return asyncio.run_coroutine_threadsafe(coro, self._loop)
+        def _start() -> None:
+            loop.create_task(coroutine_factory(), name=name)
 
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if running_loop is loop:
+            _start()
+        else:
+            loop.call_soon_threadsafe(_start)
 
     def start_search_session(self, session_id: str, query: str) -> None:
         q = (query or "").strip()
         if not q:
-            _slsk_session_mark_done(session_id, error="Missing query")
+            self.mark_search_session_done(session_id, error="Missing query")
             return
         try:
-            self.submit_nowait(self._search_stream_coro(q, session_id))
+            self._schedule(
+                lambda: self._search_stream_coro(q, session_id),
+                name=f"soulseek-search:{session_id}",
+            )
         except Exception as e:
-            _slsk_session_mark_done(session_id, error=str(e))
+            self.mark_search_session_done(session_id, error=str(e))
 
-    def search(self, query: str) -> List[Dict[str, Any]]:
+    async def search_async(self, query: str) -> List[Dict[str, Any]]:
         q = (query or "").strip()
         if not q:
             return []
-        return self.submit(self._search_coro(q), timeout=self.search_timeout_sec + 10)
+        if self._loop is not asyncio.get_running_loop():
+            raise RuntimeError("Soulseek must run on the aiohttp application event loop")
+        return await self._search_coro(q)
 
     async def _search_coro(self, query: str) -> List[Dict[str, Any]]:
         if not self._client:
@@ -1676,7 +1781,7 @@ class SoulseekService:
         results = best
 # Flatten into {user, remote_path, size} items, grouped by directory later
         items: List[Dict[str, Any]] = []
-        for r in results[: self.search_max_results]:
+        for r in results[: self.search_max_results or None]:
             user = getattr(r, "username", "") or getattr(r, "user", "")
             speed = _slsk_extract_result_speed(r)
             try:
@@ -1733,7 +1838,7 @@ class SoulseekService:
 
     async def _search_stream_coro(self, query: str, session_id: str) -> None:
         if not self._client:
-            _slsk_session_mark_done(session_id, error="Soulseek client not started")
+            self.mark_search_session_done(session_id, error="Soulseek client not started")
             return
 
         searcher = None
@@ -1751,17 +1856,17 @@ class SoulseekService:
             except Exception:
                 searcher = None
         if searcher is None:
-            _slsk_session_mark_done(session_id, error="Soulseek client does not expose a search manager")
+            self.mark_search_session_done(session_id, error="Soulseek client does not expose a search manager")
             return
 
         try:
             req = await searcher(query)
         except Exception as e:
-            _slsk_session_mark_done(session_id, error=str(e))
+            self.mark_search_session_done(session_id, error=str(e))
             return
 
-        idle_stop = float(SOULSEEK_SEARCH_IDLE_STOP_SEC or 2.5)
-        hard_max = float(SOULSEEK_SEARCH_HARD_MAX_SEC or 60)
+        idle_stop = self.search_idle_stop_sec
+        hard_max = self.search_hard_max_sec
         start_t = time.time()
         last_growth = start_t
         seen: set = set()
@@ -1841,16 +1946,16 @@ class SoulseekService:
                         }
                     )
 
-                    if len(seen) >= int(self.search_max_results):
+                    if self.search_max_results and len(seen) >= self.search_max_results:
                         break
-                if len(seen) >= int(self.search_max_results):
+                if self.search_max_results and len(seen) >= self.search_max_results:
                     break
 
             if new_items:
                 last_growth = time.time()
-                _slsk_session_add_items(session_id, new_items)
+                self._add_search_session_items(session_id, new_items)
 
-            if len(seen) >= int(self.search_max_results):
+            if self.search_max_results and len(seen) >= self.search_max_results:
                 break
 
             if (time.time() - last_growth) >= idle_stop:
@@ -1861,15 +1966,15 @@ class SoulseekService:
             except Exception:
                 break
 
-        _slsk_session_mark_done(session_id, error="")
+        self.mark_search_session_done(session_id, error="")
 
-
-    def browse_user(self, username: str) -> List[Dict[str, Any]]:
+    async def browse_user_async(self, username: str) -> List[Dict[str, Any]]:
         user = (username or "").strip()
         if not user:
             return []
-        timeout = max(20, int(self.search_timeout_sec) + 20)
-        return self.submit(self._browse_user_coro(user), timeout=timeout)
+        if self._loop is not asyncio.get_running_loop():
+            raise RuntimeError("Soulseek must run on the aiohttp application event loop")
+        return await self._browse_user_coro(user)
 
     async def _browse_user_coro(self, username: str) -> List[Dict[str, Any]]:
         if not self._client:
@@ -2047,13 +2152,14 @@ class SoulseekService:
         out.sort(key=lambda x: str(x.get("remote_path") or "").lower())
         return out
 
-    def enqueue_downloads(self, task_id: str, username: str, remote_paths: List[str]) -> None:
-        self.submit(self._enqueue_coro(task_id, username, remote_paths), timeout=30)
+    async def enqueue_downloads_async(self, task_id: str, username: str, remote_paths: List[str]) -> None:
+        if self._loop is not asyncio.get_running_loop():
+            raise RuntimeError("Soulseek must run on the aiohttp application event loop")
+        await self._enqueue_coro(task_id, username, remote_paths)
 
     async def _enqueue_coro(self, task_id: str, username: str, remote_paths: List[str]) -> None:
         if not self._client:
             raise RuntimeError("Soulseek client not started")
-        from aioslsk.transfer.model import TransferDirection
 
         user = (username or "").strip()
         paths = [p for p in (remote_paths or []) if (p or "").strip()]
@@ -2078,7 +2184,7 @@ class SoulseekService:
 
     def abort_task(self, task_id: str) -> None:
         try:
-            self.submit(self._abort_task_coro(task_id), timeout=20)
+            self._schedule(lambda: self._abort_task_coro(task_id), name=f"soulseek-abort:{task_id}")
         except Exception:
             pass
 
@@ -2134,37 +2240,49 @@ class SoulseekService:
 
     def pause_task(self, task_id: str) -> None:
         try:
-            self.submit(self._pause_task_coro(task_id), timeout=20)
+            self._schedule(lambda: self._pause_task_coro(task_id), name=f"soulseek-pause:{task_id}")
         except Exception:
             pass
 
     def resume_task(self, task_id: str) -> None:
         try:
-            self.submit(self._resume_task_coro(task_id), timeout=20)
+            self._schedule(lambda: self._resume_task_coro(task_id), name=f"soulseek-resume:{task_id}")
         except Exception:
             pass
 
     def pause_file(self, task_id: str, file_id: str) -> None:
         try:
-            self.submit(self._pause_file_coro(task_id, file_id), timeout=20)
+            self._schedule(
+                lambda: self._pause_file_coro(task_id, file_id),
+                name=f"soulseek-pause-file:{task_id}:{file_id}",
+            )
         except Exception:
             pass
 
     def resume_file(self, task_id: str, file_id: str) -> None:
         try:
-            self.submit(self._resume_file_coro(task_id, file_id), timeout=20)
+            self._schedule(
+                lambda: self._resume_file_coro(task_id, file_id),
+                name=f"soulseek-resume-file:{task_id}:{file_id}",
+            )
         except Exception:
             pass
 
     def cancel_file(self, task_id: str, file_id: str) -> None:
         try:
-            self.submit(self._cancel_file_coro(task_id, file_id), timeout=20)
+            self._schedule(
+                lambda: self._cancel_file_coro(task_id, file_id),
+                name=f"soulseek-cancel-file:{task_id}:{file_id}",
+            )
         except Exception:
             pass
 
     def retry_file(self, task_id: str, file_id: str) -> None:
         try:
-            self.submit(self._retry_file_coro(task_id, file_id), timeout=20)
+            self._schedule(
+                lambda: self._retry_file_coro(task_id, file_id),
+                name=f"soulseek-retry-file:{task_id}:{file_id}",
+            )
         except Exception:
             pass
 
@@ -2231,34 +2349,25 @@ class SoulseekService:
             pass
         return False
 
-    async def _resume_transfer(self, tr) -> bool:
-        if not self._client or tr is None:
+    async def _resume_transfer(self, tr, user: str, entry: Dict[str, Any]) -> bool:
+        """Continue a paused transfer, or request the file if the client has none."""
+        tm = getattr(self._client, "transfers", None) if self._client else None
+        if tm is None:
             return False
         try:
-            tm = getattr(self._client, "transfers", None)
-            if tm is not None and hasattr(tm, "resume"):
-                res = tm.resume(tr)
-                if asyncio.iscoroutine(res):
-                    await res
+            if tr is None:
+                if str(entry.get("state") or "").lower() != "queued":
+                    return False
+                await tm.download(user, str(entry.get("remote_path") or ""))
                 return True
+            # aioslsk has no resume: queue() continues a paused transfer, but
+            # would download a finished one again.
+            if not _slsk_transfer_is_paused(tr):
+                return False
+            await tm.queue(tr)
+            return True
         except Exception:
-            pass
-        try:
-            tm_old = getattr(self._client, "transfer_manager", None)
-            if tm_old is not None and hasattr(tm_old, "resume"):
-                res = tm_old.resume(tr)
-                if asyncio.iscoroutine(res):
-                    await res
-                return True
-        except Exception:
-            pass
-        try:
-            if hasattr(tr, "paused"):
-                setattr(tr, "paused", False)
-                return True
-        except Exception:
-            pass
-        return False
+            return False
 
     async def _pause_task_coro(self, task_id: str) -> None:
         t = get_task(task_id)
@@ -2296,7 +2405,7 @@ class SoulseekService:
             if not user or not rp:
                 continue
             tr = await self._find_transfer(user, rp)
-            await self._resume_transfer(tr)
+            await self._resume_transfer(tr, user, f)
 
     async def _pause_file_coro(self, task_id: str, file_id: str) -> None:
         t = get_task(task_id)
@@ -2327,7 +2436,7 @@ class SoulseekService:
                 return
             _set_file_control(task_id, file_id, paused=False)
             tr = await self._find_transfer(user, rp)
-            await self._resume_transfer(tr)
+            await self._resume_transfer(tr, user, f)
             return
 
     async def _cancel_file_coro(self, task_id: str, file_id: str) -> None:
@@ -2408,14 +2517,21 @@ class SoulseekService:
             return
 
         last_overall: Dict[str, Tuple[float, int]] = {}
-        while True:
+        while not self._stop.is_set():
             await asyncio.sleep(1.0)
+            if self._stop.is_set():
+                break
             if not self._client:
                 continue
 
             # Snapshot Soulseek tasks
             with TASKS_LOCK:
-                slsk_tasks = [t for t in TASKS.values() if (t.source or "").lower() == "soulseek" and t.state not in {"done", "error", "canceled"}]
+                slsk_tasks = [
+                    t for t in TASKS.values()
+                    if (t.source or "").lower() == "soulseek"
+                    and str(getattr(t, "owner_user_id", "") or "") == self.user_id
+                    and t.state not in {"done", "error", "canceled"}
+                ]
 
             for t in slsk_tasks:
                 if t.cancel_event.is_set():
@@ -2447,43 +2563,8 @@ class SoulseekService:
                     if not final_lp:
                         rel = _slsk_relative_under_directory(t.slsk_directory, rp_norm)
                         rel_parts = [x for x in _slsk_norm_remote_path(rel).split("\\") if x]
-                        base_dir = _slsk_task_download_dir(t.slsk_directory)
+                        base_dir = self.task_download_dir(t.slsk_directory)
                         final_lp = os.path.join(base_dir, *rel_parts) if rel_parts else base_dir
-                    incoming_lp = f.get("incoming_path") or _slsk_expected_incoming_path(rp)
-                    f["local_path"] = final_lp
-                    f["incoming_path"] = incoming_lp
-                    f["total"] = int(total) if total else 0
-
-                    # done bytes from disk if possible (aioslsk may use temp extensions while downloading)
-                    done = 0
-                    lp_progress = ""
-                    for cand in (incoming_lp, final_lp):
-                        if not cand:
-                            continue
-                        p = _slsk_resolve_local_progress_path(cand)
-                        try:
-                            if p and os.path.exists(p):
-                                lp_progress = p
-                                break
-                        except Exception:
-                            continue
-                    try:
-                        if os.path.exists(lp_progress):
-                            done = int(os.path.getsize(lp_progress))
-                    except Exception:
-                        done = int(f.get("done") or 0)
-
-                    # estimate speed
-                    prev_sz = float(f.get("_prev_sz") or 0)
-                    prev_t = float(f.get("_prev_t") or 0)
-                    speed = 0.0
-                    if prev_t > 0 and now > prev_t:
-                        speed = max(0.0, (done - prev_sz) / max(0.001, (now - prev_t)))
-                    f["_prev_sz"] = float(done)
-                    f["_prev_t"] = float(now)
-                    f["speed"] = float(speed)
-                    f["done"] = int(done)
-
                     # transfer state from manager if available
                     tr_state = ""
                     tr = None
@@ -2510,11 +2591,28 @@ class SoulseekService:
                                 tr = tm_old.find_transfer(user, rp, TransferDirection.DOWNLOAD)
                     except Exception:
                         tr = None
-                    if tr is not None:
-                        try:
-                            tr_state = getattr(getattr(tr, "state", ""), "name", str(getattr(tr, "state", "")))
-                        except Exception:
-                            tr_state = ""
+
+                    incoming_lp = _slsk_incoming_path(tr, f.get("incoming_path"), self.incoming_dir)
+                    f["local_path"] = final_lp
+                    f["incoming_path"] = incoming_lp
+                    f["total"] = int(total) if total else 0
+
+                    # done bytes from disk if possible (aioslsk may use temp extensions while downloading)
+                    lp_progress, done = await asyncio.to_thread(
+                        _slsk_local_progress, incoming_lp, final_lp, int(f.get("done") or 0)
+                    )
+
+                    # estimate speed
+                    prev_sz = float(f.get("_prev_sz") or 0)
+                    prev_t = float(f.get("_prev_t") or 0)
+                    speed = 0.0
+                    if prev_t > 0 and now > prev_t:
+                        speed = max(0.0, (done - prev_sz) / max(0.001, (now - prev_t)))
+                    f["_prev_sz"] = float(done)
+                    f["_prev_t"] = float(now)
+                    f["speed"] = float(speed)
+                    f["done"] = int(done)
+
                     # Prefer transfer-provided numbers when available (filesize/bytes received/speed)
                     tr_done, tr_total, tr_speed, tr_state2 = _slsk_extract_transfer_progress(tr)
                     if tr_total > 0:
@@ -2539,8 +2637,7 @@ class SoulseekService:
                     err = _slsk_extract_transfer_error(tr)
                     if err:
                         f["error"] = str(err)
-                    if paused_ctl or paused_tr:
-                        f["paused"] = True
+                    f["paused"] = paused_ctl or paused_tr
                     if canceled_ctl:
                         f["canceled"] = True
 
@@ -2568,41 +2665,48 @@ class SoulseekService:
                                 moved_to = _safe_move_file(src, dst)
                                 final_lp = moved_to or dst
                                 f["local_path"] = final_lp
+                                if _slsk_in_own_folder(src, self.incoming_dir):
+                                    os.rmdir(os.path.dirname(src))
                         except Exception:
                             pass
 
-                    if state in {"failed", "incomplete"}:
+                    if state == "failed":
                         any_failed = True
-                    if state not in {"complete"}:
+                    if state not in {"complete", "aborted"}:
                         all_complete = False
-                    if state in {"queued", "downloading", "requesting", "initializing", "connecting"}:
+                    # aioslsk tries an incomplete download again by itself.
+                    if state in {"queued", "downloading", "requesting", "initializing", "connecting", "incomplete"}:
                         any_active = True
                         if not current_file:
                             current_file = rp_norm.split("\\")[-1] if rp_norm else ""
                             current_done = done
                             current_total = total if total > 0 else None
 
-                    overall_done += done
-                    overall_total += total
+                    if state != "aborted":
+                        overall_done += done
+                        overall_total += total
 
                 # Write updates back
                 set_task(t.id, slsk_files=files, overall_done=overall_done, overall_total=(overall_total if overall_total > 0 else None), current_file=current_file, current_done=current_done, current_total=current_total)
 
-                if all_complete and files:
-                    # mark done
+                states = {str(f.get("state") or "") for f in files}
+                if all_complete and "complete" in states and not (t.cancel_event.is_set() and "aborted" in states):
+                    # mark done; files canceled one by one do not hold it back
                     saved = []
                     for f in files:
+                        if f.get("state") != "complete":
+                            continue
                         lp = f.get("local_path") or ""
                         if lp:
                             saved.append(lp)
                     set_task(t.id, state="done", message="Soulseek download complete", downloaded_files=saved, downloads_complete=True)
                 else:
-                    if t.cancel_event.is_set():
+                    if t.cancel_event.is_set() or states == {"aborted"}:
                         # If canceled, consider it canceled once nothing is active
                         if not any_active:
                             set_task(t.id, state="canceled", message="Canceled", downloads_complete=False)
                     else:
-                        any_paused = any(bool(ff.get("paused")) for ff in files)
+                        any_paused = "paused" in states
                         if t.pause_event.is_set() or bool(getattr(t, "paused", False)) or (any_paused and not any_active and not all_complete):
                             set_task(t.id, state="paused", message="Paused")
                         elif any_failed and not any_active:

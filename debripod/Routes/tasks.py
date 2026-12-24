@@ -1,36 +1,86 @@
 from __future__ import annotations
 
 import time
+import os
+import asyncio
+import threading
 from typing import List
 
-from flask import jsonify, request, session
+from aiohttp import web
+
+from ..auth import current_user
+from ..factory import json_response
+from ..event_log import emit as _emit_event
 
 from ..Tasks.manager import (
     cancel_task,
     clear_all_tasks,
     clear_task,
-    list_tasks_for_owner,
+    list_tasks_for_user,
     pause_task,
     resume_task,
-    task_belongs_to_owner,
+    restart_task_attempt,
+    task_belongs_to_user,
     task_file_action,
     task_public_dict,
 )
+from ..storage.tasks import save_task_metadata
+from ..user_runtime import user_runtime_for
+from ..Library.roots import root_objects
+
+
+def _task_id_from(data: dict) -> str:
+    return str((data or {}).get("task_id") or "").strip()
+
+
+def _task_library_nav(task, roots: List[dict]) -> dict:
+    raw_task_dir = str(getattr(task, "task_dir", "") or "").strip()
+    if not raw_task_dir:
+        return {"root_id": "", "rel": "", "label": "Open library location", "available": False}
+    task_dir = os.path.realpath(os.path.abspath(raw_task_dir))
+    matches = []
+    for root in roots:
+        root_abs = os.path.realpath(os.path.abspath(str(root.get("path") or "")))
+        try:
+            if root_abs and os.path.commonpath([root_abs, task_dir]) == root_abs:
+                matches.append((len(root_abs), root, root_abs))
+        except Exception:
+            continue
+    if not matches:
+        return {"root_id": "", "rel": "", "label": "Open library location", "available": False}
+    _length, root, root_abs = max(matches, key=lambda item: item[0])
+    rel = os.path.relpath(task_dir, root_abs).replace("\\", "/")
+    rel = "" if rel == "." else rel.strip("/")
+    return {"root_id": str(root.get("id") or ""), "rel": rel, "label": "Open library location", "available": True}
+
+
+def _persist_restarted_attempt(attempt, files) -> None:
+    # Blocking filesystem + SQLite work; called from a worker thread.
+    if attempt.task_dir:
+        os.makedirs(attempt.task_dir, exist_ok=True)
+    save_task_metadata(
+        attempt, original_result_title=attempt.title, remote_files=files,
+        selected_file_ids=(attempt.debrid_selected_file_ids or [item.get("file_id") for item in files if isinstance(item, dict)]),
+    )
 
 
 def register_task_routes(app) -> None:
-    def current_owner() -> str:
-        return str(session.get("username") or "").strip()
+    def current_user_id(request: web.Request) -> str:
+        user = current_user(request)
+        return str(getattr(user, "user_id", "") or "").strip()
 
-    def owns_task(task_id: str) -> bool:
-        return task_belongs_to_owner(task_id, current_owner())
+    def owns_task(request: web.Request, task_id: str) -> bool:
+        return task_belongs_to_user(task_id, current_user_id(request))
 
-    @app.route("/api/tasks", methods=["GET"])
-    def api_tasks_list():
+    async def api_tasks_list(request: web.Request):
         out: List[dict] = []
-        for t in list_tasks_for_owner(current_owner()):
+        user_id = current_user_id(request)
+        roots = root_objects(user_id)
+        for t in list_tasks_for_user(user_id):
             try:
-                out.append(task_public_dict(t))
+                payload = task_public_dict(t)
+                payload["library_nav"] = _task_library_nav(t, roots)
+                out.append(payload)
             except Exception as e:
                 try:
                     out.append({
@@ -41,83 +91,116 @@ def register_task_routes(app) -> None:
                         "paused": bool(getattr(t, "paused", False)),
                         "state": "error",
                         "message": "Task serialization error",
-                        "torrent_id": getattr(t, "torrent_id", None),
-                        "source": getattr(t, "source", "rd"),
+                        "debrid_provider": getattr(t, "debrid_provider", ""),
+                        "debrid_task_id": getattr(t, "debrid_task_id", None),
+                        "source": getattr(t, "source", "debrid"),
                         "overall_done": 0,
                         "overall_total": None,
                         "slsk_user": "",
                         "slsk_directory": "",
                         "slsk_files": [],
-                        "rd_files": [],
+                        "debrid_files": [],
+                        "youtube_files": [],
                         "downloaded_files": [],
                         "current_file": "",
                         "current_done": 0,
                         "current_total": None,
-                        "video_post_total": 0,
-                        "video_post_done": 0,
-                        "video_post_state": "",
-                        "video_post_message": "",
-                        "video_post_current_file": "",
-                        "video_post_current_done": 0,
-                        "video_post_current_total": None,
                         "downloads_complete": False,
                     })
                 except Exception:
                     continue
-        return jsonify({"tasks": out})
+        return json_response({"tasks": out})
 
-    @app.route("/api/tasks/pause", methods=["POST"])
-    def api_tasks_pause():
-        data = request.get_json(silent=True) or {}
-        task_id = (data.get("task_id") or "").strip()
-        if not owns_task(task_id):
-            return jsonify({"ok": False}), 404
+    async def api_tasks_pause(request: web.Request):
+        data = await request.json()
+        task_id = _task_id_from(data)
+        if not owns_task(request, task_id):
+            return json_response({"ok": False}, status=404)
         ok = pause_task(task_id)
-        return jsonify({"ok": bool(ok)})
+        return json_response({"ok": bool(ok)})
 
-    @app.route("/api/tasks/resume", methods=["POST"])
-    def api_tasks_resume():
-        data = request.get_json(silent=True) or {}
-        task_id = (data.get("task_id") or "").strip()
-        if not owns_task(task_id):
-            return jsonify({"ok": False}), 404
+    async def api_tasks_resume(request: web.Request):
+        data = await request.json()
+        task_id = _task_id_from(data)
+        if not owns_task(request, task_id):
+            return json_response({"ok": False}, status=404)
         ok = resume_task(task_id)
-        return jsonify({"ok": bool(ok)})
+        return json_response({"ok": bool(ok)})
 
-    @app.route("/api/tasks/file_action", methods=["POST"])
-    def api_tasks_file_action():
-        data = request.get_json(silent=True) or {}
-        task_id = (data.get("task_id") or "").strip()
+    async def api_tasks_file_action(request: web.Request):
+        data = await request.json()
+        task_id = _task_id_from(data)
         file_id = (data.get("file_id") or "").strip()
         action = (data.get("action") or "").strip()
-        if not owns_task(task_id):
-            return jsonify({"ok": False}), 404
+        if not owns_task(request, task_id):
+            return json_response({"ok": False}, status=404)
         ok = task_file_action(task_id, file_id, action)
-        return jsonify({"ok": bool(ok)})
+        return json_response({"ok": bool(ok)})
 
-    @app.route("/api/tasks/cancel", methods=["POST"])
-    def api_tasks_cancel():
-        data = request.get_json(silent=True) or {}
-        tid = (data.get("task_id") or request.form.get("task_id") or "").strip()
+    async def api_tasks_cancel(request: web.Request):
+        data = await request.json()
+        tid = _task_id_from(data)
         if not tid:
-            return jsonify({"ok": False, "error": "missing task_id"}), 400
-        if not owns_task(tid):
-            return jsonify({"ok": False}), 404
+            return json_response({"ok": False, "error": "missing task_id"}, status=400)
+        if not owns_task(request, tid):
+            return json_response({"ok": False}, status=404)
         ok = bool(cancel_task(tid))
-        return jsonify({"ok": ok})
+        return json_response({"ok": ok})
 
-    @app.route("/api/tasks/clear", methods=["POST"])
-    def api_tasks_clear():
-        data = request.get_json(silent=True) or {}
-        tid = (data.get("task_id") or request.form.get("task_id") or "").strip()
+    async def api_tasks_restart(request: web.Request):
+        data = await request.json()
+        task_id = _task_id_from(data)
+        if not task_id:
+            return json_response({"ok": False, "error": "missing task_id"}, status=400)
+        if not owns_task(request, task_id):
+            return json_response({"ok": False}, status=404)
+        attempt = restart_task_attempt(task_id)
+        if attempt is None:
+            return json_response({"ok": False, "error": "Only an inactive task can be restarted."}, status=409)
+        try:
+            files = attempt.slsk_files if attempt.source == "soulseek" else (attempt.youtube_files if attempt.source == "youtube" else attempt.debrid_files)
+            await asyncio.to_thread(_persist_restarted_attempt, attempt, files)
+            source = str(attempt.source or "").lower()
+            if source == "debrid":
+                from ..runtime_debrid_downloads import worker
+                asyncio.create_task(worker(attempt.id), name=f"debrid-restart:{attempt.id}")
+            elif source == "youtube":
+                from ..runtime_youtube_downloads import youtube_worker
+                threading.Thread(target=youtube_worker, args=(attempt.id,), daemon=True).start()
+            elif source == "soulseek":
+                service = user_runtime_for(request).soulseek_service
+                if service is None or not service.is_ready():
+                    raise RuntimeError("Soulseek is not connected for this account.")
+                paths = [str(item.get("remote_path") or "") for item in attempt.slsk_files if isinstance(item, dict)]
+                await service.enqueue_downloads_async(attempt.id, attempt.slsk_user, paths)
+            else:
+                raise RuntimeError("This task source cannot be restarted.")
+        except Exception as exc:
+            from ..Tasks.manager import set_task
+            set_task(attempt.id, state="error", message=str(exc)[:300] or "Task restart failed")
+            return json_response({"ok": False, "error": "Task restart failed", "task_id": attempt.id}, status=400)
+        return json_response({"ok": True, "task_id": attempt.id, "attempt": attempt.attempt})
+
+    async def api_tasks_clear(request: web.Request):
+        data = await request.json()
+        tid = _task_id_from(data)
         if not tid:
-            return jsonify({"ok": False, "error": "missing task_id"}), 400
-        if not owns_task(tid):
-            return jsonify({"ok": False}), 404
+            return json_response({"ok": False, "error": "missing task_id"}, status=400)
+        if not owns_task(request, tid):
+            return json_response({"ok": False}, status=404)
         ok = bool(clear_task(tid))
-        return jsonify({"ok": ok})
+        return json_response({"ok": ok})
 
-    @app.route("/api/tasks/clear_all", methods=["POST"])
-    def api_tasks_clear_all():
-        clear_all_tasks(current_owner())
-        return jsonify({"ok": True})
+    async def api_tasks_clear_all(request: web.Request):
+        clear_all_tasks(current_user_id(request))
+        _emit_event("tasks", "info", "All tasks cleared", source="tasks", kind="cleared")
+        return json_response({"ok": True})
+
+    app.router.add_get("/api/tasks", api_tasks_list)
+    app.router.add_post("/api/tasks/pause", api_tasks_pause)
+    app.router.add_post("/api/tasks/resume", api_tasks_resume)
+    app.router.add_post("/api/tasks/file_action", api_tasks_file_action)
+    app.router.add_post("/api/tasks/cancel", api_tasks_cancel)
+    app.router.add_post("/api/tasks/restart", api_tasks_restart)
+    app.router.add_post("/api/tasks/clear", api_tasks_clear)
+    app.router.add_post("/api/tasks/clear_all", api_tasks_clear_all)

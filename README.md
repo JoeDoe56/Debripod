@@ -1,101 +1,102 @@
-# DebriPod
+<p align="center">
+  <img src="icons/debripod-app-icon.svg" width="128" height="128" alt="DebriPod app icon">
+</p>
 
-DebriPod is a local Flask media app for browsing, streaming, downloading, organizing, and playing media from your own computer. It opens in your browser at a local address, usually `http://127.0.0.1:8083`.
+<h1 align="center">DebriPod</h1>
 
-DebriPod supports local audio and video libraries, metadata browsing, playlists, YouTube, Soulseek, Knaben, Real Debrid, Last.fm, local accounts, passkeys, a first run setup wizard, task tracking, per user settings, SQLite backed library caches, cached client state, a PWA service worker, LiquidGL glass UI, a WebGL visualizer, and optional MCP access.
+<p align="center">
+  Your music, movies and shows in one player with a click wheel.<br>
+  It runs on your own computer and opens in any browser, including your phone's.
+</p>
 
-## Quick install
+DebriPod plays the media you already have, and finds and downloads more from torrents through a debrid service, Soulseek, and YouTube. Everything ends up in one library that you browse with a wheel, a keyboard, or touch.
 
-The install scripts are also the update and launch scripts. Run the command from the folder where you want the `debripod` folder to be created.
+## What it does
 
-### macOS and Linux
+- **Library:** browse by artist, album, song, genre, movie, show, or folder.
+- **Search:** one search covers your library, torrent sources, Soulseek, and YouTube. You can also paste a magnet link or any URL that yt-dlp supports.
+- **Downloads:** follow every file's progress, and pause, resume, cancel, or restart it.
+- **Playback:** resume where you left off, edit the queue, see synchronized lyrics, and stream formats your browser can't play by itself.
+- **Playlists:** normal playlists, and smart playlists that fill themselves from rules.
+- **Accounts:** each person has their own settings, history, and services, with password or passkey sign-in.
+- **Extras:** Last.fm scrobbling, task notifications, a visualizer, and an optional MCP server for AI clients.
 
-Open Terminal and run this command.
+## Install
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/JoeDoe56/Debripod/main/install/debripod.sh | sh
-```
+Run the command in the folder where you want the `debripod` folder to be created. The script installs what is missing (Git, Python 3, ffmpeg), sets up DebriPod, and starts it.
 
-The script detects macOS or Linux. On macOS it uses Homebrew for Git, Python 3, ffmpeg, and ffprobe. On Linux it can install or refresh the required system tools through apt, dnf, yum, pacman, zypper, apk, xbps, Portage, Nix, or Linuxbrew. It then clones DebriPod into a case insensitive `debripod` folder, creates a virtual environment named `debripod`, installs Python dependencies, and starts the app on port `8083`.
-
-### Windows
-
-Open PowerShell and run this command.
+**Windows** (PowerShell)
 
 ```powershell
 irm https://raw.githubusercontent.com/JoeDoe56/Debripod/main/install/debripod.ps1 | iex
 ```
 
-If you prefer an explicit curl download, run this instead.
+**macOS and Linux** (Terminal)
 
-```powershell
-curl.exe -fsSL https://raw.githubusercontent.com/JoeDoe56/Debripod/main/install/debripod.ps1 -o debripod.ps1; powershell -ExecutionPolicy Bypass -File .\debripod.ps1
+```sh
+curl -fsSL https://raw.githubusercontent.com/JoeDoe56/Debripod/main/install/debripod.sh | sh
 ```
 
-The Windows script checks for winget, Git, Python 3, ffmpeg, and ffprobe. If winget is missing, install App Installer from Microsoft Store, close PowerShell, open it again, and rerun the command. If Git, Python, or ffmpeg are missing, the script installs them through winget. It then clones DebriPod into a case insensitive `debripod` folder, creates a virtual environment named `debripod`, installs Python dependencies, and starts the app on port `8083`.
+Then open <http://127.0.0.1:8083>.
 
-Manual setup is documented in [manual_install.md](install/manual_install.MD).
+On Windows the script uses winget. If winget is missing, install App Installer from the Microsoft Store and run the command again in a new PowerShell window. To set everything up yourself, follow the [manual install guide](install/manual_install.MD).
 
-## Running again and updating
+### Start again or update
 
-Run the same install command again from the same parent folder.
+Run the same command from the same folder. It starts DebriPod, and asks first if an update is available. Your library, accounts, settings, and downloads are kept. If you changed DebriPod's own code, the script skips the update so your edits aren't overwritten.
 
-If a `debripod` folder already exists, the script reuses it. The folder check is case insensitive, so `DebriPod`, `Debripod`, and `debripod` are treated as the same app folder.
+## First run
 
-On later runs, the script activates the existing virtual environment, checks GitHub for updates from `main`, and asks before pulling. Answer `y`, `yes`, `n`, or `no`. If you update, it pulls with `git pull --ff-only`, rechecks system dependencies, and reinstalls Python dependencies from `requirements.txt`. If there are no updates, it starts immediately.
+1. Create the first account. It becomes the owner of this DebriPod.
+2. Add at least one library folder. This is the only required step.
+3. Set up optional services, or skip them and add them later under **Services**: Soulseek, Last.fm, and one debrid provider (Real Debrid, AllDebrid, Premiumize, or TorBox).
 
-The scripts do not delete or overwrite user data. Existing config files are left unchanged. Runtime data, users, logins, API keys, setup state, media folders, caches, indexes, playlists, downloads, task state, and local settings are preserved. If the repo has local tracked code changes, the scripts skip Git updates so custom edits are not overwritten.
+### Use it from your phone
 
-## First run, setup wizard, and remote access
+DebriPod only listens on the computer it runs on. To reach it from other devices, use a private network such as Tailscale: see the [remote access guide](install/remote_access.md). Don't expose it directly to the internet.
 
-After the app starts, open this address.
+On an iPhone, the [Send to DebriPod shortcut](https://www.icloud.com/shortcuts/9b20434f0f454145be37f680275f1a44) sends shared links straight to DebriPod. After installing it, edit its **Text** action and enter the exact address you use for DebriPod.
 
-```text
-http://127.0.0.1:8083
-```
+## Controls
 
-On first run, DebriPod asks you to create the first local admin account. After login, the setup wizard guides the current user through a required library folder step, optional playback and YouTube tools, Soulseek and Last.fm, and Real Debrid. The required step is adding at least one library folder. Optional services can be skipped and configured later from Settings.
+The same picture is in the app under **About → Binds**.
 
-The optional tools page checks ffmpeg, ffprobe, and yt-dlp and lets you set the YouTube download folder. The Soulseek and Last.fm page covers Soulseek username, password, download folder, Last.fm API key, Last.fm API secret, and Last.fm authorization. The Real Debrid page covers the token and Real Debrid download folder.
+| Action | Wheel or touch | Keyboard |
+| --- | --- | --- |
+| Scroll | Turn the wheel | Q / E |
+| Select | Tap the center | S |
+| Back | Tap MENU | W |
+| Jump to the playing item | Hold MENU | Hold Shift+W |
+| Previous / next | Tap ◀◀ / ▶▶ | A / D |
+| History / queue | Hold ◀◀ / ▶▶ | Hold Shift+A / Shift+D |
+| Play or pause | Tap ▶II | Space |
+| Now Playing | Hold ▶II | Hold Shift+Space |
+| Item actions | Hold the center, then slide | Hold Shift+S |
+| Lyrics | Pull from the left | Shift+A, then S |
+| Info panel | Pull from the right | Shift+D, then S |
+| Fullscreen | Swipe down on MENU | Shift+W, then S |
+| Random item | Swipe up on ▶II | Shift+Space, then S |
+| Show or hide the pills | Double-tap the cover | C |
 
-DebriPod binds to `127.0.0.1` by default. For access from phones, tablets, laptops, or devices outside the host computer, use a private tunnel or service layer instead of exposing Flask directly. Tailscale setup is documented in [remote_access.md](install/remote_access.md).
+On Now Playing, turning the wheel changes the volume. Tap the center to seek instead.
 
-## Features and setup
+For item actions, slide up to like, down to add to a playlist, right to play next, or left to play after.
 
-### Local library
+## Search and downloads
 
-DebriPod supports folder browsing and metadata browsing. Folder browsing shows your real directory tree and works best for mixed downloads, video folders, unsorted files, and folders where you want DebriPod to behave like a file browser. Metadata browsing builds music views from tags such as artist, album, album artist, genre, track number, duration, codec, bitrate, bit depth, and sample rate.
+Type in the search row to search every source at once. Results can be narrowed with filters such as `source:`, `type:`, `indexer:`, and `media:`. Put quotes around values that contain spaces.
 
-Add each folder that contains music, videos, downloads, or playlists during setup or later in Settings. Use list mode for folders where the real folder structure matters. Use metadata mode for organized music folders where tags should drive browsing.
+Open a result, select files, and choose **Download selected**. Each queued file shows its progress in a circle on the left, then a check mark when it's done. The Tasks page shows the same for every download.
 
-Supported audio formats include MP3, M4A, AAC, WAV, FLAC, OGG, OPUS, WMA, AIFF, and ALAC. Supported video formats include MP4, MKV, WEBM, MOV, M4V, AVI, TS, and M2TS. Supported playlist formats include M3U, M3U8, and PLS.
+| Source | What you need |
+| --- | --- |
+| Torrents | An account with Real Debrid, AllDebrid, Premiumize, or TorBox |
+| Soulseek | A Soulseek username and password |
+| YouTube and other sites | yt-dlp, which is installed with DebriPod |
 
-### Playback and browser compatibility
+## Smart playlists
 
-DebriPod streams media through Flask with range request support, so the browser can seek through audio and video. It saves playback state, current item, resume position, recent playback history, and queue context.
-
-ffmpeg and ffprobe are used for metadata, artwork extraction, muxing, transcoding, HLS output, and browser compatible video output. If the installer configured them correctly, DebriPod should find them automatically. If not, set `FFMPEG_PATH` and `FFPROBE_PATH` in Playback settings. Keep automatic browser compatibility enabled if you want downloaded videos converted or remuxed when needed for browser playback.
-
-### Search, downloads, and tasks
-
-DebriPod combines YouTube, Soulseek, and Knaben results into one search flow. YouTube results can be streamed or downloaded. Soulseek results are grouped by user and folder. Knaben magnet results can be sent to Real Debrid.
-
-Long running work appears in the task panel. Real Debrid downloads, Soulseek downloads, YouTube downloads, and video processing jobs can show queued, active, paused, failed, canceled, and completed states. Search history and cache data are stored locally.
-
-YouTube support uses `yt-dlp`, installed from `requirements.txt`. Set `YOUTUBE_DOWNLOAD_DIR` to the folder where YouTube downloads should be saved. Soulseek support uses `aioslsk`; set `SOULSEEK_USERNAME`, `SOULSEEK_PASSWORD`, and `SOULSEEK_DOWNLOAD_DIR`, then restart DebriPod after changing credentials so the client starts with the new settings. Real Debrid needs `REAL_DEBRID_API_KEY` and `DOWNLOAD_DIR`. Knaben can work without an API key when the public free tier is available.
-
-### Playlists and smart playlists
-
-Normal playlists are stored in a `DebriPod-Playlists` folder under a library root. Smart playlists are stored in `DebriPod-SmartPlaylists` and use rules to filter by liked status, artist, album artist, album, genre, and folder.
-
-A smart playlist contains this structure.
-
-```text
-rules.txt
-playlist.m3u8
-```
-
-The rule format looks like this.
+A smart playlist fills itself from rules. Create one in the app, remove the `#` in front of each rule you want to use, and save it.
 
 ```text
 [name]
@@ -109,197 +110,69 @@ The rule format looks like this.
 }
 ```
 
-Remove the `#` marker from rules you want to activate, then save the smart playlist from the UI.
+Playlists are saved in your library folder, under `DebriPod-Playlists` and `DebriPod-SmartPlaylists`.
 
-### Visualizer, LiquidGL, and client cache
+## Connect other services
 
-The UI includes a WebGL visualizer, album art color extraction, LiquidGL glass surfaces, a wheel interface, selected row glass, list pills, a path pill, and a now playing control pill. Visualizer and glass settings are managed in the UI and stored locally.
+**Last.fm:** choose **Services → Connect Last.fm** and approve DebriPod. You don't need an API key.
 
-The frontend is split into smaller modules for API access, client sync, library browsing, list rendering, LiquidGL, playback, media session handling, now playing UI, path pill behavior, passkeys, search tasks, settings, visualizer behavior, wheel controls, and performance overlay. DebriPod also includes a service worker and cached client mirror so common app state and library views can survive refreshes more cleanly.
+**AI clients (MCP):** turn on the server under **Services → MCP**, then choose **Reset MCP token** there to copy a new token. Connect your client to `/mcp` on DebriPod's address with that token. The client can search, browse your library, start and follow downloads, and edit playlists.
 
-### Last.fm
+## Your data and security
 
-Last.fm support can send now playing updates, scrobble tracks, read loved track status, and love or unlove tracks from the UI. Set `LASTFM_API_KEY` and `LASTFM_API_SECRET`, then use the Last.fm connect flow in the UI. After authentication, DebriPod can cache the session locally.
-
-### Accounts, passkeys, settings, and MCP
-
-DebriPod uses local app accounts. The first account is created before the main app opens. User settings, service credentials, download paths, setup state, passkeys, playback state, search history, task ownership, and library folders are stored per user where practical.
-
-Service credentials are stored locally for the current user and are redacted from exported settings unless you explicitly choose an export with secrets. Password login remains available. Passkeys use WebAuthn when the optional server package and the browser origin support it.
-
-DebriPod includes optional MCP support. Set `ENABLE_MCP` to `true` in startup config and restart DebriPod. If `MCP_TOKEN` is blank, DebriPod can generate one during startup.
-
-## Repository layout
-
-```text
-debripod/
-  __main__.py             package runner for python -m debripod
-  app.py                  Flask app entry point
-  config.py               startup config loader and secret redaction helpers
-  media_types.py          media extension and playlist constants
-  paths.py                cache, art, and transcode path helpers
-  runtime.py              app startup and runtime facade
-  runtime_*.py            split runtime state, routes, and workers
-  Library/                library index, SQLite cache, metadata, and search helpers
-  MCP/                    optional MCP HTTP and SSE route helpers
-  Routes/                 modular Flask route groups
-  Services/               Real Debrid, Knaben, Soulseek, and Last.fm helpers
-  Tasks/                  task model and task manager helpers
-  playback/               streaming, range responses, ffprobe, and command helpers
-  static/                 browser UI, JS modules, LiquidGL, visualizer, service worker, fonts
-  templates/              Flask HTML templates
-config/
-  debripod.defaults.json  safe default app setting overrides
-  debripod.example.json   safe startup config example
-  debripod.local.json     local startup config, ignored by Git
-install/
-  debripod.sh             macOS and Linux installer, updater, and launcher
-  debripod.ps1            Windows installer, updater, and launcher
-  manual_install.MD       manual setup guide
-  remote_access.md        Tailscale remote access guide
-requirements.txt          pinned Python dependencies
-pyproject.toml            package metadata and console entry point
-LICENSE                   project license summary
-README.md                 project documentation
-```
-
-## Startup config
-
-DebriPod loads startup config from the first file it finds in this order.
-
-1. The path in the `DEBRIPOD_CONFIG` environment variable.
-2. `./config/debripod.local.json`.
-3. `./config/debripod.json`.
-4. `~/.config/debripod/config.json`.
-
-The installer creates `config/debripod.local.json` only when no startup config exists. The generated file only sets the default port.
-
-```json
-{
-  "PORT": 8083
-}
-```
-
-Startup config is for early values needed before login, including `PORT`, local users, app secret key, setup state, MCP enablement, and MCP token. Normal app settings and service credentials are managed after login through the app settings UI. This keeps user specific runtime state out of committed files.
-
-DebriPod creates startup security values when needed, including the app secret key. The setup wizard is considered complete only after at least one user exists.
-
-## Runtime data
-
-DebriPod writes runtime data to configured download folders and to local data and cache folders. Runtime files can include artwork cache, SQLite library indexes, visualizer analysis cache, transcoded files, HLS output, ffmpeg logs, playback state, search history, search cache, Last.fm session data, task state, user settings, user accounts, passkeys, setup state, and downloaded media.
-
-These files should stay out of Git. Local configs, virtual environments, cache folders, media folders, logs, and runtime output should not be committed.
+- Accounts, settings, the library index, logs, and caches are stored in your user folder, not in the program folder: `%APPDATA%\DebriPod` on Windows, `~/Library/Application Support/DebriPod` on macOS, and `~/.config/debripod` on Linux. The database there is `debripod.sqlite3`. Set `DEBRIPOD_DATA_DIR` to use another folder.
+- Passwords and tokens for connected services are stored in your operating system's keyring, not in the database. DebriPod won't save them without a secure keyring.
+- To back up, stop DebriPod and copy the database. Back up the keyring entries separately with your system's own tools.
+- Use a strong password for the owner account. If a token ever ends up in a screenshot, chat, or issue, replace it.
 
 ## Troubleshooting
 
-### The app starts but the browser cannot open it
+**The page doesn't open.** Check that the terminal still says DebriPod is running. If you chose another port with `--port` or `DEBRIPOD_PORT`, use that one.
 
-Make sure the terminal still says DebriPod is running. Then open this exact address.
+**The installer says a command is missing.** Close the terminal, open a new one, and run the install command again.
 
-```text
-http://127.0.0.1:8083
-```
+**ffmpeg or ffprobe is missing.** Run `ffmpeg -version` in a new terminal. If that fails, run the installer again or enter the full paths in the app's settings.
 
-If you changed the port in `config/debripod.local.json`, use that port instead.
-
-### The installer says a command is still missing
-
-Close the terminal, open a new one, and run the same install command again. Some system installers update PATH only for new terminal sessions.
-
-### ffmpeg or ffprobe is missing
-
-Check that the commands work in a fresh terminal.
-
-```bash
-ffmpeg -version
-ffprobe -version
-```
-
-If they do not work, rerun the installer, install ffmpeg manually, or set full executable paths in Playback settings. Some Linux distributions require an extra multimedia repository before ffmpeg can be installed through the default package manager.
-
-### Python cannot import Flask or another dependency
-
-Activate the DebriPod virtual environment and reinstall requirements.
-
-Windows:
+**A Python package is missing.** Reinstall the dependencies from the `debripod` folder.
 
 ```powershell
+# Windows
 .\.debripod-venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python -m pip install -e .
 ```
 
-macOS or Linux:
-
-```bash
+```sh
+# macOS and Linux
 . .debripod-venv/bin/activate
 python -m pip install -r requirements.txt
-python -m pip install -e .
 ```
 
-### Soulseek does not connect
+**Soulseek doesn't connect.** Check the username and password. If the listening port is blocked or already in use, choose another one.
 
-Confirm the username and password are correct. Restart DebriPod after changing Soulseek settings. If your network blocks incoming connections, search may still work differently from downloads or browsing. Try a different listening port only if you know the current port is blocked or already in use.
+**Debrid downloads don't start.** Check that the provider's token is set and the account is active. Then try another torrent, because not every release is available from every provider.
 
-### Real Debrid downloads do not start
+**YouTube fails.** Sites change often. Update DebriPod first. If that doesn't help, activate the environment as shown above, run `python -m pip install --upgrade "yt-dlp[default]"`, and restart DebriPod.
 
-Confirm `REAL_DEBRID_API_KEY` is set. Confirm your Real Debrid account is active. Try a different Knaben result because not every torrent will be cached or available.
+**Remote access fails.** Make sure DebriPod opens on its own computer first, then go through the [remote access guide](install/remote_access.md).
 
-### YouTube streaming or downloading fails
+## Development
 
-Update yt-dlp inside the virtual environment.
+DebriPod is a Python (aiohttp) server with a plain JavaScript interface. The glass effects come from [sfgl](https://github.com/JoeDoe56/sfgl). See the [architecture notes](docs/architecture.md) for the code layout, data storage, and tests, and the [changelog](CHANGELOG.md) for what's new.
 
-```bash
-python -m pip install --upgrade yt-dlp
-```
+## License
 
-Then restart DebriPod.
+DebriPod is licensed under `GPL-3.0-or-later`. See [LICENSE](LICENSE). The Soulseek library it uses is also GPL, so distributed copies must stay under GPL terms, which allow commercial use.
 
-### Remote access does not work
-
-Confirm DebriPod opens locally first. Then check Tailscale status, Tailscale Serve status, the Services page in the Tailscale admin console, and the access policy grants. Follow [remote_access.md](install/remote_access.md) for the complete setup.
-
-## Security notes
-
-DebriPod is designed as a local app and binds to `127.0.0.1`. Do not expose it directly to the public internet.
-
-Keep `config/debripod.local.json`, `data/`, downloaded media folders, and logs out of Git because they may contain usernames, API keys, session data, paths, or personal media information.
-
-Use a strong admin password. Keep API tokens private. Rotate tokens if they are ever pasted into an issue, screenshot, commit, or chat.
-
-## Dependencies
-
-Pinned Python dependencies are listed in `requirements.txt`.
-
-```text
-Flask==3.1.3
-requests==2.34.2
-Pillow==12.2.0
-aioslsk==1.6.3
-yt-dlp==2026.6.9
-webauthn==2.8.0
-watchdog==6.0.0
-```
-
-DebriPod also expects `ffmpeg` and `ffprobe` for the complete media experience.
-
-## Licensing and attributions
-
-DebriPod is licensed as `GPL-3.0-or-later`. See [LICENSE](LICENSE).
-
-This project should be treated as GPL compatible when distributed with the current Soulseek integration because `aioslsk` is licensed under GNU General Public License v3 or later. Do not add a noncommercial restriction to the normal GPL build. GPL licensed distributions must allow commercial use under the GPL terms.
-
-Attributions for direct runtime dependencies:
-
-| Component | Purpose in DebriPod | License |
+| Component | Used for | License |
 | --- | --- | --- |
-| Flask | Local web app framework | BSD 3 Clause |
-| requests | HTTP requests for service APIs | Apache 2.0 |
-| Pillow | Image and artwork handling | MIT CMU |
-| aioslsk | Soulseek client integration | GPL 3.0 or later |
-| yt-dlp | YouTube searching, streaming support, and downloads | Unlicense |
-| webauthn | Passkey and WebAuthn support | BSD 3 Clause |
-| watchdog | File watching support | Apache 2.0 |
-| ffmpeg and ffprobe | Metadata, muxing, transcoding, and compatibility checks | License depends on the installed build |
+| aiohttp | Web server and HTTP client | Apache 2.0 |
+| aioslsk | Soulseek | GPL 3.0 or later |
+| yt-dlp | YouTube and other sites | Unlicense |
+| yt-dlp-ejs | YouTube challenge solver | Unlicense, MIT and ISC |
+| Deno | JavaScript runtime for the solver | MIT |
+| webauthn | Passkeys | BSD 3-Clause |
+| keyring | Secret storage | MIT |
+| pywebpush | Notifications | MIT |
+| ffmpeg and ffprobe | Media conversion and metadata | Depends on the installed build |
 
-DebriPod interacts with external services including YouTube, Soulseek, Real Debrid, Knaben, and Last.fm. Users are responsible for following the terms of the services they enable and for only downloading or streaming media they are allowed to access.
+You are responsible for following the terms of the services you connect, and for only downloading or streaming media you are allowed to access.

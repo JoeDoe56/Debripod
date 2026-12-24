@@ -2,7 +2,7 @@
 
 DebriPod binds to `127.0.0.1` by default. That is the right default for a local media app. For remote access, use Tailscale instead of binding DebriPod directly to your LAN or the public internet.
 
-This guide uses Tailscale Services so DebriPod gets a stable HTTPS name inside your tailnet, while the Flask app can keep listening only on `127.0.0.1`.
+This guide uses Tailscale Services so DebriPod gets a stable HTTPS name inside your tailnet, while the aiohttp app can keep listening only on `127.0.0.1`.
 
 ## What you need
 
@@ -90,7 +90,7 @@ Confirm that the host can open DebriPod locally at:
 http://127.0.0.1:8083
 ```
 
-If you changed the DebriPod port in `config/debripod.local.json`, use that port in the next command instead of `8083`.
+If you selected another port with `--port` or `DEBRIPOD_PORT`, use that port in the next command instead of `8083`.
 
 ## Start Tailscale Serve for DebriPod
 

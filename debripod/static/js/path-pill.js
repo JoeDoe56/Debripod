@@ -39,6 +39,7 @@
       if(!libHeader) return;
       clearPlaybackPillHideFinalTimers();
       libHeader.classList.remove("pathPillHidden");
+      updatePathPillMaxWidth();
       setTimeout(()=> startHScrollTextAuto(document.getElementById("libHeaderText")), playbackPillTransitionMs + 20);
       animatePathPillGlassTransition("path pill shown", playbackPillTransitionMs);
     }catch(e){}
@@ -119,31 +120,48 @@
       el._dpHScrollAutoFrame = 0;
       el._dpHScrollAutoTimer = 0;
       el._dpHScrollAutoRunning = false;
+      if(el.classList) el.classList.remove("pathPillTextScrollable");
     }catch(e){}
   }
   function startHScrollTextAuto(el){
     try{
-      if(!el || !hScrollTextIsScrollable(el)) return;
+      if(!el) return;
       stopHScrollTextAuto(el);
+      if(!hScrollTextIsScrollable(el)) return;
       try{ el.style.textOverflow = "clip"; }catch(e){}
+      const isPathText = el === document.getElementById("libHeaderText") || el === pathPillNowText;
+      if(el.classList) el.classList.add(isPathText ? "pathPillTextScrollable" : "hScrollTextScrollable");
       el.scrollLeft = 0;
+      if(!el._liquidEdgeBound){el._liquidEdgeBound=true;el.addEventListener("scroll",()=>{el.dataset.scrollAway=el.scrollLeft>1?"true":"false";},{passive:true});}
       const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
       if(maxScroll <= 1) return;
       el._dpHScrollAutoTimer = setTimeout(()=>{
+        el._dpHScrollAutoTimer = 0;
         const start = performance.now();
         const pxPerSecond = 34;
         const travelMs = Math.max(900, (maxScroll / pxPerSecond) * 1000);
+        const endpointPauseMs = 1350;
+        const pauseEndA = endpointPauseMs;
+        const pauseStartB = endpointPauseMs + travelMs;
+        const pauseEndB = pauseStartB + endpointPauseMs;
+        const cycleMs = pauseEndB + travelMs;
         el._dpHScrollAutoRunning = true;
         const tick = (now)=>{
           try{
+            el._dpHScrollAutoFrame = 0;
             if(!el._dpHScrollAutoRunning || !document.body.contains(el)) return;
-            const t = (Number(now || performance.now()) - start) % ((travelMs * 2) + 900);
-            if(t <= travelMs){
-              el.scrollLeft = Math.min(maxScroll, (t / travelMs) * maxScroll);
-            }else if(t <= travelMs + 900){
-              el.scrollLeft = maxScroll;
+            const t = (Number(now || performance.now()) - start) % cycleMs;
+            // Endpoint pauses hold the position and wake again at the pause end, with no frame loop.
+            if(t <= pauseEndA || (t > pauseStartB && t <= pauseEndB)){
+              el.scrollLeft = t <= pauseEndA ? 0 : maxScroll;
+              const wakeAt = t <= pauseEndA ? pauseEndA : pauseEndB;
+              el._dpHScrollAutoTimer = setTimeout(()=>{ el._dpHScrollAutoTimer = 0; requestAnimationFrame(tick); }, Math.max(1, wakeAt - t));
+              return;
+            }
+            if(t <= pauseStartB){
+              el.scrollLeft = Math.min(maxScroll, ((t - pauseEndA) / travelMs) * maxScroll);
             }else{
-              const backT = (t - travelMs - 900) / travelMs;
+              const backT = (t - pauseEndB) / travelMs;
               el.scrollLeft = Math.max(0, maxScroll * (1 - backT));
             }
             el._dpHScrollAutoFrame = requestAnimationFrame(tick);
@@ -157,7 +175,10 @@
     try{
       if(!libList) return;
       libList.querySelectorAll(".hScrollText").forEach((el)=>{
-        if(el.closest && el.closest(".ipodItem.sel")) startHScrollTextAuto(el);
+        el.classList.toggle("hScrollTextScrollable", hScrollTextIsScrollable(el));
+        if(el.closest && el.closest(".ipodItem.sel")){
+          if(!el._dpHScrollAutoRunning && !el._dpHScrollAutoTimer) startHScrollTextAuto(el);
+        }
         else{
           stopHScrollTextAuto(el);
           try{ el.scrollLeft = 0; }catch(e){}
@@ -169,53 +190,13 @@
       }
     }catch(e){}
   }
-  function bindHScrollTextDrag(el){
-    try{
-      if(!el || el._dpHScrollBound) return;
-      el._dpHScrollBound = true;
-      return;
-      let down = false;
-      let startX = 0;
-      let startLeft = 0;
-      let moved = false;
-      el.addEventListener("pointerdown", (ev)=>{
-        if(!hScrollTextIsScrollable(el)) return;
-        stopHScrollTextAuto(el);
-        down = true;
-        moved = false;
-        startX = ev.clientX;
-        startLeft = el.scrollLeft;
-      }, {passive:true});
-      el.addEventListener("pointermove", (ev)=>{
-        if(!down || !hScrollTextIsScrollable(el)) return;
-        const dx = ev.clientX - startX;
-        if(Math.abs(dx) < 4) return;
-        moved = true;
-        el.scrollLeft = startLeft - dx;
-        try{ ev.preventDefault(); ev.stopPropagation(); }catch(e){}
-      }, {passive:false});
-      const end = (ev)=>{
-        if(moved){
-          try{ ev.preventDefault(); ev.stopPropagation(); }catch(e){}
-        }
-        down = false;
-        moved = false;
-        if(el.closest && el.closest(".ipodItem.sel")) startHScrollTextAuto(el);
-      };
-      el.addEventListener("pointerup", end, {passive:false});
-      el.addEventListener("pointercancel", end, {passive:false});
-      el.addEventListener("wheel", (ev)=>{
-        if(!hScrollTextIsScrollable(el) || Math.abs(ev.deltaX) <= Math.abs(ev.deltaY)) return;
-        try{ ev.stopPropagation(); }catch(e){}
-      }, {passive:true});
-    }catch(e){}
-  }
   var ipodScreen = document.getElementById("ipodScreen");
   var visualizerBg = document.getElementById("visualizerBg");
   var npPageFadeTimer = null;
   var npPageFadeToken = 0;
   var nowPlaying = document.getElementById("nowPlaying");
   var npArt = document.getElementById("npArt");
+  var npArtStill = document.getElementById("npArtStill");
   var pathPillNowRow = document.getElementById("pathPillNowRow");
   var pathPillNowText = document.getElementById("pathPillNowText");
   var infoPill = document.getElementById("infoPill");
@@ -225,11 +206,21 @@
   var npDur = document.getElementById("npDur");
   var npTech = document.getElementById("npTech");
   var npProgressWrap = document.getElementById("npProgressWrap");
+  var npProgressFill = document.getElementById("npProgressFill");
   var npVideoOverlay = document.getElementById("npVideoOverlay");
   var npVideo = document.getElementById("npVideo");
   var npVolumeWrap = document.getElementById("npVolumeWrap");
   var npVolumeFill = document.getElementById("npVolumeFill");
   var npSeekIndicator = document.getElementById("npSeekIndicator");
+  var pathPillMotion = {
+    currentWidth: 0,
+    targetWidth: 0,
+    currentHeight: 48,
+    targetHeight: 48,
+    raf: 0,
+    lastStepTs: 0,
+    initialized: false
+  };
   if(infoPill){
     infoPill.addEventListener("transitionend", ()=>{ forceInfoPillGlassRender("info pill transition", false); }, {passive:true});
     try{
@@ -248,34 +239,196 @@
     }
   }
 
+  function constrainPathPillWidth(infoPillMaxWidth, coverDisplayedWidth, screenFallbackWidth){
+    const fallback = Math.max(1, Number(screenFallbackWidth) || 1);
+    const info = Math.max(1, Number(infoPillMaxWidth) || fallback);
+    const cover = Math.max(1, Number(coverDisplayedWidth) || fallback);
+    return Math.max(1, Math.floor(Math.min(info, cover)));
+  }
+
+  function pathPillTextOverflows(scrollWidth, clientWidth){
+    return Number(scrollWidth) > Number(clientWidth) + 1;
+  }
+
+  function updatePathPillScrollingMasks(){
+    try{
+      [document.getElementById("libHeaderText"), pathPillNowText].forEach((el)=>{
+        if(!el || !el.classList) return;
+        el.classList.toggle("pathPillTextScrollable", pathPillTextOverflows(el.scrollWidth, el.clientWidth));
+      });
+    }catch(e){}
+  }
+
+  function markPathPillWidthChanged(){
+    try{
+      // Width was applied in this frame; re-measure its lens before this
+      // frame's paint rather than waiting for the scheduler's next RAF.
+      if(typeof glassLensesWithClass === "function") glassLensesWithClass("pathPillGlass").forEach((lens)=> lens.invalidate(true));
+      const scheduler = window.DebriPod && window.DebriPod.frameScheduler;
+      if(scheduler && scheduler.mark) scheduler.mark({metrics:true, render:true, textContrast:true, keepAlive:true});
+    }catch(e){}
+  }
+
+  function schedulePathPillMotion(){
+    if(pathPillMotion.raf) return;
+    pathPillMotion.raf = 1;
+    const step = (frameState)=>{
+      pathPillMotion.raf = 0;
+      try{
+        const now = Number((frameState && (frameState.timestamp || frameState.time)) || performance.now());
+        const interval = (typeof animationFrameIntervalMs === "function") ? animationFrameIntervalMs("pathPill") : (1000 / 60);
+        if(pathPillMotion.lastStepTs && now - pathPillMotion.lastStepTs < interval - 1){
+          schedulePathPillMotion();
+          return;
+        }
+        const elapsed = pathPillMotion.lastStepTs ? Math.max(1, now - pathPillMotion.lastStepTs) : interval;
+        pathPillMotion.lastStepTs = now;
+        const expanded=libHeader.classList.contains("pathPillExpanded");
+        const targetRadius=pathPillMotion.targetHeight/2;
+        const geometry=window.LiquidGlassMotion.advance(
+          {width:pathPillMotion.currentWidth,height:pathPillMotion.currentHeight,radius:pathPillMotion.currentRadius ?? pathPillMotion.currentHeight/2,padX:pathPillMotion.currentPadX ?? 12,padY:pathPillMotion.currentPadY ?? 8,expansion:pathPillMotion.expansion || 0},
+          {width:pathPillMotion.targetWidth,height:pathPillMotion.targetHeight,radius:targetRadius,padX:pathPillMotion.targetPadX ?? 12,padY:pathPillMotion.targetPadY ?? 8,expansion:expanded?1:0},elapsed,92);
+        pathPillMotion.currentWidth=geometry.width;pathPillMotion.currentHeight=geometry.height;pathPillMotion.currentRadius=geometry.radius;
+        document.documentElement.style.setProperty("--pathPillRenderedWidth", geometry.width.toFixed(3)+"px");
+        document.documentElement.style.setProperty("--pathPillRenderedHeight", geometry.height.toFixed(3)+"px");
+        document.documentElement.style.setProperty("--pathPillRenderedRadius", geometry.radius.toFixed(3)+"px");
+        pathPillMotion.currentPadX=geometry.padX;pathPillMotion.currentPadY=geometry.padY;pathPillMotion.expansion=geometry.expansion;
+        document.documentElement.style.setProperty("--pathPillRenderedPadX",geometry.padX+"px");
+        document.documentElement.style.setProperty("--pathPillRenderedPadY",geometry.padY+"px");
+        document.documentElement.style.setProperty("--pathPillSecondFraction",geometry.expansion+"fr");
+        markPathPillWidthChanged();
+        updatePathPillScrollingMasks();
+        if(pathPillMotion.currentWidth !== pathPillMotion.targetWidth || pathPillMotion.currentHeight !== pathPillMotion.targetHeight || Math.abs(geometry.radius-Math.min(targetRadius,geometry.width/2,geometry.height/2))>.01 || geometry.expansion!==(expanded?1:0)) schedulePathPillMotion();
+      }catch(e){}
+    };
+    try{
+      const scheduler = window.DebriPod && window.DebriPod.frameScheduler;
+      if(scheduler && scheduler.request){
+        scheduler.request("path-pill-motion", step);
+        return;
+      }
+    }catch(e){}
+    requestAnimationFrame((timestamp)=>step({timestamp:timestamp}));
+  }
+
+  function setPathPillTargetWidth(target){
+    const next = Math.max(1, Number(target) || 1);
+    const root = document.documentElement;
+    root.style.setProperty("--pathPillTargetWidth", next + "px");
+    pathPillMotion.targetWidth = next;
+    if(!pathPillMotion.initialized){
+      pathPillMotion.initialized = true;
+      pathPillMotion.currentWidth = next;
+      root.style.setProperty("--pathPillRenderedWidth", next + "px");
+      updatePathPillScrollingMasks();
+      return;
+    }
+    schedulePathPillMotion();
+  }
+
+  function setPathPillTargetHeight(target){
+    const next = Math.max(1, Number(target) || 1);
+    const root = document.documentElement;
+    root.style.setProperty("--pathPillTargetHeight", next + "px");
+    pathPillMotion.targetHeight = next;
+    if(!pathPillMotion.initialized){
+      pathPillMotion.initialized = true;
+      pathPillMotion.currentHeight = next;
+      root.style.setProperty("--pathPillRenderedHeight", next + "px");
+      return;
+    }
+    schedulePathPillMotion();
+  }
+
+  function pathPillIntrinsicTextWidth(el){
+    if(!el || !String(el.textContent || "").trim()) return 0;
+    // scrollWidth includes the stretched row's box, so it cannot shrink.
+    // A Range measures the inline content, including mixed title/album fonts.
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const width = Math.ceil(range.getBoundingClientRect().width || 0);
+    if(range.detach) range.detach();
+    return width;
+  }
+
   function updatePathPillMaxWidth(){
     try{
+      // The actual second line determines the layout. Playback state or a
+      // stale data-text attribute must not reserve space for an empty row.
+      const expanded = !!(pathPillNowText && String(pathPillNowText.textContent || "").trim());
+      if(libHeader) libHeader.classList.toggle("pathPillExpanded", expanded);
       const content = document.querySelector(".ipodScreenContent");
       const rect = content ? content.getBoundingClientRect() : null;
       const root = document.documentElement;
-      const maxWidth = rect && rect.width ? Math.max(1, Math.floor(rect.width)) : Math.max(1, Math.floor(window.innerWidth || 1) - 24);
+      const fallbackWidth = rect && rect.width ? Math.max(1, Math.floor(rect.width)) : Math.max(1, Math.floor(window.innerWidth || 1) - 24);
       const rootStyle = getComputedStyle(root);
-      const screenFrame = Math.max(0, parseFloat(rootStyle.getPropertyValue("--screenFrame")) || 0);
-      const infoWidth = Math.max(1, Math.floor(maxWidth - (screenFrame * 2)));
+      const screenFrame = Math.max(0, parseFloat(getComputedStyle(libList).paddingLeft) || 0);
+      const infoWidth = Math.max(1, Math.floor(fallbackWidth - (screenFrame * 2)));
+      const artCandidates = [npArt, npArtStill].filter(Boolean);
+      const coverRect = artCandidates
+        .map((el)=>{
+          try{
+            const style = window.getComputedStyle ? getComputedStyle(el) : null;
+            const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+            return style && style.display === "none" ? null : rect;
+          }catch(e){ return null; }
+        })
+        .find((rect)=>rect && rect.width > 1) || null;
+      const coverWidth = coverRect && coverRect.width > 1 ? coverRect.width : fallbackWidth;
+      const maxWidth = constrainPathPillWidth(infoWidth, coverWidth, fallbackWidth);
       root.style.setProperty("--pathPillMaxWidth", maxWidth + "px");
       root.style.setProperty("--infoPillWidth", infoWidth + "px");
-      root.style.setProperty("--infoPillHeight", "42px");
+      root.style.setProperty("--infoPillHeight", "48px");
       const pathText = document.getElementById("libHeaderText");
       const padX = Math.max(0, parseFloat(rootStyle.getPropertyValue("--playbackPillPadX")) || 10);
       const basePadX = 12;
-      const pathWidth = pathText ? Math.ceil(pathText.scrollWidth || pathText.offsetWidth || 0) : 0;
-      const nowWidth = (libHeader && libHeader.classList.contains("pathPillExpanded") && pathPillNowText)
-        ? Math.ceil(pathPillNowText.scrollWidth || pathPillNowText.offsetWidth || 0)
+      const pathWidth = pathPillIntrinsicTextWidth(pathText);
+      const nowWidth = (expanded && pathPillNowText)
+        ? pathPillIntrinsicTextWidth(pathPillNowText)
         : 0;
-      const expanded = !!(libHeader && libHeader.classList.contains("pathPillExpanded"));
       const targetPad = expanded ? padX : basePadX;
+      pathPillMotion.targetPadX=targetPad;
+      pathPillMotion.targetPadY=expanded?Math.max(0,parseFloat(rootStyle.getPropertyValue("--playbackPillPadY"))||5):8;
       const measured = Math.max(pathWidth, nowWidth) + targetPad * 2;
-      const minWidth = expanded ? Math.min(maxWidth, 150) : Math.min(maxWidth, 72);
+      const minWidth = Math.min(maxWidth, targetPad * 2 + 1);
       const target = Math.max(1, Math.min(maxWidth, Math.max(minWidth, measured || minWidth)));
-      root.style.setProperty("--pathPillTargetWidth", target + "px");
+      setPathPillTargetWidth(target);
+      // Height is independent of metadata; extra room stays around the text.
+      setPathPillTargetHeight(48);
     }catch(e){}
   }
   try{ window.updatePathPillMaxWidth = updatePathPillMaxWidth; }catch(e){}
+
+  // The quality line scrolls like the path pill lines when it does not fit.
+  let qualityScrollTimer = 0;
+  let qualityScrollKey = "";
+  function syncQualityLineScroll(){
+    clearTimeout(qualityScrollTimer);
+    qualityScrollTimer = setTimeout(()=>{
+      const width = npTech.parentElement ? npTech.parentElement.clientWidth : 0;
+      const key = width + "|" + npTech.textContent;
+      if(key === qualityScrollKey) return;
+      qualityScrollKey = key;
+      stopHScrollTextAuto(npTech);
+      npTech.classList.remove("hScrollTextScrollable");
+      npTech.style.textOverflow = "";
+      npTech.scrollLeft = 0;
+      startHScrollTextAuto(npTech);
+    }, 300);
+  }
+  try{
+    if(npTech){
+      new MutationObserver(syncQualityLineScroll).observe(npTech, {childList:true, characterData:true, subtree:true});
+      if("ResizeObserver" in window && npTech.parentElement) new ResizeObserver(syncQualityLineScroll).observe(npTech.parentElement);
+    }
+  }catch(e){}
+  try{
+    if("ResizeObserver" in window){
+      const pathPillGeometryObserver = new ResizeObserver(()=>updatePathPillMaxWidth());
+      [npArt, npArtStill, document.querySelector(".ipodScreenContent"), infoPill].filter(Boolean).forEach((el)=>pathPillGeometryObserver.observe(el));
+    }
+  }catch(e){}
+  try{ if(npArtStill) npArtStill.addEventListener("load", ()=>updatePathPillMaxWidth(), {passive:true}); }catch(e){}
 
   function refreshPlaybackPillTextLayer(reason, force){
     try{
@@ -289,45 +442,31 @@
     }catch(e){}
   }
 
-  function forcePathPillGlassRender(reason, refreshSource){
+  function forcePathPillGlassRender(reason, refreshSource, refreshText){
     try{
       updatePathPillMaxWidth();
-      refreshPlaybackPillTextLayer(reason || "path pill", false);
-      const renderer = liquidGlassRendererByKey("default");
-      if(!renderer) return;
-      if(renderer.setVisible) renderer.setVisible(true);
-      renderer._metricsDirty = true;
+      if(refreshText !== false) refreshPlaybackPillTextLayer(reason || "path pill", false);
+      if(typeof glassLensesWithClass !== "function") return;
       let touched = false;
-      if(renderer.lenses && renderer.lenses.length){
-        renderer.lenses.forEach((lens)=>{
-          try{
-            if(!lens || !lens.el || !lens.el.classList || !lens.el.classList.contains("pathPillGlass")) return;
-            touched = true;
-            lens.rectPx = null;
-            if(lens.updateMetrics) lens.updateMetrics();
-            lens.revealTypeIndex = 1;
-            lens._revealProgress = isPathPillVisible() ? pathPillRenderOpacity() : 0;
-          }catch(e){}
-        });
-      }
-      if(refreshSource !== false) refreshLiquidGlassVisualizerSources(reason || "path pill", {keys:["default"]});
-      if(touched && renderer.render) renderer.render(currentVisualizerFrameState());
+      glassLensesWithClass("pathPillGlass").forEach((lens)=>{
+        try{
+          touched = true;
+          lens.invalidate(true);
+          lens.setReveal(pathPillRenderOpacity());
+        }catch(e){}
+      });
+      if(refreshSource !== false) refreshLiquidGlassVisualizerSources(reason || "path pill");
+      if(touched && typeof markFrameWork === "function") markFrameWork({metrics:true, render:true, keepAlive:true});
     }catch(e){}
   }
 
   function hidePathPillGlassNow(reason){
     try{
-      const renderer = liquidGlassRendererByKey("default");
-      if(!renderer || !renderer.lenses) return;
-      renderer.lenses.forEach((lens)=>{
-        try{
-          if(!lens || !lens.el || !lens.el.classList || !lens.el.classList.contains("pathPillGlass")) return;
-          lens.revealTypeIndex = 1;
-          lens._revealProgress = 0;
-          lens.rectPx = null;
-        }catch(e){}
+      if(typeof glassLensesWithClass !== "function") return;
+      glassLensesWithClass("pathPillGlass").forEach((lens)=>{
+        try{ lens.setReveal(0); }catch(e){}
       });
-      if(renderer.render) renderer.render(currentVisualizerFrameState());
+      if(typeof markFrameWork === "function") markFrameWork({metrics:true, render:true});
     }catch(e){}
   }
 
@@ -347,23 +486,16 @@
       animatePathPillGlassTransition._token = token;
       const started = performance.now();
       let didRefresh = false;
-      let lastTick = 0;
       const tick = (now)=>{
         try{
           if(animatePathPillGlassTransition._token !== token) return;
           const frameNow = Number(now || performance.now());
-          const interval = (typeof animationFrameIntervalMs === "function") ? animationFrameIntervalMs("pathPill") : (1000 / 60);
-          if(lastTick && frameNow - lastTick < interval - 1){
-            requestAnimationFrame(tick);
-            return;
-          }
-          lastTick = frameNow;
           const elapsed = frameNow - started;
-          forcePathPillGlassRender(reason || "path pill transition", !didRefresh);
+          forcePathPillGlassRender(reason || "path pill transition", !didRefresh, !didRefresh);
           didRefresh = true;
           if(elapsed < dur) requestAnimationFrame(tick);
           else{
-            forcePathPillGlassRender((reason || "path pill transition") + " end", false);
+            forcePathPillGlassRender((reason || "path pill transition") + " end", false, true);
             refreshPlaybackPillTextLayer((reason || "path pill transition") + " text end", true);
           }
         }catch(e){}
@@ -421,51 +553,37 @@
 
   function isInfoPillVisible(){
     try{
-      return !!(infoPill && !infoPill.classList.contains("infoPillHidden"));
+      return !!(infoPill && (!infoPill.classList.contains("infoPillHidden") || infoPill.classList.contains("rangeEditorFeedback")));
     }catch(e){
       return false;
     }
   }
 
-  function forceInfoPillGlassRender(reason, refreshSource){
+  function forceInfoPillGlassRender(reason, refreshSource, refreshText){
     try{
       updatePathPillMaxWidth();
-      refreshPlaybackPillTextLayer(reason || "info pill", false);
-      const renderer = liquidGlassRendererByKey("default");
-      if(!renderer) return;
-      if(renderer.setVisible) renderer.setVisible(true);
-      renderer._metricsDirty = true;
+      if(refreshText !== false) refreshPlaybackPillTextLayer(reason || "info pill", false);
+      if(typeof glassLensesWithClass !== "function") return;
       let touched = false;
-      if(renderer.lenses && renderer.lenses.length){
-        renderer.lenses.forEach((lens)=>{
-          try{
-            if(!lens || !lens.el || !lens.el.classList || !lens.el.classList.contains("infoPillGlass")) return;
-            touched = true;
-            lens.rectPx = null;
-            if(lens.updateMetrics) lens.updateMetrics();
-            lens.revealTypeIndex = 1;
-            lens._revealProgress = isInfoPillVisible() ? infoPillRenderOpacity() : 0;
-          }catch(e){}
-        });
-      }
-      if(refreshSource !== false) refreshLiquidGlassVisualizerSources(reason || "info pill", {keys:["default"]});
-      if(touched && renderer.render) renderer.render(currentVisualizerFrameState());
+      glassLensesWithClass("infoPillGlass").forEach((lens)=>{
+        try{
+          touched = true;
+          lens.invalidate(true);
+          lens.setReveal(infoPillRenderOpacity());
+        }catch(e){}
+      });
+      if(refreshSource !== false) refreshLiquidGlassVisualizerSources(reason || "info pill");
+      if(touched && typeof markFrameWork === "function") markFrameWork({metrics:true, render:true, keepAlive:true});
     }catch(e){}
   }
 
   function hideInfoPillGlassNow(reason){
     try{
-      const renderer = liquidGlassRendererByKey("default");
-      if(!renderer || !renderer.lenses) return;
-      renderer.lenses.forEach((lens)=>{
-        try{
-          if(!lens || !lens.el || !lens.el.classList || !lens.el.classList.contains("infoPillGlass")) return;
-          lens.revealTypeIndex = 1;
-          lens._revealProgress = 0;
-          lens.rectPx = null;
-        }catch(e){}
+      if(typeof glassLensesWithClass !== "function") return;
+      glassLensesWithClass("infoPillGlass").forEach((lens)=>{
+        try{ lens.setReveal(0); }catch(e){}
       });
-      if(renderer.render) renderer.render(currentVisualizerFrameState());
+      if(typeof markFrameWork === "function") markFrameWork({metrics:true, render:true});
     }catch(e){}
   }
 
@@ -485,23 +603,16 @@
       animateInfoPillGlassTransition._token = token;
       const started = performance.now();
       let didRefresh = false;
-      let lastTick = 0;
       const tick = (now)=>{
         try{
           if(animateInfoPillGlassTransition._token !== token) return;
           const frameNow = Number(now || performance.now());
-          const interval = (typeof animationFrameIntervalMs === "function") ? animationFrameIntervalMs("infoPill") : (1000 / 60);
-          if(lastTick && frameNow - lastTick < interval - 1){
-            requestAnimationFrame(tick);
-            return;
-          }
-          lastTick = frameNow;
           const elapsed = frameNow - started;
-          forceInfoPillGlassRender(reason || "info pill transition", !didRefresh);
+          forceInfoPillGlassRender(reason || "info pill transition", !didRefresh, !didRefresh);
           didRefresh = true;
           if(elapsed < dur) requestAnimationFrame(tick);
           else{
-            forceInfoPillGlassRender((reason || "info pill transition") + " end", false);
+            forceInfoPillGlassRender((reason || "info pill transition") + " end", false, true);
             refreshPlaybackPillTextLayer((reason || "info pill transition") + " text end", true);
           }
         }catch(e){}
@@ -541,7 +652,7 @@
     playbackPillsVisible = hasNowPlayingMetadata();
     if(!playbackPillsVisible){
       hidePlaybackPillsImmediate(reason || "no media");
-      try{ if(libHeader) libHeader.classList.remove("pathPillExpanded"); }catch(e){}
+      try{ updatePathPillMaxWidth(); }catch(e){}
       showPathPill(!!pathPillPinned);
       return;
     }
@@ -550,7 +661,6 @@
     clearPlaybackPillHideFinalTimers();
     showPathPill(true);
     try{
-      if(libHeader) libHeader.classList.add("pathPillExpanded");
       setPlaybackPillVisibleClass(true);
       updatePathPillMaxWidth();
       if(infoPill){
@@ -582,7 +692,7 @@
     playbackPillsHideTimer = null;
     playbackPillsVisible = false;
     try{
-      if(infoPill){
+      if(infoPill && !infoPill.classList.contains("rangeEditorFeedback")){
         infoPill.classList.add("infoPillHidden");
         infoPill.style.pointerEvents = "none";
         animateInfoPillGlassTransition(reason || "info pill hide", playbackPillTransitionMs);
@@ -643,6 +753,44 @@
     if(playbackPillsPinned) hidePlaybackPillsImmediate("art unpin", false);
     else setPlaybackPillsPinned(true);
   }
+  function bindPlaybackPillCoverToggle(el){
+    try{
+      if(!el || el._dpPlaybackPillToggleBound) return;
+      el._dpPlaybackPillToggleBound = true;
+      const singleClickDelayMs = 320;
+      const gestureSuppressMs = 520;
+      const commit = ()=>{
+        bindPlaybackPillCoverToggle.timer = null;
+        const now = performance.now();
+        if(bindPlaybackPillCoverToggle.lastGestureAt && now - bindPlaybackPillCoverToggle.lastGestureAt < gestureSuppressMs) return;
+        bindPlaybackPillCoverToggle.lastGestureAt = now;
+        togglePlaybackPillsFromArt();
+      };
+      const run = ()=>{
+        if(bindPlaybackPillCoverToggle.timer) clearTimeout(bindPlaybackPillCoverToggle.timer);
+        bindPlaybackPillCoverToggle.timer = setTimeout(()=>{
+          commit();
+        }, singleClickDelayMs);
+      };
+      el.addEventListener("click", (ev)=>{
+        try{ ev.preventDefault(); ev.stopPropagation(); }catch(e){}
+        if(Number(ev.detail || 0) >= 2){
+          if(bindPlaybackPillCoverToggle.timer) clearTimeout(bindPlaybackPillCoverToggle.timer);
+          commit();
+        }else run();
+      }, {passive:false});
+      el.addEventListener("dblclick", (ev)=>{
+        try{ ev.preventDefault(); ev.stopPropagation(); }catch(e){}
+        if(bindPlaybackPillCoverToggle.timer) clearTimeout(bindPlaybackPillCoverToggle.timer);
+        bindPlaybackPillCoverToggle.timer = null;
+      }, {passive:false});
+    }catch(e){}
+  }
+  bindPlaybackPillCoverToggle(npArt);
+  bindPlaybackPillCoverToggle(npArtStill);
+  // The C key runs this same toggle (control-dispatcher "pills").
+  window.DebriPod = window.DebriPod || {};
+  window.DebriPod.togglePlaybackPillsFromArt = togglePlaybackPillsFromArt;
   window.addEventListener("resize", ()=>{
     wheelGlassTiltRect = null;
     visualizerArtBounds = null;

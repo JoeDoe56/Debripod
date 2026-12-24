@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" role="img" aria-label="DebriPod touch gestures and their keyboard equivalents">
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif;fill:#fff}
+.act{font-size:31px;font-weight:700;fill-opacity:.92}
+.ges{font-size:24px;fill-opacity:.55}
+.key{font-size:24px;font-weight:600;text-anchor:middle;fill-opacity:.92}
+.chip{fill:#fff;fill-opacity:.14}
+.line{stroke:#fff;stroke-opacity:.13;stroke-width:1.5;fill:none}
+.dot{fill:#fff;fill-opacity:.9}
+.body{fill:#0b0b0b;stroke:#fff;stroke-opacity:.18;stroke-width:2}
+.screen{fill:#1c1c1c}.pill{fill:#262626}.row{fill:#fff;fill-opacity:.04}.sel{fill-opacity:.14}
+.wheel{fill:#1f1f1f;stroke:#fff;stroke-opacity:.08}.center{fill:#2e2e2e}
+.wl{font-size:15px;font-weight:700;text-anchor:middle;fill-opacity:.45}
+.turn{stroke:#fff;stroke-opacity:.5;stroke-width:3;fill:none}
+</style>
+<rect width="1000" height="1000" fill="#111"/>
+<rect class="body" x="285" y="34" width="430" height="932" rx="55"/>
+<rect class="pill" x="464" y="50" width="72" height="40" rx="20"/>
+<rect class="screen" x="291" y="94" width="418" height="406" rx="20"/>
+<rect class="row sel" x="303" y="112" width="394" height="48" rx="24"/><rect class="row" x="303" y="174" width="394" height="48" rx="24"/><rect class="row" x="303" y="236" width="394" height="48" rx="24"/><rect class="row" x="303" y="298" width="394" height="48" rx="24"/><rect class="row" x="303" y="360" width="394" height="48" rx="24"/><rect class="row" x="303" y="422" width="394" height="48" rx="24"/>
+<rect class="pill" x="303" y="510" width="394" height="44" rx="22"/>
+<circle class="wheel" cx="500" cy="739" r="132.2"/>
+<circle class="center" cx="500" cy="739" r="48.7"/>
+<text class="wl" x="500" y="636.8">MENU</text>
+<text class="wl" x="397.8" y="744">◀◀</text>
+<text class="wl" x="602.2" y="744">▶▶</text>
+<text class="wl" x="500" y="851.2">▶II</text>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#fff" fill-opacity=".5"/></marker></defs>
+<path class="turn" d="M386.3 781.3 A116.3 116.3 0 0 0 457.7 847.4" marker-start="url(#ah)" marker-end="url(#ah)"/>
+<path class="line" d="M12 138 L285 138 L418.036 820.9639999999999"/><circle class="dot" cx="418.036" cy="820.9639999999999" r="5"/>
+<text class="act" x="12" y="46" text-anchor="start">Scroll</text>
+<text class="ges" x="12" y="76" text-anchor="start">Turn the wheel</text>
+<rect class="chip" x="12" y="90" width="37" height="38" rx="10"/><text class="key" x="30.5" y="117">Q</text>
+<rect class="chip" x="57" y="90" width="37" height="38" rx="10"/><text class="key" x="75.5" y="117">E</text>
+<path class="line" d="M12 259 L285 259 L405 234"/><circle class="dot" cx="405" cy="234" r="5"/>
+<text class="act" x="12" y="167" text-anchor="start">Pills</text>
+<text class="ges" x="12" y="197" text-anchor="start">Double-tap cover</text>
+<rect class="chip" x="12" y="211" width="37" height="38" rx="10"/><text class="key" x="30.5" y="238">C</text>
+<path class="line" d="M12 380 L285 380 L484 632.8"/><circle class="dot" cx="484" cy="632.8" r="5"/>
+<text class="act" x="12" y="288" text-anchor="start">Back</text>
+<text class="ges" x="12" y="318" text-anchor="start">Tap MENU</text>
+<rect class="chip" x="12" y="332" width="37" height="38" rx="10"/><text class="key" x="30.5" y="359">W</text>
+<path class="line" d="M12 501 L285 501 L498 650.8"/><circle class="dot" cx="498" cy="650.8" r="5"/>
+<text class="act" x="12" y="409" text-anchor="start">Jump to playing</text>
+<text class="ges" x="12" y="439" text-anchor="start">Hold MENU</text>
+<rect class="chip" x="12" y="453" width="127" height="38" rx="10"/><text class="key" x="75.5" y="480">hold ⇧W</text>
+<path class="line" d="M12 622 L285 622 L476 664.8"/><circle class="dot" cx="476" cy="664.8" r="5"/>
+<text class="act" x="12" y="530" text-anchor="start">Fullscreen</text>
+<text class="ges" x="12" y="560" text-anchor="start">Swipe down on MENU</text>
+<rect class="chip" x="12" y="574" width="52" height="38" rx="10"/><text class="key" x="38" y="601">⇧W</text>
+<text class="ges" x="98" y="600" text-anchor="middle">then</text>
+<rect class="chip" x="132" y="574" width="37" height="38" rx="10"/><text class="key" x="150.5" y="601">S</text>
+<path class="line" d="M12 743 L285 743 L395.8 727"/><circle class="dot" cx="395.8" cy="727" r="5"/>
+<text class="act" x="12" y="651" text-anchor="start">Previous</text>
+<text class="ges" x="12" y="681" text-anchor="start">Tap ◀◀</text>
+<rect class="chip" x="12" y="695" width="37" height="38" rx="10"/><text class="key" x="30.5" y="722">A</text>
+<path class="line" d="M12 864 L285 864 L395.8 751"/><circle class="dot" cx="395.8" cy="751" r="5"/>
+<text class="act" x="12" y="772" text-anchor="start">History</text>
+<text class="ges" x="12" y="802" text-anchor="start">Hold ◀◀</text>
+<rect class="chip" x="12" y="816" width="127" height="38" rx="10"/><text class="key" x="75.5" y="843">hold ⇧A</text>
+<path class="line" d="M12 985 L285 985 L375.8 779"/><circle class="dot" cx="375.8" cy="779" r="5"/>
+<text class="act" x="12" y="893" text-anchor="start">Lyrics</text>
+<text class="ges" x="12" y="923" text-anchor="start">Pull from left</text>
+<rect class="chip" x="12" y="937" width="52" height="38" rx="10"/><text class="key" x="38" y="964">⇧A</text>
+<text class="ges" x="98" y="963" text-anchor="middle">then</text>
+<rect class="chip" x="132" y="937" width="37" height="38" rx="10"/><text class="key" x="150.5" y="964">S</text>
+<path class="line" d="M988 138 L715 138 L624.2 699"/><circle class="dot" cx="624.2" cy="699" r="5"/>
+<text class="act" x="988" y="46" text-anchor="end">Info panel</text>
+<text class="ges" x="988" y="76" text-anchor="end">Pull from right</text>
+<rect class="chip" x="831" y="90" width="52" height="38" rx="10"/><text class="key" x="857" y="117">⇧D</text>
+<text class="ges" x="917" y="116" text-anchor="middle">then</text>
+<rect class="chip" x="951" y="90" width="37" height="38" rx="10"/><text class="key" x="969.5" y="117">S</text>
+<path class="line" d="M988 259 L715 259 L512 727"/><circle class="dot" cx="512" cy="727" r="5"/>
+<text class="act" x="988" y="167" text-anchor="end">Select</text>
+<text class="ges" x="988" y="197" text-anchor="end">Tap centre</text>
+<rect class="chip" x="951" y="211" width="37" height="38" rx="10"/><text class="key" x="969.5" y="238">S</text>
+<path class="line" d="M988 380 L715 380 L512 753"/><circle class="dot" cx="512" cy="753" r="5"/>
+<text class="act" x="988" y="288" text-anchor="end">Actions</text>
+<text class="ges" x="988" y="318" text-anchor="end">Hold centre, slide</text>
+<rect class="chip" x="861" y="332" width="127" height="38" rx="10"/><text class="key" x="924.5" y="359">hold ⇧S</text>
+<path class="line" d="M988 501 L715 501 L604.2 727"/><circle class="dot" cx="604.2" cy="727" r="5"/>
+<text class="act" x="988" y="409" text-anchor="end">Next</text>
+<text class="ges" x="988" y="439" text-anchor="end">Tap ▶▶</text>
+<rect class="chip" x="951" y="453" width="37" height="38" rx="10"/><text class="key" x="969.5" y="480">D</text>
+<path class="line" d="M988 622 L715 622 L604.2 751"/><circle class="dot" cx="604.2" cy="751" r="5"/>
+<text class="act" x="988" y="530" text-anchor="end">Queue</text>
+<text class="ges" x="988" y="560" text-anchor="end">Hold ▶▶</text>
+<rect class="chip" x="861" y="574" width="127" height="38" rx="10"/><text class="key" x="924.5" y="601">hold ⇧D</text>
+<path class="line" d="M988 743 L715 743 L516 845.2"/><circle class="dot" cx="516" cy="845.2" r="5"/>
+<text class="act" x="988" y="651" text-anchor="end">Play / pause</text>
+<text class="ges" x="988" y="681" text-anchor="end">Tap ▶II</text>
+<rect class="chip" x="891" y="695" width="97" height="38" rx="10"/><text class="key" x="939.5" y="722">Space</text>
+<path class="line" d="M988 864 L715 864 L502 827.2"/><circle class="dot" cx="502" cy="827.2" r="5"/>
+<text class="act" x="988" y="772" text-anchor="end">Now Playing</text>
+<text class="ges" x="988" y="802" text-anchor="end">Hold ▶II</text>
+<rect class="chip" x="801" y="816" width="187" height="38" rx="10"/><text class="key" x="894.5" y="843">hold ⇧Space</text>
+<path class="line" d="M988 985 L715 985 L524 813.2"/><circle class="dot" cx="524" cy="813.2" r="5"/>
+<text class="act" x="988" y="893" text-anchor="end">Random</text>
+<text class="ges" x="988" y="923" text-anchor="end">Swipe up on ▶II</text>
+<rect class="chip" x="771" y="937" width="112" height="38" rx="10"/><text class="key" x="827" y="964">⇧Space</text>
+<text class="ges" x="917" y="963" text-anchor="middle">then</text>
+<rect class="chip" x="951" y="937" width="37" height="38" rx="10"/><text class="key" x="969.5" y="964">S</text>
+</svg>

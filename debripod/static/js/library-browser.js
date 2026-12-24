@@ -8,7 +8,7 @@
         const url = "/api/library/browse?root_id=" + encodeURIComponent(root.id) + "&rel=" + encodeURIComponent(this.rel);
         let js = null;
         try{
-          js = await apiGet(url);
+          js = await apiGet(url, {localFirst:false});
         }catch(e){
           if(await restoreCachedLibraryView({kind:"folder", root:root, rel:this.rel, label:this.label})) return;
           throw e;
@@ -37,7 +37,21 @@
     return false;
   }
 
-  async function openNowFolder(){
+  async function openNowFolder(options){
+    const opts = options || {};
+    if(opts.ordinaryOrigin && window.DebriPod && DebriPod.navigationController){
+      try{
+        await DebriPod.navigationController.restoreOrdinaryOrigin(opts.ordinaryOrigin);
+        const rootId = state.now && state.now.rootId ? String(state.now.rootId) : "";
+        const rel = state.now && state.now.rel ? String(state.now.rel) : "";
+        const index = (state.items || []).findIndex((item)=>item && item.rel === rel && item.root && String(item.root.id) === rootId);
+        if(index >= 0){
+          state.sel = index;
+          renderList();
+          return;
+        }
+      }catch(e){}
+    }
     if(!state.now){
       showNowPlaying(false);
       await showRoots();
@@ -46,6 +60,7 @@
     try{
       const nav = (state.now && state.now.nav) || state.nowNavContext || (state.playbackSession && state.playbackSession.nav) || null;
       if(nav && nav.root_id && nav.kind){
+        showNowPlaying(false);
         await openNavContext(nav);
         const nowRel = state.now && state.now.rel ? state.now.rel : "";
         const nowRoot = state.now && state.now.rootId ? state.now.rootId : "";
@@ -75,17 +90,6 @@
     }catch(e){ folderRel = ""; }
 
     state.root = root;
-    state.history = [];
-    state.current = null;
-
-    if(folderRel){
-      const segs = folderRel.split("/");
-      state.history.push(folderViewObj(root, "", ""));
-      for(let i = 0; i < segs.length - 1; i++){
-        const rel = segs.slice(0, i + 1).join("/");
-        state.history.push(folderViewObj(root, rel, segs[i]));
-      }
-    }
 
     showNowPlaying(false);
     await setView(folderViewObj(root, folderRel, folderRel ? folderRel.split("/").slice(-1)[0] : ""), false);
@@ -114,17 +118,10 @@
 
   function persistedNowMeta(entry){
     const meta = (entry && entry.meta && typeof entry.meta === "object") ? entry.meta : {};
-    return Object.assign({}, meta, {
-      label: entry && entry.label ? String(entry.label || "") : (meta.label || ""),
-      title: entry && entry.title ? String(entry.title || "") : (meta.title || ""),
-      artist: entry && entry.artist ? String(entry.artist || "") : (meta.artist || ""),
-      album: entry && entry.album ? String(entry.album || "") : (meta.album || ""),
-      art: entry && entry.art ? String(entry.art || "") : (meta.art || ""),
-      streamed: !!(entry && entry.streamed),
-      source: String((entry && entry.source) || meta.source || ""),
-      ext: String((entry && entry.ext) || meta.ext || ""),
-      quality: String((entry && entry.quality) || meta.quality || "")
-    });
+    const merged = Object.assign({}, entry || {}, meta);
+    return typeof normalizePlaybackMetadata === "function"
+      ? normalizePlaybackMetadata(merged, entry, entry && entry.label)
+      : merged;
   }
 
   function serverNowMatches(rootId, rel, media){
@@ -158,7 +155,14 @@
       streamed: !!meta.streamed,
       source: meta.source || "",
       ext: meta.ext || "",
-      quality: meta.quality || ""
+      quality: meta.quality || "",
+      title: meta.title || "",
+      artist: meta.artist || "",
+      album: meta.album || "",
+      genre: meta.genre || "",
+      duration: meta.duration,
+      tech: meta.tech || "",
+      art: meta.art || ""
     };
   }
 
@@ -189,7 +193,14 @@
       streamed:!!it.streamed,
       source:it.source || "",
       ext:it.ext || "",
-      quality:it.quality || ""
+      quality:it.quality || "",
+      title:it.title || "",
+      artist:it.artist || "",
+      album:it.album || "",
+      genre:it.genre || "",
+      duration:it.duration,
+      tech:it.tech || "",
+      art:it.art || ""
     })).filter(x=>x.root.id && x.rel);
     if(!items.length && fallbackItem) items = [fallbackItem];
     if(items.length){
@@ -230,15 +241,15 @@
     }catch(e){}
     if(media === "video"){
       const q = persistedQueueItems("video", entry);
-      state.videoPlaylist = q.items.length ? q.items : [item];
-      state.videoIndex = q.index >= 0 ? q.index : 0;
+      const canonical = window.DebriPod && DebriPod.playbackQueue;
+      if(canonical) canonical.replaceFromPlayableList(q.items.length ? q.items : [item], item);
       await startVideoFromItem(item, !!forceShow, resumeAt);
       return true;
     }
     const q = persistedQueueItems("audio", entry);
-    state.playlist = q.items.length ? q.items : [item];
-    state.playIndex = q.index >= 0 ? q.index : 0;
-    await startAudioFromItem(item, state.playlist, state.playIndex, !!forceShow, resumeAt);
+    const canonical = window.DebriPod && DebriPod.playbackQueue;
+    if(canonical) canonical.replaceFromPlayableList(q.items.length ? q.items : [item], item);
+    await startAudioFromItem(item, q.items.length ? q.items : [item], q.index >= 0 ? q.index : 0, !!forceShow, resumeAt);
     return true;
   }
 
@@ -258,103 +269,108 @@ async function goBack(){
     if(typeof rangeEditorCancelActive === "function" && rangeEditorCancelActive()){
       return;
     }
-    if(nowPlaying.style.display === "block"){
-      if(!playbackPillsPinned) hidePlaybackPillsImmediate("go back", false);
-      showNowPlaying(false);
-      await waitNowPlayingFade(220);
+    const navigationController = window.DebriPod && DebriPod.navigationController;
+    if(navigationController && navigationController.isActive && navigationController.isActive()){
+      await navigationController.back();
       return;
     }
     if(state.history.length){
-      await runLibraryPageTransition(async ()=>{
-        state.current = state.history.pop();
-        setHeader();
-        try{
-          await state.current.load();
-        }catch(loadErr){
-          let restored = false;
-          try{ restored = await restoreCachedLibraryView(state.current); }catch(e){ restored = false; }
-          if(!restored) throw loadErr;
-        }
-        if(state.pendingLibSearch && state.current && state.current.kind === "libsearch"){
-          const p = state.pendingLibSearch;
-          state.pendingLibSearch = null;
-          try{
-            if(p && p.q) state.libSearch.q = p.q;
-            const inQ = document.getElementById("libSearchInput");
-            if(inQ && p && p.q) inQ.value = p.q;
-            if(p && p.engine && p.q){
-              await libDoSearch(p.engine, p.q);
-            }
-          }catch(e){}
-        }
-      });
-      return;
-    }
-    await runLibraryPageTransition(async ()=>{
+      state.current = state.history.pop();
+      // The page comes back exactly as it was left (see resetList).
+      state.current._dpReturning = true;
+      setHeader();
       try{
-        await showRoots();
+        await state.current.load();
       }catch(loadErr){
-        const restored = await restoreCachedLibraryView({kind:"roots"});
+        let restored = false;
+        try{ restored = await restoreCachedLibraryView(state.current); }catch(e){ restored = false; }
         if(!restored) throw loadErr;
       }
-    });
+      if(state.pendingLibSearch && state.current && state.current.kind === "libsearch"){
+        const p = state.pendingLibSearch;
+        state.pendingLibSearch = null;
+        try{
+          if(p && p.q) state.libSearch.q = p.q;
+          const inQ = document.getElementById("libSearchInput");
+          if(inQ && p && p.q) inQ.value = p.q;
+          let restored = false;
+          if(p && p.q && p.cache_key && typeof libRestoreSearchFromHistory === "function"){
+            restored = await libRestoreSearchFromHistory(p.q, p.cache_key);
+          }
+          if(!restored && p && p.engine && p.q){
+            await libDoSearch(p.engine, p.q);
+          }
+        }catch(e){}
+      }
+      return;
+    }
+    try{
+      await showRoots();
+    }catch(loadErr){
+      const restored = await restoreCachedLibraryView({kind:"roots"});
+      if(!restored) throw loadErr;
+    }
   }
 
   function buildPlaylistFromItems(items){
-    const pl = [];
-    for(const it of items){
-      if(it.kind === "track" || (it.kind === "file" && it.media === "audio")){
-        pl.push(it);
-      }
-    }
-    return pl;
+    // Cached/aggregate Songs rows may carry root_id instead of a root object.
+    // Resolve every candidate, not only the track that starts playback.
+    const roots = new Map((state.roots || []).map(root=>[root.id, root]));
+    const fallback = state.current && state.current.root;
+    return (items || []).filter(it=>it && !it.disabled && (it.kind === "track" || it.kind === "show_episode" || (it.kind === "file" && ["audio","video"].includes(it.media))))
+      .map(it=>{
+        const id = it.root && it.root.id || it.root_id || (fallback && fallback.id);
+        const root = it.root || roots.get(id) || (id ? {id, name:"Library", mode:"metadata"} : null);
+        return Object.assign({}, it, {root, media:it.media || "audio"});
+      }).filter(it=>it.root && it.root.id && it.rel);
+  }
+
+  let randomSelectionPending = false;
+  async function randomFromCurrentList(){
+    if(randomSelectionPending || (nowPlaying && nowPlaying.style.display === "block")) return false;
+    const queueApi = window.DebriPod && DebriPod.playbackQueueApi;
+    // A list of playable tracks (album, playlist, songs) picks a track from itself; other lists keep the Random row rules.
+    const playableList = !!(queueApi.isPlayableList && queueApi.isPlayableList(state.items));
+    if(!playableList && !_shouldAddRandom(state.items)) return false;
+    const pool = playableList ? queueApi.playableIndexes(state.items) : queueApi.randomEligibleIndexes(state.items);
+    const eligible = pool.filter(index=>!state.items[index].disabled && state.items[index].kind !== "loading");
+    if(!eligible.length) return false;
+    const index = eligible[Math.floor(Math.random() * eligible.length)];
+    const item = state.items[index];
+    randomSelectionPending = true;
+    try{
+      setSelectionFast(index);
+      // Explicit ownership survives renders and async metadata loading.
+      await selectItem(item);
+      return true;
+    }catch(error){
+      reportUiStatus(String(error && error.message || error), "warn");
+      return false;
+    }finally{ randomSelectionPending = false; }
+  }
+
+  // Lock screen / Control Center second line for an episode: "Show · Season 2" (where a song shows the artist).
+  function videoSecondLine(meta, item){
+    const m = meta || {}, it = item || {};
+    const show = String(m.show_title || it.show_title || "").trim();
+    if(!show) return m.artist || "";
+    const season = m.season != null ? m.season : it.season;
+    const n = Number(season);
+    return Number.isFinite(n) && season !== "" && season != null ? show + " · " + (n === 0 ? "Specials" : "Season " + n) : show;
   }
 
   function buildVideoPlaylistFromItems(items){
     const pl = [];
     for(const it of items){
-      if(it && it.kind === "file" && it.media === "video"){
+      if(it && (it.kind === "track" || it.kind === "show_episode" || (it.kind === "file" && (it.media === "audio" || it.media === "video")))){
         pl.push(it);
       }
     }
     return pl;
   }
 
-  async function refreshNowPlayingMeta(item){
-    if(!item) return;
-    const rootId = item.root.id;
-    const rel = item.rel;
-
-    // establish a video playlist context from the current view so next/prev works
-    try{
-      const vpl = buildVideoPlaylistFromItems(state.items || []);
-      if(vpl && vpl.length){
-        state.videoPlaylist = vpl;
-        const vidx = vpl.findIndex(x => x && x.rel === rel && x.root && x.root.id === rootId);
-        state.videoIndex = (vidx >= 0 ? vidx : 0);
-      }else{
-        // fallback to a single-item playlist
-        state.videoPlaylist = [item];
-        state.videoIndex = 0;
-      }
-    }catch(e){
-      state.videoPlaylist = [item];
-      state.videoIndex = 0;
-    }
-    try{
-      const meta = Object.assign({}, await apiGet("/api/library/filemeta?root_id=" + encodeURIComponent(rootId) + "&rel=" + encodeURIComponent(rel)), {streamed: !!item.streamed, source: item.source || "", ext: item.ext || "", quality: item.quality || ""});
-      state.now = {rootId: rootId, rel: rel, media: "audio", streamed: !!item.streamed};
-      state.nowMeta = meta;
-      try{ loadVisualizerAnalysisForTrack(rootId, rel, "audio", {streamed: !!item.streamed}); }catch(err){}
-      saveResumeNowPlaying();
-      await updateNowPlayingDisplay(meta, item.label || "Track", {animateArt: true, animatePill: true});
-      playbackPillActivity(false, "audio metadata");
-      updateMediaSession({title: meta.title, artist: meta.artist, album: meta.album, art: meta.art});
-      try{ syncMediaSessionControls(); }catch(e){}
-      lastfmOnTrack(meta);
-    }catch(e){}
-  }
   var videoOverlayActive = false;
+  var npSeekDragging = false;
 
 
   function isVideoActive(){
@@ -386,6 +402,8 @@ async function goBack(){
     }
 
     videoOverlayActive = false;
+    try{ if(window.DebriPod && DebriPod.videoAmbient) DebriPod.videoAmbient.stop(); }catch(e){}
+    try{ if(window.DebriPod && DebriPod.playbackTransport) DebriPod.playbackTransport.cancel(npVideo); }catch(e){}
     try{ npVideo.pause(); }catch(e){}
     try{
       npVideo.removeAttribute("src");
@@ -396,21 +414,40 @@ async function goBack(){
 
 
 
-  async function startVideoFromItem(item, forceShow, resumeTime){
-    if(typeof forceShow !== "boolean") forceShow = true;
-    const playbackNav = captureNavContext();
-    const sourceView = captureSourceViewContext(item, state.videoPlaylist && state.videoPlaylist.length ? state.videoPlaylist : (state.items || []), state.videoIndex >= 0 ? state.videoIndex : 0);
-    if(forceShow) showNowPlaying(true);
+  function playbackCandidatesForItem(item){
+    const visible=buildPlaylistFromItems(state.items||[]);
+    if(visible.some(candidate=>candidate.rel===item.rel&&candidate.root?.id===item.root?.id))return visible;
+    return state.videoPlaylist&&state.videoPlaylist.length?state.videoPlaylist:[item];
+  }
 
+  async function startVideoFromItem(item, forceShow, resumeTime){
+    const requestNonce = ++playbackStartRequestNonce;
+    if(typeof stopGaplessPlayback === "function")stopGaplessPlayback();
+    if(typeof forceShow !== "boolean") forceShow = true;
+    try{ preparePlaybackMediaAudio(npVideo); }catch(e){}
+    try{ unlockPlaybackMediaAudio(); }catch(e){}
+    syncCanonicalPlaybackStart(item, playbackCandidatesForItem(item), forceShow);
+    const visualizerTrackChanged = !!(state.now && (state.now.rootId !== item.root.id || state.now.rel !== item.rel));
+    if(visualizerTrackChanged) try{ beginVisualizerTrackTransition(state.nowMeta && state.nowMeta.art); }catch(e){}
+    const playbackNav = captureNavContext();
+    const sourceView = captureSourceViewContext(item, playbackCandidatesForItem(item), state.videoIndex >= 0 ? state.videoIndex : 0);
+    if(forceShow) openNowPlayingExplicit();
+
+    try{ if(window.DebriPod && DebriPod.playbackTransport) DebriPod.playbackTransport.cancel(activeAudio); }catch(e){}
     try{ if(activeAudio) activeAudio.pause(); }catch(e){}
     resetGaplessPrime();
-    destroyHlsController("audio");
 
     if(npVideoOverlay) npVideoOverlay.style.display = "flex";
     videoOverlayActive = true;
+    try{ if(window.DebriPod && DebriPod.videoAmbient) DebriPod.videoAmbient.start(); }catch(e){}
 
     const rootId = item.root.id;
     const rel = item.rel;
+    if(!(resumeTime > 0)){
+      const key = String(rootId || "") + "::" + String(rel || "").replace(/\\/g, "/").replace(/^\/+/, "");
+      const saved = state.serverMediaProgress && state.serverMediaProgress[key];
+      resumeTime = Number((saved && saved.position) || item.position || 0);
+    }
 
     try{
       if(isVideoActive() && state.now && state.now.media === "video" && state.now.rootId === rootId && state.now.rel === rel){
@@ -418,24 +455,38 @@ async function goBack(){
         if(rt0 > 0){
           try{ setTimeout(()=>{ resumeVideoViaSeekInputs(rt0); }, 200); }catch(e){}
         }
-        if(forceShow) showNowPlaying(true);
+        if(forceShow) openNowPlayingExplicit();
         return;
       }
     }catch(e){}
 
-    let meta = {};
+    const metaPromise = apiGet("/api/library/filemeta?root_id=" + encodeURIComponent(rootId) + "&rel=" + encodeURIComponent(rel))
+      .then((raw)=>normalizePlaybackMetadata(raw, item, item.label || "Video"))
+      .catch(()=>normalizePlaybackMetadata({}, item, item.label || "Video"));
+    let loadRequest;
     try{
-      meta = Object.assign({}, await apiGet("/api/library/filemeta?root_id=" + encodeURIComponent(rootId) + "&rel=" + encodeURIComponent(rel)), {streamed: !!item.streamed, source: item.source || "", ext: item.ext || "", quality: item.quality || ""});
-    }catch(e){ meta = {}; }
-    try{
-      if(!meta.art){
-        meta.art = String(item.art || item.thumbnail || item.poster || "");
-      }
-    }catch(e){}
+      try{ if(window.DebriPod && DebriPod.playbackTransport) DebriPod.playbackTransport.cancel(npVideo); }catch(e){}
+      try{ npVideo.pause(); }catch(e){}
+      npVideo.removeAttribute("src");
+      try{ npVideo.load(); }catch(e){}
+      applyVolume();
+      loadRequest = beginPlaybackLoad(npVideo, rootId, rel, "video");
+      try{ ensurePlaybackAudioSession(); }catch(e){}
+      preparePlaybackMediaAudio(npVideo);
+      unlockPlaybackMediaAudio();
+      const p = npVideo.play();
+      if(p && p.catch) p.catch((err)=>{ warnMedia("video", "play rejected" + (err && err.name ? " (" + err.name + ")" : ""), npVideo); });
+    }catch(e){
+      warnMedia("video", "start failed" + (e && e.name ? " (" + e.name + ")" : ""), npVideo);
+      return;
+    }
+    const [meta] = await Promise.all([metaPromise, loadRequest.ready]);
+    if(requestNonce !== playbackStartRequestNonce) return;
 
     state.now = {rootId: rootId, rel: rel, media: "video", streamed: !!item.streamed, nav: playbackNav};
     state.nowNavContext = playbackNav;
     state.nowMeta = meta;
+    if(visualizerTrackChanged) try{ finishVisualizerTrackTransition(meta && meta.art || item.art || ""); }catch(e){}
     try{
       let vq = Array.isArray(state.videoPlaylist) && state.videoPlaylist.length ? state.videoPlaylist : buildVideoPlaylistFromItems(state.items || []);
       if(!vq.length) vq = [item];
@@ -443,36 +494,25 @@ async function goBack(){
       if(vi < 0) vi = state.videoIndex >= 0 ? state.videoIndex : 0;
       buildPlaybackSessionUpdate({now:Object.assign({}, state.now, {meta:meta}), queue:vq, queueIndex:vi, nav:playbackNav, sourceView:sourceView, media:"video"}, "playback-start");
     }catch(e){}
-    try{ loadVisualizerAnalysisForTrack(rootId, rel, "video", {streamed: !!item.streamed}); }catch(err){}
-    visualizerVideoSampleLastTs = 0;
     saveResumeNowPlaying();
 
     await updateNowPlayingDisplay(meta, item.label || "Video", {animateArt: true, animatePill: true});
-    if(forceShow) showNowPlaying(true);
-    updateMediaSession({title: meta.title || item.label || "Video", artist: meta.artist || "", album: meta.album || "", art: meta.art || ""});
+    if(forceShow) openNowPlayingExplicit();
+    updateMediaSession({title: meta.title || item.label || "Video", artist: videoSecondLine(meta, item), album: meta.album || "", art: meta.art || ""});
     try{ syncMediaSessionControls(); }catch(e){}
 
     try{
-      try{ npVideo.pause(); }catch(e){}
-      destroyHlsController("video");
-      npVideo.removeAttribute("src");
-      try{ npVideo.load(); }catch(e){}
       try{
         if(meta && meta.art) npVideo.poster = meta.art;
         else npVideo.removeAttribute("poster");
       }catch(e){}
-      applyVolume();
-      await loadPlaybackIntoElement(npVideo, rootId, rel, "video");
-
       const rt = (resumeTime && isFinite(resumeTime)) ? Number(resumeTime) : 0;
       try{
         const pos0 = (rt > 0) ? rt : ((npVideo && isFinite(npVideo.currentTime)) ? Number(npVideo.currentTime) : 0);
         playbackMaybePost("video", rootId, rel, meta || {}, (pos0 || 0), null, true, "start");
       }catch(e){}
 
-      const p = npVideo.play();
       try{ if(rt > 0) scheduleVideoResume(rt); }catch(e){}
-      if(p && p.catch) p.catch((err)=>{ warnMedia("video", "play rejected" + (err && err.name ? " (" + err.name + ")" : ""), npVideo); });
     }catch(e){
       warnMedia("video", "start failed" + (e && e.name ? " (" + e.name + ")" : ""), npVideo);
     }
@@ -480,34 +520,96 @@ async function goBack(){
 
 
 
+  var playbackStartRequestNonce = 0;
   async function startAudioFromItem(item, playlist, index, forceShow, resumeTime){
+    const requestNonce = ++playbackStartRequestNonce;
     if(typeof forceShow !== "boolean") forceShow = true;
+    try{ preparePlaybackMediaAudio(activeAudio); }catch(e){}
+    try{ unlockPlaybackMediaAudio(); }catch(e){}
+    syncCanonicalPlaybackStart(item, playlist || state.playlist || state.items || [], forceShow);
+    const visualizerTrackChanged = !!(state.now && (state.now.rootId !== item.root.id || state.now.rel !== item.rel));
+    if(visualizerTrackChanged) try{ beginVisualizerTrackTransition(state.nowMeta && state.nowMeta.art); }catch(e){}
     const playbackNav = captureNavContext();
     const sourceView = captureSourceViewContext(item, playlist || state.playlist || state.items || [], (typeof index === "number" ? index : state.playIndex));
     stopVideoOverlay();
     const rootId = item.root.id;
     const rel = item.rel;
+    let nativeFallbackStarted = false;
 
     const same = state.now && state.now.rootId === rootId && state.now.rel === rel;
+    const nativeFirstStart = nativeFirstPlatform();
+    // Decode the current and next finite tracks before starting them so both
+    // sources can share one AudioContext clock. The regular element path is
+    // retained as a browser/stream fallback inside the loader.
+    if(state.preloadEnabled && typeof startGaplessAudioFromItem === "function"){
+      try{
+        const gaplessResult = await startGaplessAudioFromItem(item, playlist || state.playlist || [], index, forceShow, resumeTime, {
+          playbackNav,sourceView,nativeFirstStart,
+          onSlowStart: async()=>{
+            if(nativeFallbackStarted) return true;
+            try{
+              nativeFallbackStarted = true;
+              const adoptedNext = takePreloadedAudio(rootId, rel);
+              if(adoptedNext){
+                stopGaplessPlayback({preserveBuffers:true});
+                adoptPreloadedAudio(adoptedNext, rootId, rel);
+                return true;
+              }
+              // Stop the decoded transport but retain its warming buffers so
+              // the next boundary can still promote a ready PCM track.
+              stopGaplessPlayback({preserveBuffers:true});
+              try{ if(activeAudio) activeAudio.pause(); }catch(e){}
+              resetGaplessPrime();
+              activeAudio = audioMain;
+              try{ activeAudio.removeAttribute("src"); activeAudio.load(); }catch(e){}
+              const request = beginPlaybackLoad(activeAudio, rootId, rel, "audio");
+              try{ ensurePlaybackAudioSession(); }catch(e){}
+              preparePlaybackMediaAudio(activeAudio);
+              unlockPlaybackMediaAudio();
+              const p = activeAudio.play();
+              if(p && p.catch) p.catch((err)=>{ warnMedia("audio", "play rejected" + (err && err.name ? " (" + err.name + ")" : ""), activeAudio); });
+              // Keep readiness observable for diagnostics without making the
+              // user wait on it before the native element starts.
+              request.ready.catch(()=>{});
+              return true;
+            }catch(e){ nativeFallbackStarted = false; return false; }
+          }
+        });
+        if(gaplessResult === "native-started"){
+          nativeFallbackStarted = true;
+        }else if(gaplessResult){
+          return;
+        }
+      }catch(e){}
+    }
+    if(!nativeFallbackStarted && typeof stopGaplessPlayback === "function" && gaplessPlaybackActive())stopGaplessPlayback();
     if(same){
-      state.playlist = playlist || state.playlist || [item];
-      if(typeof index === "number") state.playIndex = index;
       try{
         buildPlaybackSessionUpdate({now:Object.assign({}, state.now, {nav:playbackNav, meta:state.nowMeta || {}}), queue:state.playlist, queueIndex:state.playIndex, nav:playbackNav, sourceView:sourceView, media:"audio"}, "playback-start");
       }catch(e){}
-      ensurePlayOrder(false);
       const hasPlayableSource = !!(activeAudio && (activeAudio.currentSrc || activeAudio.src));
       if(!hasPlayableSource){
         try{ replaceNowPlaying(null, "explicit-clear"); }catch(e){}
         state.now = null;
         state.nowMeta = null;
       }else{
-      if(forceShow) showNowPlaying(true);
+      if(forceShow) openNowPlayingExplicit();
 
-      const meta = Object.assign({}, state.nowMeta || {}, {streamed: !!item.streamed, source: item.source || "", ext: item.ext || "", quality: item.quality || ""});
+      const meta = normalizePlaybackMetadata(state.nowMeta || {}, item, item.label || "Track");
+      // Keep the call in the original user/ended-event stack. Awaiting the
+      // display update first can make an explicit restart look like autoplay.
+      try{
+        if(activeAudio.paused){
+          try{ ensurePlaybackAudioSession(); }catch(e){}
+          preparePlaybackMediaAudio(activeAudio);
+          unlockPlaybackMediaAudio();
+          const p = activeAudio.play();
+          if(p && p.catch) p.catch((err)=>{ warnMedia("audio", "play rejected" + (err && err.name ? " (" + err.name + ")" : ""), activeAudio); });
+        }
+      }catch(e){ warnMedia("audio", "play failed" + (e && e.name ? " (" + e.name + ")" : ""), activeAudio); }
       try{ loadVisualizerAnalysisForTrack(rootId, rel, "audio", {streamed: !!item.streamed}); }catch(err){}
       await updateNowPlayingDisplay(meta, item.label || "Track", {animateArt: false, animatePill: false});
-      if(forceShow) showNowPlaying(true);
+      if(forceShow) openNowPlayingExplicit();
       updateMediaSession({title: meta.title, artist: meta.artist, album: meta.album, art: meta.art});
       try{ syncMediaSessionControls(); }catch(e){}
       lastfmOnTrack(meta);
@@ -537,33 +639,61 @@ async function goBack(){
         title: meta.title || "",
         artist: meta.artist || "",
         album: meta.album || "",
+        genre: meta.genre || "",
         art: meta.art || "",
         position: (activeAudio && isFinite(activeAudio.currentTime)) ? activeAudio.currentTime : 0,
         duration: (activeAudio && activeAudio.duration && isFinite(activeAudio.duration)) ? activeAudio.duration : null,
         playing: (activeAudio && !activeAudio.paused),
         nav: playbackNav,
         source_view: sourceView,
+        tech: meta.tech || "",
+        quality: meta.quality || "",
         event: "time"
       });
 
-      preloadNextAudio();
+      try{ armNextTrackPreload(); }catch(e){}
       return;
       }
     }
 
-    if(forceShow) showNowPlaying(true);
+    if(forceShow) openNowPlayingExplicit();
 
-    const meta = await apiGet("/api/library/filemeta?root_id=" + encodeURIComponent(rootId) + "&rel=" + encodeURIComponent(rel));
-
-    try{ if(activeAudio) activeAudio.pause(); }catch(e){}
-    destroyHlsController("audio");
-    resetGaplessPrime();
-    try{ activeAudio.removeAttribute("src"); activeAudio.load(); }catch(e){}
+    const adopted = nativeFallbackStarted ? null : takePreloadedAudio(rootId, rel);
+    if(!nativeFallbackStarted){
+      try{ if(window.DebriPod && DebriPod.playbackTransport) DebriPod.playbackTransport.cancel(activeAudio); }catch(e){}
+      try{ if(activeAudio) activeAudio.pause(); }catch(e){}
+      resetGaplessPrime();
+      try{ activeAudio.removeAttribute("src"); activeAudio.load(); }catch(e){}
+    }
 
     try{ applyVolume(); }catch(e){}
     try{ enforceSingleAudio(); }catch(e){}
 
-    await loadPlaybackIntoElement(activeAudio, rootId, rel, "audio");
+    // Start loading and call play before the first await. Browsers associate
+    // this call with the user's click (or the ended event) and otherwise may
+    // reject it after metadata/readiness awaits complete.
+    const metaPromise = apiGet("/api/library/filemeta?root_id=" + encodeURIComponent(rootId) + "&rel=" + encodeURIComponent(rel))
+      .then((raw)=>normalizePlaybackMetadata(raw, item, item.label || "Track"))
+      .catch(()=>normalizePlaybackMetadata({}, item, item.label || "Track"));
+    let loadRequest;
+    if(nativeFallbackStarted){
+      loadRequest = {ready:Promise.resolve()};
+    }else if(adopted){
+      adoptPreloadedAudio(adopted, rootId, rel);
+      loadRequest = {ready:Promise.resolve()};
+    }else try{
+        loadRequest = beginPlaybackLoad(activeAudio, rootId, rel, "audio");
+        try{ ensurePlaybackAudioSession(); }catch(e){}
+        preparePlaybackMediaAudio(activeAudio);
+        unlockPlaybackMediaAudio();
+        const p = activeAudio.play();
+        if(p && p.catch) p.catch((err)=>{ warnMedia("audio", "play rejected" + (err && err.name ? " (" + err.name + ")" : ""), activeAudio); });
+      }catch(e){
+        warnMedia("audio", "start failed" + (e && e.name ? " (" + e.name + ")" : ""), activeAudio);
+        throw e;
+      }
+    const [meta] = await Promise.all([metaPromise, loadRequest.ready]);
+    if(requestNonce !== playbackStartRequestNonce) return;
 
     const rt = (resumeTime && isFinite(resumeTime)) ? Number(resumeTime) : 0;
     if(rt > 0){
@@ -585,13 +715,11 @@ async function goBack(){
       }catch(e){}
     }
 
-    state.playlist = playlist || [item];
-    state.playIndex = (typeof index === "number") ? index : 0;
-    ensurePlayOrder(false);
 
     state.now = {rootId: rootId, rel: rel, media: "audio", streamed: !!item.streamed, nav: playbackNav};
     state.nowNavContext = playbackNav;
     state.nowMeta = meta;
+    if(visualizerTrackChanged) try{ finishVisualizerTrackTransition(meta && meta.art || item.art || ""); }catch(e){}
     try{
       buildPlaybackSessionUpdate({now:Object.assign({}, state.now, {meta:meta}), queue:state.playlist, queueIndex:state.playIndex, nav:playbackNav, sourceView:sourceView, media:"audio"}, "playback-start");
     }catch(e){}
@@ -620,31 +748,28 @@ async function goBack(){
       title: meta.title || "",
       artist: meta.artist || "",
       album: meta.album || "",
+      genre: meta.genre || "",
       art: meta.art || "",
       position: (rt && isFinite(rt)) ? rt : 0,
       duration: (activeAudio && activeAudio.duration && isFinite(activeAudio.duration)) ? activeAudio.duration : (meta && meta.duration ? meta.duration : null),
       playing: true,
       nav: playbackNav,
       source_view: sourceView,
+      tech: meta.tech || "",
+      quality: meta.quality || "",
       event: "start"
     });
 
     await updateNowPlayingDisplay(meta, item.label || "Track", {animateArt: true, animatePill: true});
-    if(forceShow) showNowPlaying(true);
+    if(forceShow) openNowPlayingExplicit();
     updateMediaSession({title: meta.title, artist: meta.artist, album: meta.album, art: meta.art});
     try{ syncMediaSessionControls(); }catch(e){}
     lastfmOnTrack(meta);
 
     try{ ensurePlaybackAudioSession(); }catch(e){}
-    try{
-      await activeAudio.play();
-      if(canMediaSession()) navigator.mediaSession.playbackState = "playing";
-    }catch(e){
-      warnMedia("audio", "play rejected" + (e && e.name ? " (" + e.name + ")" : ""), activeAudio);
-      if(canMediaSession()) navigator.mediaSession.playbackState = "paused";
-    }
+    try{ syncMediaSessionPlaybackState(); }catch(e){}
 
-    setTimeout(()=>{ try{ preloadNextAudio(); }catch(e){} }, 250);
+    try{ armNextTrackPreload(); }catch(e){}
   }
 
   async function togglePlay(){
@@ -658,9 +783,18 @@ async function goBack(){
     if(!isVideoActive() && !state.now) return;
     const m = wheelMedia();
     if(!m) return;
+    const transport = window.DebriPod && DebriPod.playbackTransport;
+    if(transport){
+      try{ transport.toggle(m); }catch(e){}
+      try{ syncMediaSessionPlaybackState(); }catch(e){}
+      try{ syncMediaSessionControls(); }catch(e){}
+      return;
+    }
     if(m.paused){
 
       try{
+        try{ preparePlaybackMediaAudio(m); }catch(e){}
+        try{ unlockPlaybackMediaAudio(); }catch(e){}
         const p = m.play();
         if(p && p.catch) p.catch((err)=>{ warnMedia(isVideoActive() ? "video" : "audio", "play rejected" + (err && err.name ? " (" + err.name + ")" : ""), m); });
       }catch(e){
@@ -669,6 +803,7 @@ async function goBack(){
       if(!isVideoActive() && canMediaSession()) navigator.mediaSession.playbackState = "playing";
       try{ syncMediaSessionControls(); }catch(e){}
     }else{
+      try{ if(typeof cancelVisualizerTrackTransition === "function") cancelVisualizerTrackTransition(); }catch(e){}
       try{ m.pause(); }catch(e){}
       if(!isVideoActive() && canMediaSession()) navigator.mediaSession.playbackState = "paused";
       try{ syncMediaSessionControls(); }catch(e){}
@@ -679,6 +814,11 @@ async function goBack(){
     if(nowPlaying.style.display !== "block") return;
     const m = wheelMedia();
     if(!m) return;
+    if(!isVideoActive() && typeof gaplessPlaybackActive === "function" && gaplessPlaybackActive()){
+      const g = gaplessAudioApi(), snap = gaplessPlaybackSnapshot();
+      try{ if(g && g.seek && snap) g.seek(Math.max(0, Math.min(Number(snap.duration || 0), Number(snap.position || 0) + Number(delta || 0)))); updateGaplessUi(); }catch(e){}
+      return;
+    }
     const d = m.duration || 0;
     const t = m.currentTime || 0;
     const nt = Math.max(0, Math.min(d || (t + delta), t + delta));
@@ -691,80 +831,19 @@ async function goBack(){
     }
   }
 
-  function ensurePlayOrder(forceRebuild){
-    if(!state.shuffleEnabled){
-      state.playOrder = null;
-      state.orderPos = 0;
-      state.playOrderPlaylist = null;
-      return;
-    }
-    const pl = state.playlist || [];
-    const n = pl.length || 0;
-    if(n <= 0){
-      state.playOrder = [];
-      state.orderPos = 0;
-      state.playOrderPlaylist = pl;
-      return;
-    }
-    const idx = (typeof state.playIndex === "number" && state.playIndex >= 0 && state.playIndex < n) ? state.playIndex : 0;
-
-    const same = (!forceRebuild &&
-      state.playOrderPlaylist === pl &&
-      Array.isArray(state.playOrder) &&
-      state.playOrder.length === n);
-
-    if(same){
-      const p = state.playOrder.indexOf(idx);
-      if(p >= 0){
-        state.orderPos = p;
-        return;
-      }
-    }
-
-    const rest = [];
-    for(let i=0;i<n;i++){
-      if(i !== idx) rest.push(i);
-    }
-    for(let i=rest.length-1;i>0;i--){
-      const j = Math.floor(Math.random() * (i + 1));
-      const tmp = rest[i];
-      rest[i] = rest[j];
-      rest[j] = tmp;
-    }
-    state.playOrder = [idx].concat(rest);
-    state.orderPos = 0;
-    state.playOrderPlaylist = pl;
-  }
-
-  function nextIndexPeek(){
-    if(state.shuffleEnabled && Array.isArray(state.playOrder)){
-      const p = (state.orderPos || 0) + 1;
-      if(p < state.playOrder.length) return state.playOrder[p];
-      return null;
-    }
-    const ni = (state.playIndex || 0) + 1;
-    if(ni >= 0 && ni < state.playlist.length) return ni;
-    return null;
-  }
-
-  function prevIndexPeek(){
-    if(state.shuffleEnabled && Array.isArray(state.playOrder)){
-      const p = (state.orderPos || 0) - 1;
-      if(p >= 0 && p < state.playOrder.length) return state.playOrder[p];
-      return null;
-    }
-    const pi = (state.playIndex || 0) - 1;
-    if(pi >= 0 && pi < state.playlist.length) return pi;
-    return null;
-  }
-
   function setShuffleEnabled(on){
     const nextOn = !!on;
+    try{
+      const canonical = window.DebriPod && DebriPod.playbackQueue;
+      // Rebuild on every enable so each shuffle toggle gets a fresh order,
+      // even when a restored session already had shuffle enabled.
+      if(canonical) canonical.setShuffle(nextOn);
+    }catch(e){}
     if(nextOn){
       try{
         if((!Array.isArray(state.playlist) || state.playlist.length <= 1) && state.playbackSession && Array.isArray(state.playbackSession.queue) && state.playbackSession.queue.length > 1){
-          state.playlist = state.playbackSession.queue.slice();
-          state.playIndex = Math.max(0, Math.min(state.playlist.length - 1, Number(state.playbackSession.queueIndex || 0)));
+          const canonicalQueue = window.DebriPod && DebriPod.playbackQueue;
+          if(canonicalQueue) canonicalQueue.restoreFromPlaybackSession(state.playbackSession);
         }
         const needsQueue = !Array.isArray(state.playlist) || state.playlist.length <= 1;
         const canUseCurrentList = !(state.current && (state.current.kind === "history" || state.current.kind === "playback_queue"));
@@ -772,24 +851,38 @@ async function goBack(){
           const pl = buildPlaylistFromItems(state.items || []);
           const idx = pl.findIndex(x => x && x.rel === state.now.rel && x.root && x.root.id === state.now.rootId);
           if(pl.length > 1 && idx >= 0){
-            state.playlist = pl;
-            state.playIndex = idx;
+            const canonicalQueue = window.DebriPod && DebriPod.playbackQueue;
+            if(canonicalQueue) canonicalQueue.replaceFromPlayableList(pl, pl[idx]);
           }
         }
       }catch(e){}
     }
     state.shuffleEnabled = nextOn;
     try{ localStorage.setItem("debripod_shuffle", state.shuffleEnabled ? "1" : "0"); }catch(e){}
-    if(state.shuffleEnabled) ensurePlayOrder(true);
-    else{
-      state.playOrder = null;
-      state.orderPos = 0;
-      state.playOrderPlaylist = null;
-    }
     preloadNextAudio();
     try{
       if(state.playbackSession && Array.isArray(state.playlist) && state.playlist.length){
         buildPlaybackSessionUpdate({now:state.playbackSession.now || state.now, queue:state.playlist, queueIndex:state.playIndex, nav:state.nowNavContext || state.playbackSession.nav || null, sourceView:state.playbackSession.sourceView || null, media:"audio"}, "shuffle-toggle");
+      }
+    }catch(e){}
+    try{
+      if(state.current && state.current.kind === "playback_queue" && typeof buildPlaybackQueueItems === "function"){
+        const selected = state.items && state.items[state.sel];
+        const selectedCanonicalIndex = selected && selected.queueIndex != null ? Number(selected.queueIndex) : -1;
+        const oldScroll = libList ? Number(libList.scrollTop || 0) : 0;
+        const rows = buildPlaybackQueueItems();
+        const selectedIndex = selectedCanonicalIndex >= 0
+          ? rows.findIndex((row)=>Number(row.queueIndex) === selectedCanonicalIndex)
+          : -1;
+        replaceListItems(rows, {
+          animate:true,
+          preserveSelection:false,
+          preserveScroll:true,
+          selectionIndex:selectedIndex >= 0 ? selectedIndex : 0,
+          transitionSelectionIdentity:selectedCanonicalIndex >= 0 ? "queue/canonical/" + selectedCanonicalIndex : "",
+          reason:"shuffle queue refresh"
+        });
+        if(libList) libList.scrollTop = oldScroll;
       }
     }catch(e){}
     updateWheelLabels();
@@ -803,11 +896,15 @@ async function goBack(){
     if(i < 0 || i >= state.playlist.length) return;
     if(typeof forceShow !== "boolean") forceShow = (nowPlaying.style.display === "block");
     const item = state.playlist[i];
-    state.playIndex = i;
     await startAudioFromItem(item, state.playlist, i, forceShow);
   }
 
   function playNext(){
+    const canonical = window.DebriPod && DebriPod.playbackQueue;
+    if(canonical && canonical.hasItems()){
+      canonical.next();
+      return;
+    }
     if(isSearchStreamActive()){
       const ni = (state.streamQueueIndex || 0) + 1;
       if(ni >= 0 && ni < state.streamQueue.length){
@@ -816,16 +913,20 @@ async function goBack(){
       return;
     }
     if(!state.playlist.length) return;
-    const ni = nextIndexPeek();
-    if(ni === null) return;
-    if(state.shuffleEnabled && Array.isArray(state.playOrder)){
-      const np = (state.orderPos || 0) + 1;
-      if(np >= 0 && np < state.playOrder.length) state.orderPos = np;
-    }
-    playIndex(ni);
+    // Fallback only: the canonical queue above handles shuffle order.
+    const ni = (state.playIndex || 0) + 1;
+    if(ni < 0 || ni >= state.playlist.length) return;
+    // Ended-event advances stay in the current view even when the legacy
+    // queue projection is being used.
+    playIndex(ni, false);
   }
 
   function playPrev(){
+    const canonical = window.DebriPod && DebriPod.playbackQueue;
+    if(canonical && canonical.hasItems()){
+      canonical.previous();
+      return;
+    }
     if(isSearchStreamActive()){
       const pi = (state.streamQueueIndex || 0) - 1;
       if(pi >= 0 && pi < state.streamQueue.length){
@@ -834,12 +935,9 @@ async function goBack(){
       return;
     }
     if(!state.playlist.length) return;
-    const pi = prevIndexPeek();
-    if(pi === null) return;
-    if(state.shuffleEnabled && Array.isArray(state.playOrder)){
-      const pp = (state.orderPos || 0) - 1;
-      if(pp >= 0 && pp < state.playOrder.length) state.orderPos = pp;
-    }
+    // Fallback only: the canonical queue above handles shuffle order.
+    const pi = (state.playIndex || 0) - 1;
+    if(pi < 0 || pi >= state.playlist.length) return;
     playIndex(pi);
   }
 
@@ -848,30 +946,39 @@ async function goBack(){
     try{
       if(!Array.isArray(state.videoPlaylist) || !state.videoPlaylist.length) return;
       if(i < 0 || i >= state.videoPlaylist.length) return;
-      state.videoIndex = i;
       const it = state.videoPlaylist[i];
       startVideoFromItem(it, (typeof forceShow === "boolean" ? forceShow : true), (resumeTime || 0));
     }catch(e){}
   }
 
   function playVideoNext(){
+    const canonical = window.DebriPod && DebriPod.playbackQueue;
+    if(canonical && canonical.hasItems()){
+      canonical.next();
+      return;
+    }
     try{
       if(!Array.isArray(state.videoPlaylist) || !state.videoPlaylist.length){
-        state.videoPlaylist = buildVideoPlaylistFromItems(state.items || []);
-        state.videoIndex = 0;
+        const candidates = buildVideoPlaylistFromItems(state.items || []);
+        if(canonical) canonical.replaceFromPlayableList(candidates, candidates[0] || null);
       }
       const ni = (state.videoIndex || 0) + 1;
       if(ni >= 0 && ni < state.videoPlaylist.length){
-        playVideoIndex(ni, true, 0);
+        playVideoIndex(ni, false, 0);
       }
     }catch(e){}
   }
 
   function playVideoPrev(){
+    const canonical = window.DebriPod && DebriPod.playbackQueue;
+    if(canonical && canonical.hasItems()){
+      canonical.previous();
+      return;
+    }
     try{
       if(!Array.isArray(state.videoPlaylist) || !state.videoPlaylist.length){
-        state.videoPlaylist = buildVideoPlaylistFromItems(state.items || []);
-        state.videoIndex = 0;
+        const candidates = buildVideoPlaylistFromItems(state.items || []);
+        if(canonical) canonical.replaceFromPlayableList(candidates, candidates[0] || null);
       }
       const pi = (state.videoIndex || 0) - 1;
       if(pi >= 0 && pi < state.videoPlaylist.length){
@@ -887,12 +994,17 @@ async function goBack(){
       const d = el.duration || 0;
       const t = el.currentTime || 0;
       if(d > 0){
-        npSeek.value = Math.floor((t / d) * 1000);
+        // While the wheel or range thumb is being dragged the preview is the
+        // source of truth. Media timeupdate events arrive asynchronously and
+        // used to pull the fill behind the seek indicator.
+        if(!npSeekDragging){
+          if(typeof seekMode === "undefined" || !seekMode) npSeek.value = Math.floor((t / d) * 1000);
+          updateProgressMeterFill((t / d) * 100);
+        }
       }
       try{ syncMediaSessionPosition(); }catch(e){}
       try{ syncMediaSessionControls(); }catch(e){}
-      npCur.textContent = fmtTime(t);
-      npDur.textContent = fmtTime(d);
+      renderInfoPillLabels();
       lastfmMaybeScrobble(false);
       try{ updateBufferedBarFor(el); }catch(e){}
       try{ enforceSingleAudio(); }catch(e){}
@@ -919,20 +1031,22 @@ async function goBack(){
     });
     el.addEventListener("play", ()=>{
       if(el !== activeAudio) return;
-      try{ ensureVisualizerAudioGraphFor(el); }catch(e){}
+      try{ preparePlaybackMediaAudio(el); }catch(e){}
       updateVisualizerState();
-      if(canMediaSession()) navigator.mediaSession.playbackState = "playing";
+      try{ syncMediaSessionPlaybackState(); }catch(e){}
       try{ syncMediaSessionControls(); }catch(e){}
       try{ syncMediaSessionPosition(); }catch(e){}
       playbackPillActivity(false, "audio play");
+      try{ updateWheelLabels(); }catch(e){}
     });
     el.addEventListener("pause", ()=>{
       if(el !== activeAudio) return;
       updateVisualizerState();
-      if(canMediaSession()) navigator.mediaSession.playbackState = "paused";
+      try{ syncMediaSessionPlaybackState(); }catch(e){}
       try{ syncMediaSessionControls(); }catch(e){}
       try{ syncMediaSessionPosition(); }catch(e){}
       showPlaybackPills(true, "audio pause");
+      try{ updateWheelLabels(); }catch(e){}
       try{
         if(state.now && state.now.rootId && state.now.rel){
           const d = (activeAudio && activeAudio.duration && isFinite(activeAudio.duration)) ? activeAudio.duration : 0;
@@ -946,12 +1060,24 @@ async function goBack(){
         el.addEventListener(name, ()=>{
           if(el !== activeAudio) return;
           warnMedia("audio", name, el);
+          if(name === "stalled" || name === "waiting") onAudioStalled(el);
+          if(name === "error") onAudioError(el);
         });
       }catch(e){}
+    });
+    el.addEventListener("playing", ()=>{
+      if(el !== activeAudio) return;
+      onAudioPlaying(el);
+    });
+    ["loadstart", "emptied"].forEach((name)=>{
+      try{ el.addEventListener(name, ()=>{ try{ if(window.DebriPod && DebriPod.playbackTransport) DebriPod.playbackTransport.cancel(el); }catch(e){} }); }catch(e){}
     });
   }
   try{ ensurePlaybackAudioSession(); }catch(e){}
   wireAudio(audioMain);
+  // Exposed for playback-loader.js: an adopted preload element needs the same
+  // ended/play listeners as the main element. wireAudio is nested in goBack().
+  window.wireAudioElement = wireAudio;
   try{ ensureVisualizerFrameLoop(); }catch(e){}
   if(npVideo){
     npVideo.addEventListener("timeupdate", ()=>{
@@ -960,10 +1086,10 @@ async function goBack(){
       const t = npVideo.currentTime || 0;
       if(d > 0){
         npSeek.value = Math.floor((t / d) * 1000);
+        updateProgressMeterFill((t / d) * 100);
       }
       try{ updateBufferedBarFor(npVideo); }catch(e){}
-      npCur.textContent = fmtTime(t);
-      npDur.textContent = fmtTime(d);
+      renderInfoPillLabels();
       try{
         if(state.now && state.now.media === "video" && state.now.rootId && state.now.rel){
           playbackMaybePost("video", state.now.rootId, state.now.rel, state.nowMeta || {}, t, d, (!npVideo.paused), "time");
@@ -973,7 +1099,7 @@ async function goBack(){
 
     npVideo.addEventListener("play", ()=>{
       if(!isVideoActive()) return;
-      try{ ensureVisualizerAudioGraphFor(npVideo); }catch(e){}
+      try{ preparePlaybackMediaAudio(npVideo); }catch(e){}
       updateVisualizerState();
       try{ syncMediaSessionControls(); }catch(e){}
       try{ syncMediaSessionPosition(); }catch(e){}
@@ -1015,12 +1141,24 @@ async function goBack(){
         });
       }catch(e){}
     });
+    ["loadstart", "emptied"].forEach((name)=>{
+      try{ npVideo.addEventListener(name, ()=>{ try{ if(window.DebriPod && DebriPod.playbackTransport) DebriPod.playbackTransport.cancel(npVideo); }catch(e){} }); }catch(e){}
+    });
   }
 
+  npSeek.addEventListener("pointerdown", ()=>{ npSeekDragging = true; });
+  npSeek.addEventListener("pointerup", ()=>{ npSeekDragging = false; });
+  npSeek.addEventListener("blur", ()=>{ npSeekDragging = false; });
   npSeek.addEventListener("input", ()=>{
     const m = wheelMedia();
+    if(!isVideoActive() && typeof gaplessPlaybackActive === "function" && gaplessPlaybackActive()){
+      const snap = gaplessPlaybackSnapshot(), g = gaplessAudioApi();
+      if(snap && g && g.seek){ try{ g.seek((parseInt(npSeek.value, 10) / 1000) * Number(snap.duration || 0)); updateGaplessUi(); }catch(e){} }
+      return;
+    }
     const d = (m && m.duration) ? m.duration : 0;
     if(d > 0){
+      updateProgressMeterFill((parseInt(npSeek.value, 10) / 1000) * 100);
       try{ m.currentTime = (parseInt(npSeek.value, 10) / 1000) * d; }catch(e){}
     }
   });
@@ -1076,11 +1214,25 @@ async function goBack(){
         }
         const items = [];
         for(const c of (js.categories || [])){
-          items.push({kind:"metacat", label:c.label, cat:c.key, root: root, badge: js.building ? "indexing" : ""});
+          items.push({kind:"metacat", label:c.label, cat:c.key, root: root, badge: js.building ? "indexing" : "", count:c.count, smart_count:c.smart_count, playlist_names:c.playlist_names});
         }
         if(js.building){
           items.push({kind:"info", label:"Indexing media files in background..."});
         }
+        resetList(items);
+      }
+    }, !!push);
+  }
+
+  async function viewFolderSources(push){
+    showNowPlaying(false);
+    await setView({
+      kind:"folder_sources",
+      label:"Folders",
+      load:async function(){
+        const cfg = await loadConfig();
+        const items = (cfg.roots || []).map(root=>({kind:"folder_source", label:root.name || "Folder", root:root, pills:[root.source ? String(root.source) : "library"]}));
+        if(!items.length) items.push({kind:"info", label:"No library folders configured"});
         resetList(items);
       }
     }, !!push);
@@ -1098,12 +1250,14 @@ async function goBack(){
         const url = "/api/library/metadata?root_id=" + encodeURIComponent(root.id) + "&level=" + encodeURIComponent(this.level) + (this.value ? "&value=" + encodeURIComponent(this.value) : "");
         let js = null;
         try{
-          js = await apiGet(url);
+          js = await apiGet(url, {localFirst:false});
         }catch(e){
           if(await restoreCachedLibraryView({kind:"metalist", root:root, level:this.level, value:this.value, label:this.label})) return;
           throw e;
         }
         const items = [];
+        const cfg = await loadConfig();
+        items.push.apply(items, categoryPreludeItems(this.level, root));
         if(this.level === "playlists"){
           items.push({kind:"playlist_create", label:"Create playlist"});
           items.push({kind:"smart_playlist_create", label:"Create smart playlist"});
@@ -1117,7 +1271,8 @@ async function goBack(){
             continue;
           }
           const out = Object.assign({}, it);
-          out.root = root;
+          out.root = out.root_id ? ((cfg.roots || []).find(candidate=>candidate.id === out.root_id) || {id:out.root_id, name:"Library", mode:"metadata"}) : root;
+          if(out.kind === "track" && !out.media) out.media = "audio";
           items.push(out);
         }
         if(js.building){
@@ -1139,12 +1294,27 @@ async function goBack(){
     }
     const it = forcedItem || currentItem();
 if(!it) return;
-    if(it.kind === "info") return;
+    if(it.disabled) return;
+    if(!it.root && it.root_id){
+      try{
+        const cfg = await loadConfig();
+        it.root = (cfg.roots || []).find(candidate=>candidate.id === it.root_id) || {id:it.root_id, name:"Library", mode:"metadata"};
+      }catch(e){ it.root = {id:it.root_id, name:"Library", mode:"metadata"}; }
+    }
+    if(!it.root && state.current && state.current.root) it.root = state.current.root;
+    if(it.kind === "info" || it.kind === "loading") return;
+
+    if(it.kind === "media_action"){
+      const actions = window.DebriPod && DebriPod.mediaActions;
+      if(actions && typeof actions.executeAction === "function") await actions.executeAction(it);
+      return;
+    }
 
     if(it.kind === "libsearch_query" || it.kind === "libsearch_filter"){
       const field = (it.kind === "libsearch_filter") ? "filter" : "q";
       try{
-        if(!state.libSearch) state.libSearch = {q:"", filter:"", engine:"combined", cache_key:"", result_source:"combined", last_count:0, results:[], knaben_results:[], slsk_users:[], editField:"", editValue:""};
+        if(!state.libSearch) state.libSearch = DebriPod.createSearchResultsState();
+        if(field === "q") state.libSearch.showSourceStatus = false;
         state.libSearch.editField = field;
         state.libSearch.editValue = (typeof state.libSearch[field] === "string") ? state.libSearch[field] : "";
         renderList();
@@ -1254,7 +1424,7 @@ if(!it) return;
         }
         await viewPlaylistAddSongs(cur.root, cur.playlistRel || "", cur.rel || "", false);
       }catch(e){
-        alert(String(e && e.message ? e.message : e));
+        reportUiStatus(String(e && e.message ? e.message : e), "warn");
       }
       return;
     }
@@ -1268,7 +1438,7 @@ if(!it) return;
         it.selected = true;
         renderList();
       }catch(e){
-        alert(String(e && e.message ? e.message : e));
+        reportUiStatus(String(e && e.message ? e.message : e), "warn");
       }
       return;
     }
@@ -1310,7 +1480,7 @@ if(!it) return;
         cur.selected = new Set();
         await viewMetaList(cur.root, "playlist_tracks", cur.playlistRel || "", cur.playlistLabel || "Playlist", false);
       }catch(e){
-        alert(String(e && e.message ? e.message : e));
+        reportUiStatus(String(e && e.message ? e.message : e), "warn");
       }
       return;
     }
@@ -1346,26 +1516,15 @@ if(!it) return;
         }catch(e){}
         renderList();
       }catch(e){
-        alert(String(e && e.message ? e.message : e));
+        reportUiStatus(String(e && e.message ? e.message : e), "warn");
       }
       return;
     }
 
     if(it.kind === "random"){
-      const idxs = [];
-      for(let i=0;i<state.items.length;i++){
-        const cand = state.items[i];
-        if(_randomEligibleItem(cand)) idxs.push(i);
-      }
-      if(!idxs.length) return;
-      const ri = idxs[Math.floor(Math.random() * idxs.length)];
-      state.sel = ri;
-      renderList();
-      try{ await new Promise(r=>setTimeout(r, 20)); }catch(e){}
-      await selectItem();
+      await randomFromCurrentList();
       return;
     }
-
 
     if(it.kind === "up"){
       await goBack();
@@ -1391,15 +1550,10 @@ if(it.kind === "libtasks_entry"){
 
     if(it.kind === "libsearch_action"){
       if(it.label === "Clear"){
-        state.libSearch.q = "";
-        state.libSearch.filter = "";
-        state.libSearch.engine = "combined";
-        state.libSearch.cache_key = "";
-        state.libSearch.result_source = "combined";
-        state.libSearch.results = [];
-        state.libSearch.knaben_results = [];
-        state.libSearch.slsk_users = [];
-        state.libSearch.last_count = 0;
+        const model = libUnifiedSearchModel();
+        model.clearFilters();
+        model.reset("", "");
+        state.libSearch.running = false;
         state.libSearch.searching = false;
         libSetStatus("", "");
         await viewLibSearch(false);
@@ -1430,20 +1584,18 @@ if(it.kind === "libtasks_entry"){
         return;
       }
       if(it.action === "settings_export"){
-        await exportUserSettings(false);
-        return;
-      }
-      if(it.action === "settings_export_secrets"){
-        if(confirm("This export can include service credentials. Keep it private.")) await exportUserSettings(true);
+        await exportUserSettings();
         return;
       }
       if(it.action === "settings_import"){
         await importUserSettings();
-        await viewAccountSettings(false);
         return;
       }
       if(it.action === "logout"){
-        window.location.href = "/logout";
+        try{
+          await fetch("/logout", {method: "POST", credentials: "same-origin", headers: {"X-CSRF-Token": String(window.DEBRIPOD_CSRF_TOKEN || "")}});
+        }catch(_err){}
+        window.location.href = "/login?logged_out=1";
         return;
       }
     }
@@ -1452,12 +1604,13 @@ if(it.kind === "libtasks_entry"){
       try{
         await editSettingRow(it);
       }catch(e){
-        alert(String(e && e.message ? e.message : e));
+        reportUiStatus(String(e && e.message ? e.message : e), "warn");
       }
       return;
     }
 
     if(it.kind === "settings_add_library_folder"){
+      if(window.DebriPodPlatform && window.DebriPodPlatform.canEditLibraryFolders === false) return;
       const setupReturnPage = String(it.setupReturnPage || "");
       const picked = setupReturnPage && typeof setupPickPath === "function" ? await setupPickPath("directory") : await settingsPickPath("directory");
       if(!picked){
@@ -1466,46 +1619,23 @@ if(it.kind === "libtasks_entry"){
         }
         return;
       }
-      await viewSettingsLibraryMode(picked, -1, true, setupReturnPage);
+      const folders = libraryFolders();
+      if(!folders.some(item=>String((item && item.path) || "").toLowerCase() === String(picked).toLowerCase())) folders.push({path:String(picked), mode:"meta"});
+      await settingsSave({LIBRARY_FOLDERS:folders}, {});
+      if(setupReturnPage && typeof viewSetupWizardPage === "function") await viewSetupWizardPage(setupReturnPage, false);
+      else await viewSettingsLibrary(false);
       return;
     }
 
     if(it.kind === "settings_library_folder"){
       const folders = libraryFolders();
       const f = folders[Number(it.folderIndex || 0)] || {};
-      await viewSettingsLibraryMode(String(f.path || ""), Number(it.folderIndex || 0), true, String(it.setupReturnPage || ""));
-      return;
-    }
-
-    if(it.kind === "settings_library_mode_choice"){
-      const cur = state.current || {};
-      const folders = libraryFolders();
-      const idx = Number(cur.folderIndex);
-      const entry = {path:String(cur.folderPath || ""), mode:String(it.mode || "list")};
-      if(!entry.path) return;
-      if(Number.isFinite(idx) && idx >= 0 && idx < folders.length){
-        folders[idx] = entry;
-      }else{
-        folders.push(entry);
-      }
-      try{
-        await settingsSave({LIBRARY_FOLDERS: folders}, {});
-        const setupReturnPage = String(cur.setupReturnPage || "");
-        if(setupReturnPage && typeof viewSetupWizardPage === "function"){
-          await viewSetupWizardPage(setupReturnPage, false);
-        }else{
-          await goBack();
-          await viewSettingsLibrary(false);
-        }
-      }catch(e){
-        const setupReturnPage = String(cur.setupReturnPage || "");
-        if(setupReturnPage && typeof libSetStatus === "function") libSetStatus(String(e && e.message ? e.message : e), "warn");
-        else alert(String(e && e.message ? e.message : e));
-      }
+      await viewSettingsLibraryDetail(String(f.path || ""), Number(it.folderIndex || 0), true, String(it.setupReturnPage || ""));
       return;
     }
 
     if(it.kind === "settings_library_remove"){
+      if(window.DebriPodPlatform && window.DebriPodPlatform.canEditLibraryFolders === false) return;
       const cur = state.current || {};
       const setupReturnPage = String(cur.setupReturnPage || "");
       if(setupReturnPage && typeof viewSetupRemoveFolderConfirm === "function"){
@@ -1521,7 +1651,7 @@ if(it.kind === "libtasks_entry"){
           await goBack();
           await viewSettingsLibrary(false);
         }catch(e){
-          alert(String(e && e.message ? e.message : e));
+          reportUiStatus(String(e && e.message ? e.message : e), "warn");
         }
       }
       return;
@@ -1532,9 +1662,7 @@ if(it.kind === "libtasks_entry"){
     }
     if(it.kind === "range_editor_input"){
       try{
-        const editor = state.inlineRangeEditor || ((state.current && state.current.kind === "range_editor") ? state.current : null);
-        if(editor && editor.rangeWheelArmed) openRangeEditorKeyboard();
-        else armRangeEditorWheel();
+        rangeEditorCenterPress();
       }catch(e){}
       return;
     }
@@ -1551,7 +1679,7 @@ if(it.kind === "libsearch_history_action"){
             throw new Error((js && js.error) ? js.error : "Failed to clear history");
           }
         }catch(e){
-          alert(String(e && e.message ? e.message : e));
+          reportUiStatus(String(e && e.message ? e.message : e), "warn");
         }
         await viewLibSearchHistory(false);
         return;
@@ -1559,18 +1687,39 @@ if(it.kind === "libsearch_history_action"){
     }
 
     if(it.kind === "libsearch_history_entry"){
-      state.pendingLibSearch = {engine: it.engine || "", q: it.q || ""};
+      state.pendingLibSearch = {engine: "combined", q: it.q || "", cache_key:it.cache_key || ""};
       await goBack();
       return;
     }
 
+    if(it.kind === "libsearch_results_summary"){
+      await viewLibSearchResultGroups(true);
+      return;
+    }
+
     if(it.kind === "libsearch_result"){
-      await viewLibSearchResultDetails(true, it);
+      await openSearchResultDetail(it);
+      return;
+    }
+
+    if(it.kind === "settings_torrent_source_toggle"){
+      const enabled=new Set((((state.appSettings||{}).TORRENT_SEARCH_ENABLED_SOURCES)||[]).map(String));
+      if(it.enabled) enabled.delete(String(it.sourceId||""));
+      else enabled.add(String(it.sourceId||""));
+      await settingsSave({TORRENT_SEARCH_ENABLED_SOURCES:Array.from(enabled)},{});
+      await viewTorrentSources(false);
       return;
     }
 
     if(it.kind === "libsearch_file_action"){
       const view = state.current || {};
+      if(String(it.action||"").startsWith("collection_")&&view._searchResult){
+        const target=view._searchResult;
+        if(it.action==="collection_items"||it.action==="collection_quality")return await viewYtdlpCollectionPage(target,it.action==="collection_items"?"items":"quality",true);
+        if(it.action==="collection_clear")target.selected.clear();
+        if(it.action==="collection_all")for(const entry of target.entries){const item=ytdlpCollectionSelection(entry,target.quality);target.selected.set(item.source_url,item);}
+        searchDownloadTouched(target);libSearchRebuildFilesList(target.buildItems());return;
+      }
       if((it.action === "result_selectall" || it.action === "result_clear" || it.action === "result_download" || it.action === "result_browse" || it.action === "result_stream") && view._searchResult){
         const target = view._searchResult;
         const src = String(target.source || "");
@@ -1594,19 +1743,19 @@ if(it.kind === "libsearch_history_action"){
           const visible = (state.items || []).filter(x=>x && x.kind === "libsearch_file" && x.selectable);
           let anyUnsel = false;
           for(const v of visible){
-            const key = src === "knaben" ? ("file:" + String(v.file_id || v.label || "")) : (src === "youtube" ? ("itag:" + String(v.itag || v.file_id || v.label || "")) : String(v.remote_path || v.label || ""));
+            const key = src === "torrent" ? ("file:" + firstIdentifierText(v.file_id, v.label)) : (src === "youtube" ? ("quality:" + firstIdentifierText(v.file_id, v.label)) : (src === "library" ? ("library:" + String(v.root_id || (target.result && target.result.root_id) || "") + ":" + String(v.rel || "")) : String(v.remote_path || v.label || "")));
             if(key && !target.selected.has(key)){ anyUnsel = true; break; }
           }
-          target.downloadQueued = false;
+          searchDownloadTouched(target);
           if(anyUnsel){
             for(const v of visible){
-              const key = src === "knaben" ? ("file:" + String(v.file_id || v.label || "")) : (src === "youtube" ? ("itag:" + String(v.itag || v.file_id || v.label || "")) : String(v.remote_path || v.label || ""));
+              const key = src === "torrent" ? ("file:" + firstIdentifierText(v.file_id, v.label)) : (src === "youtube" ? ("quality:" + firstIdentifierText(v.file_id, v.label)) : (src === "library" ? ("library:" + String(v.root_id || (target.result && target.result.root_id) || "") + ":" + String(v.rel || "")) : String(v.remote_path || v.label || "")));
               if(!key) continue;
-              target.selected.set(key, {key:key, remote_path:String(v.remote_path || ""), file_id:String(v.file_id || ""), itag:String(v.itag || v.format_id || v.file_id || ""), format_id:String(v.format_id || v.itag || v.file_id || ""), size:Number(v.size || 0), name:String(v.label || ""), source:String(v.source || src || ""), ext:String(v.ext || ((((v.pills || [])[1] && typeof (v.pills || [])[1] === "string") ? (v.pills || [])[1] : "") || "")), quality:String(v.quality || ""), bitrate:String(v.bitrate || ""), media:String(v.media || ""), direct_url:String(v.direct_url || ""), url:String((target.result && target.result.url) || "")});
+              target.selected.set(key, {key:key, remote_path:String(v.remote_path || ""), file_id:identifierText(v.file_id), size:Number(v.size || 0), name:String(v.label || ""), label:String(v.label || ""), source:String(v.source || src || ""), ext:String(v.ext || ((((v.pills || [])[1] && typeof (v.pills || [])[1] === "string") ? (v.pills || [])[1] : "") || "")), quality:String(v.quality || ""), quality_target:String(v.quality_target || ""), audio_extract:!!v.audio_extract, duration:Number(v.duration || 0), bitrate:String(v.bitrate || ""), media:String(v.media || (target.result && target.result.media) || ""), root_id:String(v.root_id || (target.result && target.result.root_id) || ""), rel:String(v.rel || ""), source_url:String(v.source_url || (target.result && (target.result.source_url || target.result.original_url || target.result.canonical_url || target.result.url)) || ""), url:String((target.result && (target.result.url || target.result.original_url || target.result.canonical_url)) || "")});
             }
           }else{
             for(const v of visible){
-              const key = src === "knaben" ? ("file:" + String(v.file_id || v.label || "")) : (src === "youtube" ? ("itag:" + String(v.itag || v.file_id || v.label || "")) : String(v.remote_path || v.label || ""));
+              const key = src === "torrent" ? ("file:" + firstIdentifierText(v.file_id, v.label)) : (src === "youtube" ? ("quality:" + firstIdentifierText(v.file_id, v.label)) : (src === "library" ? ("library:" + String(v.root_id || (target.result && target.result.root_id) || "") + ":" + String(v.rel || "")) : String(v.remote_path || v.label || "")));
               if(key) target.selected.delete(key);
             }
           }
@@ -1615,7 +1764,7 @@ if(it.kind === "libsearch_history_action"){
         }
         if(it.action === "result_clear"){
           target.selected = new Map();
-          target.downloadQueued = false;
+          searchDownloadTouched(target);
           libSearchRebuildFilesList(target.buildItems());
           return;
         }
@@ -1627,12 +1776,18 @@ if(it.kind === "libsearch_history_action"){
           libSetFileStatus("Preparing stream", "");
           try{
             const rr = target.result || {};
-            const sel = Array.from(target.selected.values()).map(x=>({remote_path:x.remote_path || "", file_id:x.file_id || "", itag:x.itag || x.format_id || x.file_id || "", format_id:x.format_id || x.itag || x.file_id || "", size:x.size || 0, name:x.name || "", source:x.source || src || "", ext:x.ext || "", quality:x.quality || "", bitrate:x.bitrate || "", media:x.media || "", direct_url:x.direct_url || "", url:x.url || rr.url || ""}));
+            if(src === "library"){
+              await startSearchStreamQueue(Array.from(target.selected.values()), 0);
+              libSetFileStatus("", "");
+              return;
+            }
+             const sel = Array.from(target.selected.values()).map(x=>({remote_path:x.remote_path || "", file_id:identifierText(x.file_id), size:x.size || 0, name:x.name || "", source:x.source || src || "", ext:x.ext || "", quality:x.quality || "", quality_target:x.quality_target || "", audio_extract:!!x.audio_extract, duration:Number(x.duration || 0), bitrate:x.bitrate || "", media:x.media || "", source_url:x.source_url || x.url || rr.source_url || rr.original_url || rr.canonical_url || rr.url || "", url:x.url || rr.url || rr.original_url || rr.canonical_url || ""}));
             const res = await apiPost("/api/libsearch/stream_selected", {
               source: src,
-              torrent_id: rr.torrent_id || "",
+              provider: rr.provider || "",
+              debrid_task_id: rr.debrid_task_id || "",
               magnet: rr.magnet || "",
-              url: rr.url || "",
+              url: rr.source_url || rr.original_url || rr.canonical_url || rr.url || "",
               channel: rr.channel || rr.user || "",
               thumbnail: rr.thumbnail || rr.art || "",
               title: rr.title || rr.directory_title || rr.directory || "Search stream",
@@ -1644,7 +1799,7 @@ if(it.kind === "libsearch_history_action"){
             await startSearchStreamQueue(js.items || [], 0);
           }catch(e){
             libSetFileStatus("Error", "warn");
-            alert(String(e && e.message ? e.message : e));
+            reportUiStatus(String(e && e.message ? e.message : e), "warn");
           }
           return;
         }
@@ -1653,36 +1808,46 @@ if(it.kind === "libsearch_history_action"){
             libSetFileStatus("Select files", "warn");
             return;
           }
-          libSetFileStatus("Queuing", "");
+          if(searchDownloadSending(target)) return;
+          const request = searchDownloadBegin(target);
+          let taskId = "", marks = [];
           try{
-            if(src === "knaben"){
-              const ids = Array.from(target.selected.values()).map(x=>String(x.file_id || "")).filter(Boolean);
+            if(src === "torrent"){
+              const ids = Array.from(target.selected.values()).map(x=>identifierText(x.file_id)).filter(Boolean);
               const rr = target.result || {};
-              const res = await apiPost("/api/rd/enqueue_selected", {torrent_id: rr.torrent_id || "", file_ids: ids, title: rr.title || "Knaben item", magnet: rr.magnet || ""});
+              const res = await apiPost("/api/debrid/enqueue_selected", {provider: rr.provider || "", debrid_task_id: rr.debrid_task_id || "", file_ids: ids, title: rr.title || "Torrent", magnet: rr.magnet || ""});
               const js = (res && res.json) ? res.json : {};
               if(!res || !res.ok || !js.ok) throw new Error((js && js.error) ? js.error : "Failed to queue download");
+              taskId = js.task_id;
+              marks = Array.from(target.selected.entries()).map(([key, x])=>[key, {file_id:identifierText(x.file_id)}]);
             }else if(src === "youtube"){
               const rr = target.result || {};
               const sel = Array.from(target.selected.values()).map(x=>({
-                file_id:String(x.file_id || x.itag || x.format_id || ""),
-                itag:String(x.itag || x.format_id || x.file_id || ""),
-                format_id:String(x.format_id || x.itag || x.file_id || ""),
+                 file_id:String(x.file_id || ""),
                 name:String(x.name || x.title || x.label || ""),
                 title:String(x.title || x.name || x.label || ""),
-                ext:String(x.ext || ""),
-                media:String(x.media || ""),
-                direct_url:String(x.direct_url || ""),
-                url:String(x.url || rr.url || ""),
+                 ext:String(x.ext || ""),
+                 quality_target:String(x.quality_target || ""),
+                 duration:Number(x.duration || 0),
+                 media:String(x.media || ""),
+                source_url:String(x.source_url || x.url || rr.source_url || rr.original_url || rr.canonical_url || rr.url || ""),
+                url:String(x.url || rr.url || rr.original_url || rr.canonical_url || ""),
                 size:Number(x.size || 0)
-              })).filter(x=>x.itag || x.format_id || x.file_id || x.url);
+              })).filter(x=>x.file_id || x.url);
+              const sentKeys = Array.from(target.selected.entries())
+                .filter(([, x])=>x.file_id || x.url || rr.url || rr.original_url || rr.canonical_url).map(([key])=>key);
               const res = await apiPost("/api/youtube/enqueue", {
-                title: rr.title || rr.directory_title || rr.name || "YouTube",
-                url: rr.url || "",
+                title: rr.title || rr.directory_title || rr.name || rr.source_label || "Media",
+                source: src,
+                source_label: rr.source_label || "YouTube",
+                url: rr.source_url || rr.original_url || rr.canonical_url || rr.url || "",
                 selected: sel
               });
               const js = (res && res.json) ? res.json : {};
               if(!res || !res.ok || !js.ok) throw new Error((js && js.error) ? js.error : "Failed to queue download");
-              target.downloadQueued = true;
+              taskId = js.task_id;
+              // The server keeps the order of the request.
+              marks = sentKeys.map((key, index)=>[key, {index:index}]);
             }else if(src === "soulseek"){
               const rr = target.result || {};
               const sel = Array.from(target.selected.values()).map(x=>({remote_path:x.remote_path, size:x.size || 0})).filter(x=>x.remote_path);
@@ -1692,84 +1857,16 @@ if(it.kind === "libsearch_history_action"){
               const res = await apiPost("/api/soulseek/enqueue", {user: rr.user || "", directory: dirPath, title: title, files: sel});
               const js = (res && res.json) ? res.json : {};
               if(!res || !res.ok || !js.ok) throw new Error((js && js.error) ? js.error : "Failed to queue download");
-              for(const x of sel){
-                const key = String(x.remote_path || "");
-                if(!key) continue;
-                target.selected.set(key, {key:key, remote_path:key, size:Number(x.size || 0), download_state:"queued"});
-                try{
-                  const srcFiles = Array.isArray(rr.files) ? rr.files : [];
-                  const hit = srcFiles.find(fx => String((fx && fx.remote_path) || "") === key);
-                  if(hit) hit.download_state = "queued";
-                }catch(e){}
-              }
+              taskId = js.task_id;
+              marks = sel.map(x=>[String(x.remote_path), {remote_path:String(x.remote_path)}]);
             }
-            libSetFileStatus("", "");
-            libSearchRebuildFilesList(target.buildItems());
+            searchDownloadQueued(target, request, taskId, marks);
           }catch(e){
-            libSetFileStatus("Error", "warn");
-            alert(String(e && e.message ? e.message : e));
+            searchDownloadFailed(request);
+            reportUiStatus(String(e && e.message ? e.message : e), "warn");
           }
           return;
         }
-      }
-      if(it.action === "rd_selectall" && view._rd){
-        const visible = (state.items || []).filter(x=>x && x.kind === "libsearch_file");
-        let anyUnsel = false;
-        for(const v of visible){
-          if(v && v.file_id && !view._rd.selected.has(String(v.file_id))){
-            anyUnsel = true;
-            break;
-          }
-        }
-        if(anyUnsel){
-          for(const v of visible){
-            if(v && v.file_id) view._rd.selected.add(String(v.file_id));
-          }
-        }else{
-          for(const v of visible){
-            if(v && v.file_id) view._rd.selected.delete(String(v.file_id));
-          }
-        }
-        libSearchRebuildFilesList(view._rd.buildItems());
-        return;
-      }
-      if(it.action === "rd_clear" && view._rd){
-        view._rd.selected = new Set();
-        libSearchRebuildFilesList(view._rd.buildItems());
-        return;
-      }
-      if(it.action === "rd_download" && view._rd){
-        if(!view._rd.selected || view._rd.selected.size === 0){
-          libSetFileStatus("Select files", "warn");
-          return;
-        }
-        libSetFileStatus("Queuing", "");
-        try{
-          const ids = Array.from(view._rd.selected.values());
-          const res = await apiPost("/api/rd/enqueue_selected", {torrent_id: view._rd.torrent_id, file_ids: ids, title: view._rd.title || "Knaben item", magnet: view._rd.magnet || ""});
-          const js = (res && res.json) ? res.json : {};
-          if(!res || !res.ok || !js.ok){
-            throw new Error((js && js.error) ? js.error : "Failed to queue download");
-          }
-          libSetFileStatus("", "");
-        }catch(e){
-          libSetFileStatus("Error", "warn");
-          alert(String(e && e.message ? e.message : e));
-        }
-        return;
-      }
-
-      if(it.action === "slsk_browse_user" && view._slsk){
-        view._slsk.loadingBrowse = true;
-        libSearchRebuildFilesList(view._slsk.buildItems());
-        try{
-          await viewLibSearchSlskBrowse(true, view._slsk.user || "", view._slsk.directory || "");
-        }catch(e){
-          view._slsk.loadingBrowse = false;
-          libSearchRebuildFilesList(view._slsk.buildItems());
-          throw e;
-        }
-        return;
       }
       if(it.action === "slsk_browse_up" && view._slskbrowse){
         view._slskbrowse.current_dir = slskBrowseParentPath(view._slskbrowse.current_dir || "");
@@ -1777,9 +1874,9 @@ if(it.kind === "libsearch_history_action"){
         libSearchRebuildFilesList(view._slskbrowse.buildItems());
         return;
       }
-      if(it.action === "slsk_selectall" && (view._slsk || view._slskbrowse)){
-        const target = view._slsk || view._slskbrowse;
-        target.downloadQueued = false;
+      if(it.action === "slsk_selectall" && view._slskbrowse){
+        const target = view._slskbrowse;
+        searchDownloadTouched(target);
         const visible = (state.items || []).filter(x=>x && x.kind === "libsearch_file");
         let anyUnsel = false;
         for(const v of visible){
@@ -1803,23 +1900,24 @@ if(it.kind === "libsearch_history_action"){
         libSearchRebuildFilesList(target.buildItems());
         return;
       }
-      if(it.action === "slsk_clear" && (view._slsk || view._slskbrowse)){
-        const target = view._slsk || view._slskbrowse;
+      if(it.action === "slsk_clear" && view._slskbrowse){
+        const target = view._slskbrowse;
         target.selected = new Map();
-        target.downloadQueued = false;
+        searchDownloadTouched(target);
         libSearchRebuildFilesList(target.buildItems());
         return;
       }
-      if(it.action === "slsk_download" && (view._slsk || view._slskbrowse)){
-        const target = view._slsk || view._slskbrowse;
+      if(it.action === "slsk_download" && view._slskbrowse){
+        const target = view._slskbrowse;
         if(!target.selected || target.selected.size === 0){
           libSetFileStatus("Select files", "warn");
           return;
         }
-        libSetFileStatus("Queuing", "");
+        if(searchDownloadSending(target)) return;
+        const request = searchDownloadBegin(target);
         try{
           const sel = Array.from(target.selected.values()).map(x=>({remote_path: x.remote_path, size: x.size || 0}));
-          const dirPath = String((target.directory || target.current_dir) || "");
+          const dirPath = String(target.current_dir || "");
           const dirBase = dirPath.split("\\").filter(Boolean).slice(-1)[0] || "";
           const title = "Soulseek: " + (target.user || "") + " " + dirBase;
           const res = await apiPost("/api/soulseek/enqueue", {user: target.user || "", directory: dirPath, title: title, files: sel});
@@ -1827,12 +1925,10 @@ if(it.kind === "libsearch_history_action"){
           if(!res || !res.ok || !js.ok){
             throw new Error((js && js.error) ? js.error : "Failed to queue download");
           }
-          target.downloadQueued = true;
-          if(typeof target.buildItems === "function") libSearchRebuildFilesList(target.buildItems());
-          libSetFileStatus("", "");
+          searchDownloadQueued(target, request, js.task_id, sel.map(x=>[String(x.remote_path || ""), {remote_path:String(x.remote_path || "")}]));
         }catch(e){
-          libSetFileStatus("Error", "warn");
-          alert(String(e && e.message ? e.message : e));
+          searchDownloadFailed(request);
+          reportUiStatus(String(e && e.message ? e.message : e), "warn");
         }
         return;
       }
@@ -1847,10 +1943,6 @@ if(it.kind === "libsearch_history_action"){
         const view = state.current || {};
         if(view._searchResult && typeof view._searchResult.buildItems === "function"){
           libSearchRebuildFilesList(view._searchResult.buildItems());
-        }else if(view._rd && typeof view._rd.buildItems === "function"){
-          libSearchRebuildFilesList(view._rd.buildItems());
-        }else if(view._slsk && typeof view._slsk.buildItems === "function"){
-          libSearchRebuildFilesList(view._slsk.buildItems());
         }else if(view._slskbrowse && typeof view._slskbrowse.buildItems === "function"){
           libSearchRebuildFilesList(view._slskbrowse.buildItems());
         }else{
@@ -1914,35 +2006,23 @@ if(it.kind === "libtask_action"){
         if(v && v.file_id) view.selected.delete(String(v.file_id));
       }
     }
-    const prevSel = state.sel;
-    const prevScroll = (libList ? libList.scrollTop : 0);
-    state.items = libTaskBuildItemsForView(view);
-    const max = Math.max(0, state.items.length - 1);
-    state.sel = Math.max(0, Math.min(max, prevSel));
     setHeader();
-    renderList();
-    try{ if(libList) libList.scrollTop = prevScroll; }catch(e){}
+    updateListItemsInPlace(libTaskBuildItemsForView(view), {animate:true, reason:"task selection"});
     return;
   }
 
   if(it.action === "clear"){
     view.selected = new Set();
-    const prevSel = state.sel;
-    const prevScroll = (libList ? libList.scrollTop : 0);
-    state.items = libTaskBuildItemsForView(view);
-    const max = Math.max(0, state.items.length - 1);
-    state.sel = Math.max(0, Math.min(max, prevSel));
     setHeader();
-    renderList();
-    try{ if(libList) libList.scrollTop = prevScroll; }catch(e){}
+    updateListItemsInPlace(libTaskBuildItemsForView(view), {animate:true, reason:"task selection"});
     return;
   }
 
-  if(it.action === "pause_selected" || it.action === "cancel_selected"){
+  if(it.action === "pause_selected" || it.action === "resume_selected" || it.action === "cancel_selected"){
     if(!view.selected || view.selected.size === 0){
       return;
     }
-    const action = (it.action === "pause_selected") ? "pause" : "cancel";
+    const action = it.action.replace("_selected", "");
     for(const fid of Array.from(view.selected)){
       try{
         await apiPost("/api/tasks/file_action", {task_id: tid, file_id: String(fid), action: action});
@@ -1967,6 +2047,22 @@ if(it.kind === "libtask_action"){
     await libTasksPollTick();
     return;
   }
+
+  if(it.action === "restart_task"){
+    await apiPost("/api/tasks/restart", {task_id: tid});
+    await libTasksPollTick();
+    return;
+  }
+  if(it.action === "open_library_location"){
+    const nav = it.library_nav || {};
+    if(!nav.available) return;
+    const cfg = await loadConfig();
+    const root = (cfg.roots || []).find(candidate=>candidate.id === nav.root_id);
+    if(!root) return;
+    state.root = root;
+    await viewFolder(root, String(nav.rel || ""), "Open library location", true);
+    return;
+  }
   if(it.action === "clear_task"){
     await apiPost("/api/tasks/clear", {task_id: tid});
     await libTasksPollTick();
@@ -1981,14 +2077,8 @@ if(it.kind === "libtask_file"){
       else it.selected = !it.selected;
     }catch(e){}
     const view = state.current || {};
-    const prevSel = state.sel;
-    const prevScroll = (libList ? libList.scrollTop : 0);
-    state.items = libTaskBuildItemsForView(view);
-    const max = Math.max(0, state.items.length - 1);
-    state.sel = Math.max(0, Math.min(max, prevSel));
     setHeader();
-    renderList();
-    try{ if(libList) libList.scrollTop = prevScroll; }catch(e){}
+    updateListItemsInPlace(libTaskBuildItemsForView(view), {animate:true, reason:"task file selection"});
     return;
   }
 }
@@ -1996,6 +2086,11 @@ if(it.kind === "libtask_file"){
 if(it.kind === "queue_item"){
       const item = it.queueItem || null;
       const index = Math.max(0, Number(it.queueIndex || 0));
+      const canonical = window.DebriPod && DebriPod.playbackQueue;
+      if(canonical && canonical.hasItems()){
+        await canonical.playIndex(index, {forceShow:true});
+        return;
+      }
       if(it.queueKind === "stream" && typeof playStreamQueueIndex === "function"){
         await playStreamQueueIndex(index, true);
         return;
@@ -2005,10 +2100,6 @@ if(it.kind === "queue_item"){
         return;
       }
       if(it.queueKind === "shuffle"){
-        const orderPos = Math.max(0, Number(it.queueOrderPos || 0));
-        if(Array.isArray(state.playOrder) && orderPos >= 0 && orderPos < state.playOrder.length){
-          state.orderPos = orderPos;
-        }
         if(Array.isArray(state.playlist) && item){
           await startAudioFromItem(item, state.playlist, index, true, 0);
         }
@@ -2033,10 +2124,11 @@ if(it.kind === "root"){
     }
     if(it.kind === "nowplaying"){
       await resumeFromServerNow(false);
-      showNowPlaying(true, {explicit:true});
+      await openNowPlayingExplicit({explicit:true});
       return;
     }
     if(it.kind === "history_item"){
+      state.restoringQueueSessionId = it.queueSessionId || "";
       // Restore the last browsing context first, then play
       const nav = (it.nav && typeof it.nav === "object") ? it.nav : {};
       if(nav && nav.root_id){
@@ -2054,16 +2146,6 @@ if(it.kind === "root"){
               folderRel = parts.join("/");
             }catch(e){ folderRel = ""; }
             state.root = root;
-            state.history = [];
-            state.current = null;
-            if(folderRel){
-              const segs = folderRel.split("/");
-              state.history.push(folderViewObj(root, "", ""));
-              for(let i = 0; i < segs.length - 1; i++){
-                const r = segs.slice(0, i + 1).join("/");
-                state.history.push(folderViewObj(root, r, segs[i]));
-              }
-            }
             showNowPlaying(false);
             await setView(folderViewObj(root, folderRel, folderRel ? folderRel.split("/").slice(-1)[0] : ""), false);
           }
@@ -2074,7 +2156,7 @@ if(it.kind === "root"){
       const sn = state.serverNow;
       const sameAsServer = (sn && sn.root_id === it.rootId && sn.rel === it.rel && (sn.media || "") === it.media);
       if(it.media === "audio"){
-        const itemObj = {kind:"file", media:"audio", root:{id: it.rootId}, rel: it.rel, label: it.label};
+        const itemObj = {kind:"file", media:"audio", root:{id: it.rootId}, rel: it.rel, label: it.label, streamed:!!it.streamed, source:it.source || "", ext:it.ext || "", quality:it.quality || ""};
         let pl = null;
         let idx = -1;
         try{
@@ -2095,28 +2177,24 @@ if(it.kind === "root"){
         }else{
           idx = Math.max(0, Math.min(pl.length - 1, (idx >= 0 ? idx : 0)));
         }
-        const resume = (sameAsServer && state.serverNow && state.serverNow.playing && isFinite(state.serverNow.position)) ? Number(state.serverNow.position) : 0;
-        if(itemObj.root.id === "__search_stream__") {
-          state.streamQueue = pl;
-          state.streamQueueIndex = idx;
-        }
+        const resume = (sameAsServer && state.serverNow && state.serverNow.playing && isFinite(state.serverNow.position)) ? Number(state.serverNow.position) : Math.max(0, Number(it.position) || 0);
+        const canonicalQueue = window.DebriPod && DebriPod.playbackQueue;
+        if(canonicalQueue) canonicalQueue.replaceFromPlayableList(pl, itemObj);
         await startAudioFromItem(itemObj, pl, idx, true, resume);
         return;
       }
       if(it.media === "video"){
+        let videoCandidates = [];
         try{
           if(it.playlist && Array.isArray(it.playlist.items) && it.playlist.items.length){
-            state.videoPlaylist = it.playlist.items.map(x=>({kind:"file", media:String(x.media || "video"), root:{id:x.root_id}, rel:x.rel, label:x.label || "", streamed:!!x.streamed, source:x.source || "", ext:x.ext || "", quality:x.quality || ""})).filter(x=>x.root.id && x.rel);
-            const vi = isFinite(it.playlist.index) ? Number(it.playlist.index) : 0;
-            state.videoIndex = Math.max(0, Math.min(state.videoPlaylist.length - 1, vi));
+            videoCandidates = it.playlist.items.map(x=>({kind:"file", media:String(x.media || "video"), root:{id:x.root_id}, rel:x.rel, label:x.label || "", streamed:!!x.streamed, source:x.source || "", ext:x.ext || "", quality:x.quality || ""})).filter(x=>x.root.id && x.rel);
           }
         }catch(e){}
         const resume = (sameAsServer && state.serverNow && isFinite(state.serverNow.position)) ? Number(state.serverNow.position) : ((it.position && isFinite(it.position)) ? Number(it.position) : 0);
-        if(it.rootId === "__search_stream__") {
-          state.streamQueue = Array.isArray(state.videoPlaylist) ? state.videoPlaylist.slice() : [];
-          state.streamQueueIndex = state.videoIndex || 0;
-        }
-        await startVideoFromItem({kind:"file", media:"video", root:{id: it.rootId}, rel: it.rel, label: it.label, streamed: !!it.streamed, source: it.source || "", ext: it.ext || "", quality: it.quality || ""}, true, resume);
+        const videoItem = {kind:"file", media:"video", root:{id: it.rootId}, rel: it.rel, label: it.label, streamed: !!it.streamed, source: it.source || "", ext: it.ext || "", quality: it.quality || ""};
+        const canonicalQueue = window.DebriPod && DebriPod.playbackQueue;
+        if(canonicalQueue) canonicalQueue.replaceFromPlayableList(videoCandidates.length ? videoCandidates : [videoItem], videoItem);
+        await startVideoFromItem(videoItem, true, resume);
         return;
       }
       return;
@@ -2125,9 +2203,23 @@ if(it.kind === "root"){
       await viewFolder(it.root, it.rel, it.label, true);
       return;
     }
+    if(it.kind === "folder_sources"){
+      await viewFolderSources(true);
+      return;
+    }
+
+    if(it.kind === "debrid_token"){
+      try{ if(typeof beginDebridTokenEdit === "function") beginDebridTokenEdit(); }catch(e){}
+      return;
+    }
+    if(it.kind === "folder_source"){
+      state.root = it.root;
+      await viewFolder(it.root, "", it.label || "Folders", true);
+      return;
+    }
     if(it.kind === "metacat"){
       if(it.cat === "folders"){
-        await viewFolder(it.root, "", "", true);
+        await viewFolderSources(true);
         return;
       }
       if(it.cat === "artists"){
@@ -2142,16 +2234,20 @@ if(it.kind === "root"){
         await viewMetaList(it.root, "songs", "", it.label, true);
         return;
       }
-      if(it.cat === "liked_songs"){
-        await viewMetaList(it.root, "liked_songs", "", it.label, true);
-        return;
-      }
       if(it.cat === "playlists"){
         await viewMetaList(it.root, "playlists", "", it.label, true);
         return;
       }
       if(it.cat === "genres"){
         await viewMetaList(it.root, "genres", "", it.label, true);
+        return;
+      }
+      if(it.cat === "movies"){
+        await viewMetaList(it.root, "movies", "", it.label, true);
+        return;
+      }
+      if(it.cat === "shows"){
+        await viewMetaList(it.root, "shows", "", it.label, true);
         return;
       }
       if(it.cat === "videos"){
@@ -2172,13 +2268,29 @@ if(it.kind === "root"){
       await viewMetaList(it.root, "genre_albums", it.value, it.label, true);
       return;
     }
+    if(it.kind === "show"){
+      await viewMetaList(it.root, "show_seasons", it.show_key || "", it.label, true);
+      return;
+    }
+    if(it.kind === "liked_category"){
+      await viewMetaList(it.root, it.level, "", it.label, true);
+      return;
+    }
+    if(it.kind === "show_season"){
+      await viewMetaList(it.root, "show_episodes", JSON.stringify({show_key:it.show_key || "", season:Number(it.season || 0)}), it.label, true);
+      return;
+    }
+    if(it.kind === "movie" || it.kind === "show_episode"){
+      await startVideoFromItem(it, true, Number(it.position || 0));
+      return;
+    }
     if(it.kind === "playlist"){
       await viewMetaList(it.root, "playlist_tracks", it.rel || "", it.label, true);
       return;
     }
     if(it.kind === "track"){
       const pl = buildPlaylistFromItems(state.items);
-      const idx = pl.findIndex(x => x.rel === it.rel && x.root.id === it.root.id);
+      const idx = pl.findIndex(x => x.rel === it.rel && x.root.id === (it.root && it.root.id || it.root_id));
       await startAudioFromItem(it, pl, idx >= 0 ? idx : 0, true);
       return;
     }
@@ -2189,7 +2301,7 @@ if(it.kind === "root"){
       }
       if(it.media === "audio"){
         const pl = buildPlaylistFromItems(state.items);
-        const idx = pl.findIndex(x => x.rel === it.rel && x.root.id === it.root.id);
+        const idx = pl.findIndex(x => x.rel === it.rel && x.root.id === (it.root && it.root.id || it.root_id));
         await startAudioFromItem(it, pl, idx >= 0 ? idx : 0, true);
         return;
       }
@@ -2199,3 +2311,51 @@ if(it.kind === "root"){
   // ===== wheel controls =====
   var wheel = document.getElementById("wheel");
   var btnMenu = document.getElementById("btnMenu");
+  function openNowPlayingExplicit(options){
+    const controller = window.DebriPod && DebriPod.navigationController;
+    if(controller && typeof controller.openNowPlaying === "function"){
+      return controller.openNowPlaying(options || {});
+    }
+    showNowPlaying(true, {navigationControlled:true});
+    return Promise.resolve();
+  }
+
+  function syncCanonicalPlaybackStart(item, candidates, forceShow){
+    try{
+      const root = window.DebriPod || {};
+      const controller = root.playbackQueue;
+      const api = root.playbackQueueApi;
+      if(!controller || !api) return;
+      const normalized = api.normalizeQueueItem(item);
+      if(controller.isDispatching()){
+        if(normalized) controller.setCurrent(normalized.queue_id);
+        return;
+      }
+      // Only a jump inside the queue that is already playing may keep it. A
+      // start from another list (same file in another album, search results)
+      // must build a new queue, or the next track comes from the old list.
+      const incomingOrder = (Array.isArray(candidates) ? candidates : []).map(c => api.normalizeQueueItem(c)).filter(Boolean).map(c => c.queue_id);
+      const currentOrder = (controller.state.items || []).map(c => c.queue_id);
+      const sameList = incomingOrder.length === currentOrder.length && incomingOrder.every((id, i) => id === currentOrder[i]);
+      if(forceShow === false && controller.hasItems() && sameList){
+        if(normalized && controller.setCurrent(normalized.queue_id)) return;
+      }
+      // A non-dispatching replace is a new user-selected queue. Natural next
+      // and previous calls remain in the current session via isDispatching().
+      if(state.restoringQueueSessionId){
+        ensurePlaybackSession().queueSessionId = state.restoringQueueSessionId;
+        state.restoringQueueSessionId = "";
+      }else if(typeof window.newPlaybackQueueSession === "function") window.newPlaybackQueueSession();
+      controller.replaceFromPlayableList(candidates, item);
+    }catch(e){}
+  }
+
+  function categoryPreludeItems(level, root){
+    const entry = {
+      songs:{label:"Liked Songs", level:"liked_music"},
+      movies:{label:"Liked Movies", level:"liked_movies"},
+      shows:{label:"Liked Episodes", level:"liked_episodes"},
+      videos:{label:"Liked Videos", level:"liked_videos"}
+    }[String(level || "").toLowerCase()];
+    return entry ? [{kind:"liked_category", label:entry.label, level:entry.level, root:root}] : [];
+  }

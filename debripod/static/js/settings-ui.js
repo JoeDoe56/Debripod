@@ -1,8 +1,43 @@
+  const DEFAULT_AGGREGATE_ROOT = {id:"__all__", name:"Library", mode:"metadata"};
+
+  // The Playlists row also names the playlists inside it in the info panel.
+  function applyPlaylistsOverview(items){
+    const overview = state.rootPlaylistsOverview;
+    if(!overview) return items;
+    (items || []).forEach(item=>{if(item && item.cat === "playlists") Object.assign(item, overview);});
+    return items;
+  }
+
+  // Builds the top-level Library rows. counts is a Map of category key -> count
+  // (may be empty); counts only feed item.count, shown in the info panel.
+  function rootItems(roots, counts, aggregateRoot){
+    const agg = aggregateRoot || DEFAULT_AGGREGATE_ROOT;
+    const items = [
+      {kind:"libsearch_entry", label:"Search"},
+      {kind:"libtasks_entry", label:"Tasks"},
+      {kind:"metacat", label:"Artists", cat:"artists", root:agg},
+      {kind:"metacat", label:"Albums", cat:"albums", root:agg},
+      {kind:"metacat", label:"Songs", cat:"songs", root:agg},
+      {kind:"metacat", label:"Genres", cat:"genres", root:agg},
+      {kind:"metacat", label:"Playlists", cat:"playlists", root:agg},
+      {kind:"metacat", label:"Movies", cat:"movies", root:agg},
+      {kind:"metacat", label:"Shows", cat:"shows", root:agg},
+      {kind:"metacat", label:"Videos", cat:"videos", root:agg},
+      {kind:"folder_sources", label:"Folders", root:agg}
+    ];
+    if(!(roots || []).length){
+      items.push({kind:"info", label:"No library folders yet. Add one in Library settings or run setup."});
+    }
+    items.push({kind:"libinfo_entry", label:"Info"});
+    if(counts){
+      items.forEach(item=>{if(item.cat && counts.get(item.cat) != null) item.count=counts.get(item.cat);});
+    }
+    return items;
+  }
+
   async function showRoots(resetHistory){
     const shouldResetHistory = (resetHistory !== false);
     showNowPlaying(false);
-    const cfg = await loadConfig();
-    await syncPlaybackFromServer();
     state.root = null;
     if(shouldResetHistory){
       state.history = [];
@@ -11,16 +46,40 @@
       state.rootView = rootViewObj();
     }
     state.current = state.rootView;
-    const roots = cfg.roots || [];
-    const items = [{kind:"libsearch_entry", label:"Search"},{kind:"libtasks_entry", label:"Tasks"}].concat(roots.map(r=>({kind:"root", label:r.name, root:r})));
-    if(!roots.length){
-      items.push({kind:"info", label:"No library folders yet. Add one in Library settings or run setup."});
+    const firstLoad = !state.rootsLoaded;
+    if(firstLoad){
+      // First ever draw: the "No library folders yet" row depends on the roots list.
+      await loadConfig();
     }
-    if(state.now || state.serverNow){
-      items.push({kind:"nowplaying", label:"Now Playing"});
-    }
-    items.push({kind:"libinfo_entry", label:"Info"});
-    resetList(items);
+    const aggregateRoot = state.aggregateRoot || DEFAULT_AGGREGATE_ROOT;
+    const drawnEmpty = !(state.roots || []).length;
+    // Draw immediately from the roots already known; counts fill in below.
+    resetList(applyPlaylistsOverview(rootItems(state.roots || [], state.rootCategoryCounts || new Map(), aggregateRoot)));
+    await Promise.allSettled([
+      firstLoad ? Promise.resolve() : loadConfig(),
+      syncPlaybackFromServer(),
+      apiGet("/api/library/metadata?root_id=" + encodeURIComponent(aggregateRoot.id) + "&level=top")
+    ]).then(results=>{
+      const summaryResult = results[2];
+      if(summaryResult && summaryResult.status === "fulfilled"){
+        const summary = summaryResult.value || {};
+        state.rootCategoryCounts = new Map((summary.categories || []).map(category=>[category.key,category.count]));
+        const playlists = (summary.categories || []).find(category=>category.key === "playlists");
+        state.rootPlaylistsOverview = playlists ? {smart_count:playlists.smart_count, playlist_names:playlists.playlist_names} : null;
+      }
+      if(state.current !== state.rootView) return;
+      const counts = state.rootCategoryCounts || new Map();
+      const nowEmpty = !(state.roots || []).length;
+      if(nowEmpty !== drawnEmpty){
+        resetList(applyPlaylistsOverview(rootItems(state.roots || [], counts, aggregateRoot)));
+        return;
+      }
+      (state.items || []).forEach(item=>{
+        if(item && item.cat && counts.get(item.cat) != null) item.count = counts.get(item.cat);
+      });
+      applyPlaylistsOverview(state.items);
+      try{ if(window.DebriPod && DebriPod.rowSystem && DebriPod.rowSystem.updatePanel) DebriPod.rowSystem.updatePanel(); }catch(e){}
+    });
     try{ await maybeStartSetupWizard(); }catch(e){}
   }
 
@@ -28,12 +87,14 @@
     const js = await apiGet("/api/settings");
     state.settingsData = js || {};
     state.appSettings = Object.assign({}, (js && js.settings) || {});
-    state.advancedUiDefaults = Object.assign({}, (js && js.advanced_ui_defaults) || {});
-    if(window.DebriPod && DebriPod.uiSettings && DebriPod.uiSettings.applyServerAdvancedDefaults){
-      DebriPod.uiSettings.applyServerAdvancedDefaults(state.advancedUiDefaults);
-      uiSettings = DebriPod.uiSettings.settings;
+    if(window.DebriPod && DebriPod.uiSettings && DebriPod.uiSettings.setDeviceSettingsUserId){
+      uiSettings = DebriPod.uiSettings.setDeviceSettingsUserId(js && js.device_settings_user_id);
+      liquidGlassElements = cloneGlassElementSettings(uiSettings.liquidGlassElements);
+      applyUiTuningCss();
+      applyLiquidGlassStyleOptions();
     }
     state.startupSettings = Object.assign({}, (js && js.startup) || {});
+    state.serverControlsOwner = !!(js && js.server_controls_owner);
     state.toolStatus = Object.assign({}, (js && js.tools) || {});
     state.connectionStatus = Object.assign({}, (js && js.connections) || {});
     return js;
@@ -41,7 +102,9 @@
 
   async function authStatusLoad(){
     try{
-      return await apiGet("/api/auth/status");
+      const js = await apiGet("/api/auth/status");
+      state.authRole = String((js && js.role) || "");
+      return js;
     }catch(e){
       return {ok:false, logged_in:false, username:"", users:[]};
     }
@@ -54,7 +117,8 @@
   function settingSavePill(row){
     const key = String((row && row.key) || "");
     if(key.indexOf("SOULSEEK_") === 0) return {text:"Applied after save"};
-    if((row && row.type) === "startup_number" || (row && row.type) === "startup_bool") return settingsRestartPill();
+    if((row && row.type) === "startup_number") return settingsRestartPill();
+    if(key === "ENABLE_MCP") return {text:"Applied after save"};
     return {text:"Saved after edit"};
   }
 
@@ -100,11 +164,18 @@
     const k = String(key || "");
     if(k === "PORT" || k === "SOULSEEK_LISTENING_PORT" || k === "SOULSEEK_OBFUSCATED_PORT") return {min:0, max:65535, step:1, integer:true};
     if(k === "SOULSEEK_SEARCH_TIMEOUT_SEC" || k === "SOULSEEK_SEARCH_HARD_MAX_SEC") return {min:1, max:600, step:1, integer:false};
-    if(k === "SOULSEEK_SEARCH_MAX_RESULTS") return {min:1, max:10000, step:1, integer:true};
+    if(k === "SOULSEEK_SEARCH_MAX_RESULTS") return {min:0, max:10000, step:1, integer:true};
     if(k === "SOULSEEK_SEARCH_IDLE_STOP_SEC") return {min:0.1, max:600, step:0.1, integer:false};
     if(k === "TASKS_POLL_MS") return {min:250, max:60000, step:250, integer:true};
     if(k === "REQUEST_TIMEOUT_SECONDS") return {min:1, max:600, step:1, integer:false};
     if(k === "WHEEL_ROTATION_MAX_DEGREES") return {min:0, max:12, step:0.1, integer:false};
+    const fixed = {
+      MAX_FILES_PER_TORRENT:[0, 1000, 1], MAX_TORRENT_WAIT_SECONDS:[0, 86400, 10], POLL_INTERVAL_SECONDS:[1, 60, 1],
+      SEARCH_HISTORY_MAX_ITEMS:[1, 1000, 1], SEARCH_DISK_CACHE_TTL_SECONDS:[0, 2592000, 3600], SEARCH_STREAM_SESSION_TTL_SECONDS:[60, 604800, 60],
+      MCP_YOUTUBE_SEARCH_LIMIT:[0, 1000, 1], MCP_SOULSEEK_SEARCH_LIMIT:[0, 1000, 1], MCP_TORRENT_SEARCH_LIMIT:[0, 1000, 1],
+      YOUTUBE_SEARCH_LIMIT:[0, 1000, 1], TORRENT_SEARCH_MAX_RESULTS:[0, 1000, 1], YOUTUBE_CHANNEL_BROWSE_LIMIT:[0, 1000, 1], LASTFM_REQUEST_TIMEOUT_SECONDS:[1, 120, 1]
+    }[k];
+    if(fixed) return {min:fixed[0], max:fixed[1], step:fixed[2], integer:true};
     return {min:0, max:10000, step:(type === "startup_number" ? 1 : 0.1), integer:false};
   }
 
@@ -127,10 +198,6 @@
         const slsk = connections.SOULSEEK || {};
         if(slsk.set) pills.push({text: slsk.connected ? "Connected" : "Not connected", tone: slsk.connected ? "ok" : "warn"});
       }
-      if(key === "LASTFM_API_KEY" || key === "LASTFM_API_SECRET" || key === "LASTFM_SESSION_KEY"){
-        const lf = connections.LASTFM_SESSION || {};
-        if(lf.set) pills.push({text: lf.username ? ("Session: " + String(lf.username)) : "Session set", tone:"ok"});
-      }
       return pills;
     }
     if(type === "mcp_token"){
@@ -145,110 +212,268 @@
     return Array.isArray(s.LIBRARY_FOLDERS) ? s.LIBRARY_FOLDERS.slice() : [];
   }
 
+  function canEditLibraryFolders(){
+    return !(window.DebriPodPlatform && window.DebriPodPlatform.canEditLibraryFolders === false);
+  }
+
+  function libraryFolderDesktopMessage(){
+    return "Library folders can be changed from a desktop browser.";
+  }
+
+  // Only a known non-owner account skips the system picker; an unknown role still tries it and falls back to manual entry on 403.
+  function nonOwnerAccount(){
+    return !!state.authRole && state.authRole !== "owner";
+  }
+
+  function manualFolderHint(){
+    if(state.pickerDenied) return " The system folder picker is only available to the owner. Enter the path manually.";
+    return nonOwnerAccount() ? " Folders must be inside the locations the owner allows." : "";
+  }
+
+  const DEBRID_PROVIDER_ROWS = [
+    {id:"real_debrid", label:"Real Debrid", key:"REAL_DEBRID_API_KEY"},
+    {id:"alldebrid", label:"AllDebrid", key:"ALLDEBRID_API_KEY"},
+    {id:"premiumize", label:"Premiumize", key:"PREMIUMIZE_API_KEY"},
+    {id:"torbox", label:"TorBox", key:"TORBOX_API_KEY"}
+  ];
+
+  // Only worth a line when Soulseek runs on another port than the saved one.
+  function portInUseText(saved, inUse){
+    return inUse == null || Number(inUse) === Number(saved) ? "" : "Currently using " + String(inUse);
+  }
+
   function settingRowsForCategory(cat){
     const s = state.appSettings || {};
     const startup = state.startupSettings || {};
     const connections = state.connectionStatus || {};
     const slsk = connections.SOULSEEK || {};
     const slskStatus = slsk.startup_status || {};
-    const lf = connections.LASTFM_SESSION || {};
     const tools = state.toolStatus || {};
     const ffmpeg = tools.ffmpeg || {};
     const ffprobe = tools.ffprobe || {};
+    const canManageServer = !!state.serverControlsOwner;
     const groups = {
       ui: [
         {key:"TASKS_POLL_MS", label:"Task refresh", type:"number", value:s.TASKS_POLL_MS, advanced:true}
       ],
       downloads: [
-        {key:"DOWNLOAD_DIR", label:"Real Debrid folder", type:"directory", value:s.DOWNLOAD_DIR},
+        {key:"DOWNLOAD_DIR", label:"Debrid folder", type:"directory", value:s.DOWNLOAD_DIR},
         {key:"SOULSEEK_DOWNLOAD_DIR", label:"Soulseek folder", type:"directory", value:s.SOULSEEK_DOWNLOAD_DIR},
         {key:"YOUTUBE_DOWNLOAD_DIR", label:"YouTube folder", type:"directory", value:s.YOUTUBE_DOWNLOAD_DIR},
-        {key:"REPLACE_ORIGINAL", label:"Replace original", type:"bool", value:s.REPLACE_ORIGINAL, advanced:true}
+        {key:"USER_ALLOWED_FOLDERS", label:"Folders users may use", type:"csv_list", value:s.USER_ALLOWED_FOLDERS, ownerOnly:true, sub_label:"Non-owner users can only add library or download folders inside these paths."}
       ],
       services: [
-        {key:"REAL_DEBRID_API_KEY", label:"Real Debrid token", type:"secret", value:s.REAL_DEBRID_API_KEY},
-        {key:"KNABEN_API_KEY", label:"Knaben API key", type:"secret", value:s.KNABEN_API_KEY, advanced:true},
         {key:"SOULSEEK_USERNAME", label:"Soulseek username", type:"secret", value:s.SOULSEEK_USERNAME},
         {key:"SOULSEEK_PASSWORD", label:"Soulseek password", type:"secret", value:s.SOULSEEK_PASSWORD, sub_label: slsk.set ? (slsk.connected ? "Soulseek is connected for this account." : "Soulseek is configured but not connected. Check username, password, and listening port in Services.") : "Set username and password to connect Soulseek for this account."},
-        {key:"LASTFM_API_KEY", label:"Last.fm API key", type:"secret", value:s.LASTFM_API_KEY},
-        {key:"LASTFM_API_SECRET", label:"Last.fm secret", type:"secret", value:s.LASTFM_API_SECRET},
-        {key:"LASTFM_SESSION_KEY", label:"Last.fm session key", type:"secret", value:s.LASTFM_SESSION_KEY, sub_label: lf.set ? ("Last.fm session is set for this account" + (lf.username ? (": " + lf.username) : ".")) : "Last.fm is not configured. Add API credentials or skip Last.fm features.", advanced:true},
-        {key:"YTDLP_CMD", label:"yt-dlp command", type:"text", value:s.YTDLP_CMD, advanced:true}
+        {key:"YTDLP_CMD", label:"yt-dlp command", type:"text", value:s.YTDLP_CMD},
+        {key:"FFMPEG_PATH", label:"ffmpeg", type:"tool_path", value:s.FFMPEG_PATH, tool:"ffmpeg", toolStatus:ffmpeg, sub_label: ffmpeg.ok ? ("Detected: " + (ffmpeg.found || "ffmpeg")) : "ffmpeg was not found."},
+        {key:"FFPROBE_PATH", label:"ffprobe", type:"tool_path", value:s.FFPROBE_PATH, tool:"ffprobe", toolStatus:ffprobe, sub_label: ffprobe.ok ? ("Detected: " + (ffprobe.found || "ffprobe")) : (ffprobe.install_hint || "Install ffprobe or set a path.")}
       ],
       playback: [
-        {key:"PLAYBACK_STREAMING_MODE", label:"Streaming mode", type:"choice", choices:["http","hls"], value:s.PLAYBACK_STREAMING_MODE},
         {key:"PRELOAD_NEXT_FOR_GAPLESS", label:"Preload next", type:"bool", value:s.PRELOAD_NEXT_FOR_GAPLESS},
-        {key:"FFMPEG_PATH", label:"ffmpeg", type:"tool_path", value:s.FFMPEG_PATH, tool:"ffmpeg", toolStatus:ffmpeg, sub_label: ffmpeg.ok ? ("Detected: " + (ffmpeg.found || "ffmpeg")) : "ffmpeg was not found. Set the ffmpeg path in Playback settings.", advanced:true},
-        {key:"FFPROBE_PATH", label:"ffprobe", type:"tool_path", value:s.FFPROBE_PATH, tool:"ffprobe", toolStatus:ffprobe, sub_label: ffprobe.ok ? ("Detected: " + (ffprobe.found || "ffprobe")) : (ffprobe.install_hint || "Install ffprobe or set a path."), advanced:true}
+        {key:"ENABLE_GAPLESS_PLAYBACK", label:"Enable gapless playback", type:"bool", value:s.ENABLE_GAPLESS_PLAYBACK, disabled:!s.PRELOAD_NEXT_FOR_GAPLESS, sub_label:s.PRELOAD_NEXT_FOR_GAPLESS ? "Plays the next track with no gap between them." : "Requires Preload next."},
+        {key:"HLS_DATA_SAVING", label:"Data saving", type:"bool", value:(s.HLS_DATA_SAVING !== false), sub_label:(s.HLS_DATA_SAVING !== false) ? "Streams may drop to a lower quality when the connection is slow." : "Streams stay at a quality that loses nothing against the file (FLAC and WAV as ALAC, MP3 320 as AAC 320)."},
       ],
       advanced: [
-      {key:"PORT", label:"Port", type:"startup_number", value:startup.PORT},
-      {key:"WHEEL_ROTATION_MAX_DEGREES", label:"Max wheel tilt", type:"number", value:(s.WHEEL_ROTATION_MAX_DEGREES == null ? 10 : s.WHEEL_ROTATION_MAX_DEGREES)},
-      {key:"RESULTS_PER_PAGE", label:"Results per page", type:"number", value:s.RESULTS_PER_PAGE},
+      {key:"PORT", label:"Port", type:"startup_number", value:startup.PORT, ownerOnly:true},
+      {key:"WHEEL_ROTATION_MAX_DEGREES", label:"Wheel tilt max", type:"number", value:(s.WHEEL_ROTATION_MAX_DEGREES == null ? 10 : s.WHEEL_ROTATION_MAX_DEGREES)},
       {key:"MAX_FILES_PER_TORRENT", label:"Max files per torrent", type:"number", value:s.MAX_FILES_PER_TORRENT},
       {key:"MAX_TORRENT_WAIT_SECONDS", label:"Max torrent wait", type:"number", value:s.MAX_TORRENT_WAIT_SECONDS},
       {key:"SEARCH_HISTORY_MAX_ITEMS", label:"Search history max", type:"number", value:s.SEARCH_HISTORY_MAX_ITEMS},
       {key:"SEARCH_DISK_CACHE_TTL_SECONDS", label:"Search cache TTL", type:"number", value:s.SEARCH_DISK_CACHE_TTL_SECONDS},
       {key:"SEARCH_STREAM_SESSION_TTL_SECONDS", label:"Search stream TTL", type:"number", value:s.SEARCH_STREAM_SESSION_TTL_SECONDS},
       {key:"POLL_INTERVAL_SECONDS", label:"Poll interval", type:"number", value:s.POLL_INTERVAL_SECONDS},
-      {key:"SOULSEEK_LISTENING_PORT", label:"Soulseek listen port", type:"number", value:s.SOULSEEK_LISTENING_PORT, sub_label:"Effective: " + String(slskStatus.listening_port == null ? s.SOULSEEK_LISTENING_PORT : slskStatus.listening_port)},
-      {key:"SOULSEEK_OBFUSCATED_PORT", label:"Soulseek obfuscated port", type:"number", value:s.SOULSEEK_OBFUSCATED_PORT, sub_label:"Effective: " + String(slskStatus.obfuscated_port == null ? s.SOULSEEK_OBFUSCATED_PORT : slskStatus.obfuscated_port)},
+      {key:"SOULSEEK_LISTENING_PORT", label:"Soulseek listen port", type:"number", value:s.SOULSEEK_LISTENING_PORT, sub_label:portInUseText(s.SOULSEEK_LISTENING_PORT, slskStatus.listening_port)},
+      {key:"SOULSEEK_OBFUSCATED_PORT", label:"Soulseek obfuscated port", type:"number", value:s.SOULSEEK_OBFUSCATED_PORT, sub_label:portInUseText(s.SOULSEEK_OBFUSCATED_PORT, slskStatus.obfuscated_port)},
       {key:"SOULSEEK_SEARCH_TIMEOUT_SEC", label:"Soulseek search timeout", type:"number", value:s.SOULSEEK_SEARCH_TIMEOUT_SEC},
-      {key:"SOULSEEK_SEARCH_MAX_RESULTS", label:"Soulseek search max results", type:"number", value:s.SOULSEEK_SEARCH_MAX_RESULTS},
+      {key:"SOULSEEK_SEARCH_MAX_RESULTS", label:"Soulseek search limit", type:"number", value:s.SOULSEEK_SEARCH_MAX_RESULTS},
       {key:"SOULSEEK_SEARCH_IDLE_STOP_SEC", label:"Soulseek idle stop", type:"number", value:s.SOULSEEK_SEARCH_IDLE_STOP_SEC},
       {key:"SOULSEEK_SEARCH_HARD_MAX_SEC", label:"Soulseek hard max", type:"number", value:s.SOULSEEK_SEARCH_HARD_MAX_SEC},
-      {key:"KNABEN_MIN_SECONDS_BETWEEN_REQUESTS", label:"Knaben min interval", type:"number", value:s.KNABEN_MIN_SECONDS_BETWEEN_REQUESTS},
-      {key:"KNABEN_CACHE_TTL_SECONDS", label:"Knaben cache TTL", type:"number", value:s.KNABEN_CACHE_TTL_SECONDS},
-      {key:"KNABEN_MAX_RETRIES", label:"Knaben retries", type:"number", value:s.KNABEN_MAX_RETRIES},
-      {key:"KNABEN_API_BASE", label:"Knaben API base", type:"text", value:s.KNABEN_API_BASE},
-      {key:"KNABEN_WEB_BASE", label:"Knaben web base", type:"text", value:s.KNABEN_WEB_BASE},
+      {key:"AIOSLSK_LOGGING_ENABLED", label:"aioslsk diagnostic logging", type:"bool", value:s.AIOSLSK_LOGGING_ENABLED, sub_label:"Writes verbose Soulseek protocol diagnostics to a dedicated log file. Keep off unless troubleshooting."},
       {key:"YOUTUBE_STREAM_CACHE_SUBDIR", label:"YouTube stream cache", type:"text", value:s.YOUTUBE_STREAM_CACHE_SUBDIR},
-      {key:"YOUTUBE_WEB_BASE", label:"YouTube web base", type:"text", value:s.YOUTUBE_WEB_BASE},
+      {key:"YOUTUBE_WEB_BASE", label:"YouTube web base", type:"text", value:s.YOUTUBE_WEB_BASE, ownerOnly:true},
+      {key:"TORRENT_SEARCH_MAX_RESULTS", label:"Torrent search limit", type:"number", value:s.TORRENT_SEARCH_MAX_RESULTS},
       {key:"YOUTUBE_SEARCH_LIMIT", label:"YouTube search limit", type:"number", value:s.YOUTUBE_SEARCH_LIMIT},
       {key:"YOUTUBE_CHANNEL_BROWSE_LIMIT", label:"YouTube channel limit", type:"number", value:s.YOUTUBE_CHANNEL_BROWSE_LIMIT},
       {key:"YOUTUBE_REQUEST_HEADERS", label:"YouTube request headers", type:"json", value:s.YOUTUBE_REQUEST_HEADERS},
-      {key:"AUTO_TRANSCODE_FOR_BROWSER_COMPATIBILITY", label:"Auto browser transcode", type:"bool", value:s.AUTO_TRANSCODE_FOR_BROWSER_COMPATIBILITY},
-      {key:"PRELOAD_NEXT_CHUNK_BYTES", label:"Preload chunk bytes", type:"number", value:s.PRELOAD_NEXT_CHUNK_BYTES},
-      {key:"RD_BASE", label:"Real Debrid API base", type:"text", value:s.RD_BASE},
-      {key:"LASTFM_CALLBACK_URL", label:"Last.fm callback URL", type:"text", value:s.LASTFM_CALLBACK_URL},
-      {key:"LASTFM_API_ROOT", label:"Last.fm API root", type:"text", value:s.LASTFM_API_ROOT},
+      {key:"RD_BASE", label:"Real Debrid API base", type:"text", value:s.RD_BASE, ownerOnly:true},
+      {key:"ALLDEBRID_BASE", label:"AllDebrid API base", type:"text", value:s.ALLDEBRID_BASE, ownerOnly:true},
+      {key:"PREMIUMIZE_BASE", label:"Premiumize API base", type:"text", value:s.PREMIUMIZE_BASE, ownerOnly:true},
+      {key:"TORBOX_BASE", label:"TorBox API base", type:"text", value:s.TORBOX_BASE, ownerOnly:true},
+      {key:"LASTFM_SIGNER_URL", label:"Last.fm signing server", type:"text", value:s.LASTFM_SIGNER_URL, ownerOnly:true},
+      {key:"LASTFM_API_ROOT", label:"Last.fm API root", type:"text", value:s.LASTFM_API_ROOT, ownerOnly:true},
       {key:"LASTFM_REQUEST_TIMEOUT_SECONDS", label:"Last.fm timeout", type:"number", value:s.LASTFM_REQUEST_TIMEOUT_SECONDS},
-      {key:"ENABLE_MCP", label:"MCP enabled", type:"startup_bool", value:startup.ENABLE_MCP},
-      {key:"MCP_TOKEN", label:"Reset MCP token", type:"mcp_token", value:startup.MCP_TOKEN_SET ? "Saved" : "Unset"},
-      {key:"MCP_PROTOCOL_VERSION", label:"MCP protocol", type:"text", value:s.MCP_PROTOCOL_VERSION},
-      {key:"MCP_SEARCH_RESULT_LIMIT", label:"MCP result limit", type:"number", value:s.MCP_SEARCH_RESULT_LIMIT},
-      {key:"MCP_SSE_KEEPALIVE_SECONDS", label:"MCP keepalive", type:"number", value:s.MCP_SSE_KEEPALIVE_SECONDS},
-      {key:"MCP_SESSION_TTL_SECONDS", label:"MCP session TTL", type:"number", value:s.MCP_SESSION_TTL_SECONDS},
-      {key:"CACHE_DIR_NAME", label:"Cache folder name", type:"text", value:s.CACHE_DIR_NAME},
+      {key:"ENABLE_MCP", label:"MCP enabled", type:"startup_bool", value:startup.ENABLE_MCP, ownerOnly:true},
+      {key:"MCP_TOKEN", label:"Reset MCP token", type:"mcp_token", value:startup.MCP_TOKEN_SET ? "Saved" : "Unset", ownerOnly:true},
+      {key:"MCP_YOUTUBE_SEARCH_LIMIT", label:"MCP YouTube limit", type:"number", value:s.MCP_YOUTUBE_SEARCH_LIMIT, ownerOnly:true},
+      {key:"MCP_SOULSEEK_SEARCH_LIMIT", label:"MCP Soulseek limit", type:"number", value:s.MCP_SOULSEEK_SEARCH_LIMIT, ownerOnly:true},
+      {key:"MCP_TORRENT_SEARCH_LIMIT", label:"MCP torrent limit", type:"number", value:s.MCP_TORRENT_SEARCH_LIMIT, ownerOnly:true},
       {key:"STREAM_PROXY_ALLOWED_HOST_SUFFIXES", label:"Stream proxy hosts", type:"csv_list", value:s.STREAM_PROXY_ALLOWED_HOST_SUFFIXES},
-      {key:"AUDIO_TRANSCODE", label:"Audio transcode rules", type:"text", value:s.AUDIO_TRANSCODE},
-      {key:"VIDEO_BROWSER_TARGET_EXT", label:"Video target", type:"text", value:s.VIDEO_BROWSER_TARGET_EXT},
       {key:"REQUEST_TIMEOUT_SECONDS", label:"Request timeout", type:"number", value:s.REQUEST_TIMEOUT_SECONDS}
       ]
     };
     if(cat === "advanced"){
-      return groups.advanced.concat(groups.ui, groups.downloads, groups.services, groups.playback).filter(r => r && (r.advanced || groups.advanced.indexOf(r) >= 0));
+      return groups.advanced.concat(groups.ui, groups.downloads, groups.services, groups.playback).filter(r => r && (!r.ownerOnly || canManageServer) && (r.advanced || groups.advanced.indexOf(r) >= 0));
     }
     return (groups[cat] || []).filter(r => r && !r.advanced);
   }
 
-  async function viewSettings(push){
-    const view = {
-      kind:"settings",
-      label:"Settings",
+  function reportUiStatus(message, tone){
+    const text = String(message || "").trim();
+    if(!text) return;
+    try{ libSetStatus(text, tone || "warn"); }catch(e){}
+    try{
+      let status = document.getElementById("debripodInlineStatus");
+      if(!status){
+        status = document.createElement("div");
+        status.id = "debripodInlineStatus";
+        status.className = "debripodInlineStatus";
+        status.setAttribute("role", "status");
+        status.setAttribute("aria-live", "polite");
+        (document.querySelector(".ipodStage") || document.body).appendChild(status);
+      }
+      status.textContent = text;
+      status.dataset.tone = tone || "warn";
+      status.hidden = false;
+      clearTimeout(reportUiStatus.timer || 0);
+      reportUiStatus.timer = setTimeout(()=>{ try{ status.hidden = true; }catch(e){} }, 5000);
+    }catch(e){}
+  }
+  try{ window.reportUiStatus = reportUiStatus; }catch(e){}
+
+  // The old copy command also works on plain http, where browsers hide navigator.clipboard.
+  function copyWithCommand(text){
+    const previous = document.activeElement;
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.readOnly = true;   // keeps the phone keyboard closed
+    area.setAttribute("aria-hidden", "true");
+    area.setAttribute("data-liquid-ignore", "");
+    area.setAttribute("data-sf-transition-exempt", "");
+    area.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px;-webkit-user-select:text;user-select:text";
+    document.body.appendChild(area);
+    try{
+      area.focus({preventScroll:true});
+      area.select();
+      area.setSelectionRange(0, text.length);
+      return !!document.execCommand("copy");
+    }catch(e){
+      return false;
+    }finally{
+      area.remove();
+      try{ if(previous && previous !== document.body && previous.focus) previous.focus({preventScroll:true}); }catch(e){}
+    }
+  }
+
+  // Call this before any await in a tap, click or key handler: browsers (Safari
+  // above all) only allow a copy while that input is being handled, so both ways
+  // start at once. Resolves to whether either one worked.
+  async function copyTextToClipboard(value){
+    const text = String(value == null ? "" : value);
+    if(!text) return false;
+    let modern = Promise.resolve(false);
+    try{
+      if(navigator.clipboard && navigator.clipboard.writeText){
+        modern = navigator.clipboard.writeText(text).then(()=>true, ()=>false);
+      }
+    }catch(e){}
+    return copyWithCommand(text) || await modern;
+  }
+
+  // Same strength and format as the server's token_urlsafe(48).
+  function newMcpToken(){
+    const bytes = crypto.getRandomValues(new Uint8Array(48));
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_");
+  }
+
+  // Holds a new token only when the browser refused the copy, so it is not lost.
+  let uncopiedMcpToken = "";
+
+  // The token is made here, not on the server, so it can be copied during the
+  // tap itself; waiting for a server reply first would lose the right to copy.
+  async function resetMcpToken(){
+    const view = state.current;
+    if(!view || view.mcpResetRunning) return;
+    view.mcpResetRunning = true;
+    const token = newMcpToken();
+    const copying = copyTextToClipboard(token);
+    let error = "";
+    try{
+      const res = await apiPost("/api/settings/mcp_reset_token", {token});
+      const js = (res && res.json) ? res.json : {};
+      if(!res || !res.ok || !js.ok) error = String(js.error || "the server refused the change");
+    }catch(e){
+      error = String(e && e.message ? e.message : e);
+    }
+    const copied = await copying;
+    if(!error) uncopiedMcpToken = copied ? "" : token;
+    if(state.current === view) await goBack();
+    if(error) reportUiStatus("MCP token was not reset: " + error, "warn");
+    else if(copied) reportUiStatus("New MCP token copied to clipboard.", "ok");
+    else reportUiStatus("MCP token reset, but this browser blocked the copy. Select Copy new MCP token.", "warn");
+  }
+
+  async function copyUncopiedMcpToken(){
+    if(!await copyTextToClipboard(uncopiedMcpToken)){
+      reportUiStatus("This browser blocked the copy.", "warn");
+      return;
+    }
+    uncopiedMcpToken = "";
+    await viewLibAdvancedCategory("mcp", false);
+    reportUiStatus("New MCP token copied to clipboard.", "ok");
+  }
+
+  async function viewSettingsEditor(options, push){
+    const opts = options || {};
+    await setView({
+      kind:"settings_editor",
+      label:String(opts.label || "Edit setting"),
+      editorValue:String(opts.value == null ? "" : opts.value),
+      settingsEditorOptions:opts,
+      settingsEditorIncludeSecrets:!!opts.includeSecrets,
       load: async function(){
-        await settingsLoad();
+        libControlsHide();
+        const current = state.current || {};
+        const rows = [
+          {kind:"info", label:String(opts.label || "Edit setting"), sub_label:String(opts.description || "Edit the value, then select Save."), pills:[opts.secret ? "Secret" : "Edit"], forceTwoLine:true},
+          {kind:"settings_text_input", label:String(opts.label || "Value"), value:current.editorValue, secret:!!opts.secret, multiline:!!opts.multiline, readOnly:!!opts.readOnly, placeholder:String(opts.placeholder || ""), forceTwoLine:true}
+        ];
+        if(opts.includeSecretsOption) rows.push({kind:"libinfo_action", label:"Include service secrets", action:"settings_editor_toggle_secrets", pills:[current.settingsEditorIncludeSecrets ? "On" : "Off"]});
+        rows.push({kind:"libinfo_action", label:String(opts.saveLabel || "Save"), action:"settings_editor_save", pills:[opts.savePill || "Save"]});
+        rows.push({kind:"libinfo_action", label:"Cancel", action:"settings_editor_cancel"});
+        resetList(rows);
+      }
+    }, !!push);
+  }
+
+  async function commitSettingsEditor(){
+    const current = state.current || {};
+    if(current.kind !== "settings_editor") return false;
+    const options = current.settingsEditorOptions || {};
+    if(typeof options.onSave !== "function") return false;
+    try{
+      return (await options.onSave(String(current.editorValue == null ? "" : current.editorValue), {includeSecrets:!!current.settingsEditorIncludeSecrets})) !== false;
+    }catch(e){
+      reportUiStatus(String(e && e.message ? e.message : e), "warn");
+      return false;
+    }
+  }
+  try{ window.commitSettingsEditor = commitSettingsEditor; }catch(e){}
+
+  async function viewAccountDeleteConfirmation(password){
+    await setView({
+      kind:"account_delete_confirm",
+      label:"Delete user",
+      deleteCurrentUserPassword:String(password || ""),
+      load: async function(){
+        libControlsHide();
         resetList([
-          {kind:"settings_category", category:"ui", label:"Visualizer"},
-          {kind:"settings_library", label:"Library"},
-          {kind:"settings_category", category:"downloads", label:"Downloads"},
-          {kind:"settings_category", category:"services", label:"Services"},
-          {kind:"settings_category", category:"playback", label:"Playback"},
-          {kind:"settings_category", category:"advanced", label:"Advanced"}
+          {kind:"info", label:"Delete the current DebriPod user?", sub_label:"This immediately signs you out and removes this user's DebriPod data. Media files are never deleted.", pills:[{text:"Danger", tone:"warn"}], forceTwoLine:true},
+          {kind:"libinfo_action", label:"Delete current user", action:"account_delete_confirmed", pills:[{text:"Delete", tone:"warn"}]},
+          {kind:"libinfo_action", label:"Cancel", action:"account_delete_cancel"}
         ]);
       }
-    };
-    await setView(view, !!push);
+    }, true);
   }
 
   async function viewAccountSettings(push){
@@ -262,20 +487,22 @@
         const items = [];
         const username = String((js && js.username) || "");
         items.push({kind:"info", label:"Signed in", pills:[username || "Unknown"]});
-        items.push({kind:"account_action", label:"Create user", action:"create_user"});
+        items.push({kind:"account_action", label:"Create user", action:"create_user", description:"Adds another local user with their own library view and settings"});
         items.push({kind:"account_action", label:"Export settings", action:"settings_export", pills:["No secrets"]});
-        items.push({kind:"account_action", label:"Export settings with secrets", sub_label:"Includes saved service credentials. Keep the file private.", action:"settings_export_secrets", pills:[{text:"Sensitive", tone:"warn"}]});
-        items.push({kind:"account_action", label:"Import settings", action:"settings_import"});
-        items.push({kind:"account_action", label:"Log out", action:"logout"});
+        items.push({kind:"account_action", label:"Import settings", action:"settings_import", description:"Loads settings from an exported file"});
+        items.push({kind:"account_action", label:"Log out", action:"logout", description:"Signs this device out"});
         const users = Array.isArray(js.users) ? js.users : [];
+        const isOwner = String((js && js.role) || "") === "owner";
         if(users.length){
-          items.push({kind:"info", label:"Users"});
+          items.push({kind:"info", label:"Users", description:"Users on this server"});
           users.forEach((u)=>{
             const name = String((u && u.username) || "");
-            if(name) items.push({kind:"info", label:name, pills:[name === username ? "current" : "user"]});
+            if(!name) return;
+            items.push({kind:"info", label:name, pills:[name === username ? "current" : "user"]});
+            if(isOwner) items.push({kind:"libinfo_action", label:"New login token for "+name, action:"issue_login_token:"+name, pills:["New"]});
           });
         }
-        items.push({kind:"account_action", label:"Delete current user", sub_label:"Requires your password. This removes the current local login and signs you out.", action:"delete_current_user", pills:[{text:"Danger", tone:"warn"}]});
+        items.push({kind:"account_action", label:"Delete current user", sub_label:"Requires a passkey sign-in made in the last few minutes. This removes the current local login and signs you out.", action:"delete_current_user", pills:[{text:"Danger", tone:"warn"}]});
         resetList(items);
       }
     }, !!push);
@@ -286,90 +513,52 @@
   }
 
   async function deleteCurrentUserFromInfo(){
-    const password = prompt("Enter your password to delete the current user.");
-    if(password == null) return;
-    if(!password){
-      alert("Password is required.");
-      return;
-    }
-    if(!confirm("Delete the current DebriPod user? This signs you out immediately.")) return;
-    const res = await apiPost("/api/auth/users/delete_current", {password: password});
-    const js = (res && res.json) ? res.json : {};
-    if(!res || !res.ok || !js.ok){
-      alert(String((js && js.error) ? js.error : "Could not delete user"));
-      return;
-    }
-    window.location.href = js.setup_required ? "/setup" : "/login";
+    await viewAccountDeleteConfirmation("");
   }
 
-  function serviceStatusPill(ok, goodText, badText){
-    return {text: ok ? goodText : badText, tone: ok ? "ok" : "warn"};
-  }
 
-  async function viewServiceStatusPanel(push){
-    showNowPlaying(false);
-    await setView({
-      kind:"servicestatus",
-      label:"Service Status",
-      load: async function(){
-        libControlsHide();
-        let services = {};
-        try{
-          const js = await apiGet("/api/services/status");
-          services = (js && js.services) || {};
-        }catch(e){}
-        const items = [];
-        const rd = services.real_debrid || {};
-        items.push({kind:"info", label:"Real Debrid", sub_label: rd.status === "skipped" ? "Skipped during setup. Add a token in Services to enable debrid streaming and downloads." : "", pills:[serviceStatusPill(!!rd.configured, "Configured", rd.status === "skipped" ? "Skipped" : "Missing token")]});
-        const slsk = services.soulseek || {};
-        const slskPills = [serviceStatusPill(!!slsk.configured, slsk.connected ? "Connected" : "Configured", slsk.status === "skipped" ? "Skipped" : "Missing credentials")];
-        if(slsk.listening_port != null) slskPills.push("Port " + String(slsk.listening_port));
-        if(slsk.obfuscated_port != null) slskPills.push("Obf " + String(slsk.obfuscated_port));
-        items.push({kind:"info", label:"Soulseek", sub_label:slsk.configured && !slsk.connected ? "Soulseek is configured but not connected. Check username, password, and listening port in Services." : String(slsk.error || slsk.warning || ""), pills:slskPills});
-        const lf = services.lastfm || {};
-        items.push({kind:"info", label:"Last.fm", sub_label:lf.api_configured ? "" : "Last.fm is not configured. Add API credentials or skip Last.fm features.", pills:[serviceStatusPill(!!lf.api_configured, lf.session_user ? ("Logged in " + String(lf.session_user)) : "API set", lf.status === "skipped" ? "Skipped" : "Missing API")]});
-        const kb = services.knaben || {};
-        items.push({kind:"info", label:"Knaben", pills:[{text:kb.api_key_configured ? "API key set" : "Optional"}]});
-        const yt = services.youtube || {};
-        const ytTool = yt.tool || {};
-        items.push({kind:"info", label:"YouTube", sub_label:String(yt.download_dir || ""), pills:[serviceStatusPill(!!ytTool.ok, "yt-dlp found", yt.status === "skipped" ? "Skipped" : "yt-dlp missing")]});
-        const ffmpeg = services.ffmpeg || {};
-        items.push({kind:"info", label:"ffmpeg", sub_label:ffmpeg.ok ? String(ffmpeg.found || "") : "ffmpeg was not found. Set the ffmpeg path in Playback settings.", pills:[serviceStatusPill(!!ffmpeg.ok, "Detected", "Missing")]});
-        const ffprobe = services.ffprobe || {};
-        items.push({kind:"info", label:"ffprobe", sub_label:String(ffprobe.install_hint || ""), pills:[serviceStatusPill(!!ffprobe.ok, "Detected", "Missing")]});
-        resetList(items);
-      }
-    }, !!push);
-  }
-
-  async function exportUserSettings(includeSecrets){
-    const js = await apiGet("/api/settings/export?include_secrets=" + (includeSecrets ? "1" : "0"));
+  async function exportUserSettings(){
+    const js = await apiGet("/api/settings/export");
     const text = JSON.stringify(js, null, 2);
-    try{
-      if(navigator.clipboard && navigator.clipboard.writeText){
-        await navigator.clipboard.writeText(text);
-        alert("Settings export copied to clipboard.");
-        return true;
+    await viewSettingsEditor({
+      label:"Settings export",
+      description:"Copy the export below. It excludes secrets unless you deliberately add them elsewhere.",
+      value:text,
+      multiline:true,
+      readOnly:true,
+      saveLabel:"Copy export",
+      savePill:"Copy",
+      onSave: async function(value){
+        if(await copyTextToClipboard(value)){
+          reportUiStatus("Settings export copied to clipboard.", "ok");
+          return true;
+        }
+        reportUiStatus("Select and copy the export text from this page.", "warn");
+        return false;
       }
-    }catch(e){}
-    prompt("Settings export", text);
+    }, true);
     return true;
   }
 
   async function importUserSettings(){
-    const raw = prompt("Paste settings export JSON", "");
-    if(raw == null) return false;
-    let parsed = null;
-    try{ parsed = JSON.parse(raw); }catch(e){ alert("Invalid JSON"); return false; }
-    const includeSecrets = !!confirm("Import service secrets if this export contains them?");
-    const res = await apiPost("/api/settings/import", {settings:(parsed && parsed.settings) || parsed, include_secrets:includeSecrets});
-    const js = res && res.json ? res.json : {};
-    if(!res || !res.ok || !js.ok){
-      alert((js && js.error) ? js.error : "Settings import failed.");
-      return false;
-    }
-    await settingsLoad();
-    alert("Settings imported.");
+    await viewSettingsEditor({
+      label:"Import settings",
+      description:"Paste a DebriPod settings export. It is validated before anything is saved.",
+      multiline:true,
+      includeSecretsOption:true,
+      saveLabel:"Validate and import",
+      onSave: async function(raw, editor){
+        let parsed = null;
+        try{ parsed = JSON.parse(raw); }catch(e){ throw new Error("Invalid JSON."); }
+        const res = await apiPost("/api/settings/import", {settings:(parsed && parsed.settings) || parsed, include_secrets:!!editor.includeSecrets});
+        const js = res && res.json ? res.json : {};
+        if(!res || !res.ok || !js.ok) throw new Error((js && js.error) ? js.error : "Settings import failed.");
+        await settingsLoad();
+        reportUiStatus("Settings imported.", "ok");
+        await viewAccountSettings(false);
+        return true;
+      }
+    }, true);
     return true;
   }
 
@@ -410,26 +599,98 @@
       label:labels[category] || "Settings",
       load: async function(){
         await settingsLoad();
-        const rows = settingRowsForCategory(category).map(r=>({
-          kind:"setting_value",
-          label:r.label,
+        let services = {};
+        if(category === "services") try{ const js = await apiGet("/api/services/status"); services = (js && js.services) || {}; }catch(e){}
+        const debrid = (services && services.debrid) || (state.connectionStatus && state.connectionStatus.DEBRID) || {};
+        const activeProvider = String(debrid.active_provider || "");
+        const activeInfo = (debrid.providers || {})[activeProvider] || {};
+        const rows = settingRowsForCategory(category).map(r=>Object.assign(settingRowToListItem(r), {
           sub_label: r.sub_label || (r.advanced ? "Advanced" : ""),
-          key:r.key,
-          settingType:r.type,
-          choices:r.choices || [],
-          value:r.value,
-          tool:r.tool || "",
-          toolStatus:r.toolStatus || null,
-          pills:(settingConnectionPills(r) || [{text:settingValueLabel(r.value)}]).concat([settingSavePill(r)])
+          disabled:!!r.disabled || !!(r.provider && activeProvider && r.provider !== activeProvider)
         }));
         if(category === "services"){
-          rows.unshift({kind:"libinfo_action", label:"Service Status", action:"service_status"});
+          rows.unshift({kind:"libinfo_action",label:"Torrent Sources",action:"torrent_sources",pills:["Local + 7 remote"]});
+          const connectedLabel = String(activeInfo.label || activeProvider || "");
+          rows.unshift({
+            kind:"debrid_token",
+            label:"Debrid token",
+            placeholder:"Paste RealDebrid, AllDebrid, Torbox, or Premiumize token",
+            // Standard rows drop pills, so the connection state has to be the
+            // visible secondary line.
+            sub_label:activeProvider ? ("Connected to " + connectedLabel + " · Select to replace token") : "Not connected · Paste RealDebrid, AllDebrid, Torbox, or Premiumize token",
+            active:!!activeProvider,
+            panel:{description:"API token from your debrid service. DebriPod detects which service it belongs to.", current:activeProvider ? ("Connected to " + connectedLabel) : "Not connected", accepts:"A Real Debrid, AllDebrid, TorBox or Premiumize token"},
+            pills:[activeProvider ? {text:"Connected to " + connectedLabel, tone:"ok"} : {text:"Not connected", tone:"warn"}]
+          });
+          rows.push(lastfmAccountRow(await lastfmConnection()));
+          rows.push({kind:"libui_action", label:"Limits and ports", sub_label:"Soulseek, YouTube, Last.fm and debrid connection limits", action:"advanced_category:service_limits", pills:[String(advancedRowsForCategory("service_limits").length)], forceTwoLine:true});
+          const mcpCount = advancedRowsForCategory("mcp").length;
+          if(mcpCount) rows.push({kind:"libui_action", label:"MCP", sub_label:"Lets AI clients search and control DebriPod", action:"advanced_category:mcp", pills:[String(mcpCount)], forceTwoLine:true});
+          const slsk = services.soulseek || {};
+          rows.push({kind:"info", label:"Soulseek status", sub_label:[slsk.connected ? "Connected" : "Not connected", slsk.listening_port != null ? ("Listening port " + slsk.listening_port) : "", slsk.obfuscated_port != null ? ("Obfuscated port " + slsk.obfuscated_port) : "", slsk.warning || "", slsk.error || ""].filter(Boolean).join("  "), forceTwoLine:true});
+          const youtube = services.youtube || {};
+          rows.push({kind:"info", label:"YouTube status", sub_label:(youtube.tool && youtube.tool.ok) ? ("yt-dlp detected: " + String(youtube.tool.found || "yt-dlp")) : "yt-dlp was not found.", forceTwoLine:true});
         }
+        if(category === "downloads") rows.push(await taskNotificationRow());
         resetList(rows);
       }
     };
     await setView(view, !!push);
   }
+
+  async function viewTorrentSources(push){
+    showNowPlaying(false);
+    await setView({kind:"settings_torrent_sources",label:"Torrent Sources",load:async function(){
+      await settingsLoad();
+      const enabled=new Set(((state.appSettings||{}).TORRENT_SEARCH_ENABLED_SOURCES||[]).map(String));
+      const labels={knaben:"Knaben",bitsearch:"BitSearch",magnetz:"Magnetz",torlock:"TorLock",bt4g:"BT4G",torrentclaw:"TorrentClaw",torapi:"TorAPI"};
+      const rows=[];
+      Object.keys(labels).forEach(function(sourceId){
+        const on=enabled.has(sourceId);
+        rows.push({kind:"settings_torrent_source_toggle",label:labels[sourceId],sourceId:sourceId,enabled:on,pills:[{text:on?"Enabled":"Disabled",tone:on?"ok":""}],settingRow:true});
+      });
+      resetList(rows);
+    }},!!push);
+  }
+
+  function beginDebridTokenEdit(){
+    const view = state.current || {};
+    view.debridTokenEditing = true;
+    view.debridTokenValue = "";
+    view.debridTokenError = "";
+    renderList();
+    requestAnimationFrame(()=>{
+      try{
+        const input = libList && libList.querySelector(".ipodItem.sel .libInlineInput");
+        if(input){ input.focus({preventScroll:true}); input.click(); }
+      }catch(e){}
+    });
+  }
+  try{ window.beginDebridTokenEdit = beginDebridTokenEdit; }catch(e){}
+
+  async function connectDebridToken(value){
+    const token = String(value || "").trim();
+    if(!token) return;
+    const view = state.current || {};
+    view.debridTokenSubmitting = true;
+    view.debridTokenError = "";
+    renderList();
+    try{
+      const res = await apiPost("/api/debrid/connect_token", {token:token});
+      const js = (res && res.json) ? res.json : {};
+      if(!res || !res.ok || !js.ok) throw new Error(String(js.error || "Could not connect the debrid token."));
+      view.debridTokenValue = "";
+      view.debridTokenEditing = false;
+      await viewSettingsCategory("services", false);
+    }catch(e){
+      view.debridTokenSubmitting = false;
+      view.debridTokenEditing = true;
+      view.debridTokenValue = token;
+      view.debridTokenError = String((e && e.message) || e || "Could not connect the debrid token.");
+      renderList();
+    }
+  }
+  try{ window.connectDebridToken = connectDebridToken; }catch(e){}
 
   async function viewSettingsLibrary(push){
     const view = {
@@ -437,16 +698,20 @@
       label:"Library",
       load: async function(){
         await settingsLoad();
+        await authStatusLoad();
         const folders = libraryFolders();
-        const items = [{kind:"settings_add_library_folder", label:"Add folder"}];
+        const editable = canEditLibraryFolders();
+        const items = [{kind:"settings_add_library_folder", label:"Add folder", disabled:!editable, description:"Choose a folder to index for music, movies, shows, videos, and folder browsing"}];
+        if(!editable) items.push({kind:"info", label:"Library folders are read-only on this device", sub_label:libraryFolderDesktopMessage(), forceTwoLine:true});
+        if(nonOwnerAccount()) items.push({kind:"info", label:"Folders must be inside the locations the owner allows.", forceTwoLine:true});
         folders.forEach((f, idx)=>{
-          const mode = String((f && f.mode) || "list").toLowerCase();
           items.push({
             kind:"settings_library_folder",
             label:settingPathBase(f && f.path),
             sub_label:String((f && f.path) || ""),
             folderIndex:idx,
-            pills:[{text: mode === "meta" ? "Metadata" : "List"}]
+            pills:["Indexed"],
+            disabled:!editable
           });
         });
         if(!folders.length) items.push({kind:"info", label:"No library folders yet. Add one in Library settings or run setup."});
@@ -456,30 +721,20 @@
     await setView(view, !!push);
   }
 
-  async function viewSettingsLibraryMode(folderPath, folderIndex, push, setupReturnOverride){
+  async function viewSettingsLibraryDetail(folderPath, folderIndex, push, setupReturnOverride){
     const isExisting = typeof folderIndex === "number" && folderIndex >= 0;
     const setupReturnPage = setupReturnOverride ? String(setupReturnOverride) : ((state.current && state.current.setupReturnPage) ? String(state.current.setupReturnPage) : ((state.current && state.current.kind === "setup_editor") ? String(state.current.setupEditorReturnPage || "") : ""));
     const view = {
-      kind:"settings_library_mode",
-      label:"Folder Type",
+      kind:"settings_library_detail",
+      label:"Library folder",
       folderPath:String(folderPath || ""),
       folderIndex:isExisting ? folderIndex : -1,
       setupReturnPage:setupReturnPage,
       load: async function(){
         resetList([
-          {
-            kind:"settings_library_mode_choice",
-            mode:"meta",
-            label:"Metadata folder",
-            sub_label:"Indexes tags for Artists, Albums, Songs, Genres, liked songs, and richer browsing."
-          },
-          {
-            kind:"settings_library_mode_choice",
-            mode:"list",
-            label:"List folder",
-            sub_label:"Uses simple folder-by-folder browsing without tag indexing."
-          },
-          ...(isExisting ? [{kind:"settings_library_remove", label:"Remove folder", sub_label:String(folderPath || ""), pills:[{text:"Delete", tone:"warn"}]}] : [])
+          {kind:"info", label:"Indexed library folder", sub_label:String(folderPath || ""), forceTwoLine:true},
+          ...(canEditLibraryFolders() && isExisting ? [{kind:"settings_library_remove", label:"Remove folder", sub_label:String(folderPath || ""), pills:[{text:"Delete", tone:"warn"}]}] : []),
+          ...(!canEditLibraryFolders() ? [{kind:"info", label:"Library folders are read-only on this device", sub_label:libraryFolderDesktopMessage(), forceTwoLine:true}] : [])
         ]);
       }
     };
@@ -503,74 +758,23 @@
     }, !!push);
   }
 
-  async function viewSetupLastfmAuthPage(push){
-    await setView({
-      kind:"setupwizard_lastfm_auth",
-      setupPage:"lastfm_auth",
-      label:"Last.fm authorize",
-      load: async function(){
-        const auth = state.setupLastfmAuth || {};
-        const rows = [
-          {kind:"info", label:"Last.fm authorize", sub_label:"DebriPod will open Last.fm for approval. After approving DebriPod in the browser window, return here and select Finish authorization.", pills:[auth.token ? "Opened" : "Authorize"], forceTwoLine:true},
-          {kind:"libinfo_action", label:"Open approval page", action:"setup_lastfm_auth_open", pills:[auth.token ? "Reopen" : "Authorize"]},
-          {kind:"libinfo_action", label:"Finish authorization", action:"setup_lastfm_auth_finish", pills:[auth.token ? "Ready" : {text:"Open first", tone:"warn"}]},
-          {kind:"libinfo_action", label:"Go back", action:"setup_page:soulseek_lastfm"}
-        ];
-        if(auth.message) rows.unshift({kind:"info", label:"Last.fm status", sub_label:String(auth.message || ""), pills:[auth.error ? {text:"Error", tone:"warn"} : "Status"], forceTwoLine:true});
-        resetList(rows);
-      }
-    }, !!push);
-  }
-
-  async function setupLastfmAuthOpen(){
-    state.setupLastfmAuth = {message:"Starting Last.fm authorization...", error:false};
-    try{
-      const r = await fetch("/api/lastfm/auth/start", {method:"GET"});
-      const j = await r.json();
-      if(!j || !j.ok) throw new Error((j && j.error) ? j.error : "Last.fm auth start failed");
-      state.setupLastfmAuth = {token:String(j.token || ""), authUrl:String(j.auth_url || ""), message:"Approval page opened. Approve DebriPod, then finish authorization here.", error:false};
-      try{ if(j.auth_url) window.open(j.auth_url, "_blank", "noopener"); }catch(e){}
-    }catch(e){
-      state.setupLastfmAuth = {message:"Last.fm login failed: " + String(e && e.message ? e.message : e), error:true};
-    }
-    await viewSetupLastfmAuthPage(false);
-    return true;
-  }
-
-  async function setupLastfmAuthFinish(){
-    const auth = state.setupLastfmAuth || {};
-    if(!auth.token){
-      state.setupLastfmAuth = {message:"Open the approval page before finishing authorization.", error:true};
-      await viewSetupLastfmAuthPage(false);
-      return true;
-    }
-    try{
-      const r = await fetch("/api/lastfm/auth/finish", {
-        method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({token:auth.token})
-      });
-      const j = await r.json();
-      if(!j || !j.ok) throw new Error((j && j.error) ? j.error : "Last.fm auth finish failed");
-      state.setupLastfmAuth = {message:"Last.fm login complete.", error:false};
-      await viewSetupWizardPage("soulseek_lastfm", false);
-    }catch(e){
-      state.setupLastfmAuth = {token:auth.token, authUrl:auth.authUrl, message:"Last.fm login failed: " + String(e && e.message ? e.message : e), error:true};
-      await viewSetupLastfmAuthPage(false);
-    }
-    return true;
-  }
-
   async function settingsPickPath(kind){
+    if((kind || "directory") === "directory" && !canEditLibraryFolders()) return "";
+    if(!state.authRole) await authStatusLoad();
+    if(nonOwnerAccount()) return "";
     const res = await apiPost("/api/settings/pick_path", {kind:kind || "directory"});
+    if(res && res.status === 403 && res.json && res.json.manual){ state.authRole = "user"; state.pickerDenied = true; }
     const js = (res && res.json) ? res.json : {};
     if(res && res.ok && js && js.ok && js.path) return String(js.path || "");
-    const fallback = prompt("Enter path", "");
-    return fallback ? String(fallback).trim() : "";
+    return "";
   }
 
   async function setupPickPath(kind){
+    if((kind || "directory") === "directory" && !canEditLibraryFolders()) return "";
+    if(!state.authRole) await authStatusLoad();
+    if(nonOwnerAccount()) return "";
     const res = await apiPost("/api/settings/pick_path", {kind:kind || "directory"});
+    if(res && res.status === 403 && res.json && res.json.manual){ state.authRole = "user"; state.pickerDenied = true; }
     const js = (res && res.json) ? res.json : {};
     if(res && res.ok && js && js.ok && js.path) return String(js.path || "");
     return "";
@@ -590,6 +794,8 @@
       setupEditorReturnPage:returnPage,
       setupEditorIsDirectory:!!options.directory,
       setupEditorLibraryPath:!!options.libraryPath,
+      setupEditorExtraSettings:options.extraSettings || {},
+      setupEditorProvider:String(options.provider || ""),
       editorValue:current,
       load: async function(){
         libControlsHide();
@@ -610,22 +816,30 @@
     const value = String(cur.editorValue == null ? "" : cur.editorValue).trim();
     const returnPage = String(cur.setupEditorReturnPage || "library");
     if(cur.setupEditorLibraryPath){
+      if(!canEditLibraryFolders()) return false;
       if(!value){
         libSetStatus("Enter a folder path first.", "warn");
         return false;
       }
-      await viewSettingsLibraryMode(value, -1, true);
+      const folders = libraryFolders();
+      if(!folders.some(item=>String((item && item.path) || "").toLowerCase() === value.toLowerCase())) folders.push({path:value, mode:"meta"});
+      await settingsSave({LIBRARY_FOLDERS:folders}, {});
+      await viewSetupWizardPage(returnPage, false);
       return true;
     }
     const key = String(cur.setupEditorKey || "");
     if(!key) return false;
-    await settingsSave({[key]: value}, {});
+    const updates = {[key]: value};
+    if(cur.setupEditorProvider) updates.DEBRID_PROVIDER = String(cur.setupEditorProvider);
+    Object.assign(updates, cur.setupEditorExtraSettings || {});
+    await settingsSave(updates, {});
     await viewSetupWizardPage(returnPage, false);
     return true;
   }
   try{ window.commitSetupEditor = commitSetupEditor; }catch(e){}
 
   async function editSettingRow(row){
+    if(row && row.disabled) return;
     const key = String(row.key || "");
     const type = String(row.settingType || "text");
     if(!key) return;
@@ -638,13 +852,18 @@
       else await viewSettingsCategory(returnSettingsCategory || "advanced", false);
     };
     if(type === "mcp_token"){
-      const ok = confirm("Reset the MCP token? The new token will be shown once.");
-      if(!ok) return;
-      const res = await apiPost("/api/settings/mcp_reset_token", {});
-      const js = (res && res.json) ? res.json : {};
-      if(!res || !res.ok || !js.ok) throw new Error((js && js.error) ? js.error : "Failed to reset token");
-      alert("New MCP token:\n\n" + String(js.token || ""));
-      await refreshAfterSettingEdit();
+      await setView({
+        kind:"mcp_token_reset_confirm",
+        label:"Reset MCP token",
+        load: async function(){
+          libControlsHide();
+          resetList([
+            {kind:"info", label:"Reset the MCP token?", sub_label:"Yes copies a new token to your clipboard. Connected MCP clients stop working until you give them the new one.", pills:[{text:"Owner", tone:"warn"}], forceTwoLine:true},
+            {kind:"libinfo_action", label:"Yes", action:"mcp_token_reset_confirmed"},
+            {kind:"libinfo_action", label:"No", action:"mcp_token_reset_cancel"}
+          ]);
+        }
+      }, true);
       return;
     }
     if(type === "bool" || type === "startup_bool"){
@@ -670,43 +889,40 @@
       if(platform.indexOf("win") === 0){
         picked = await settingsPickPath("file");
       }else{
-        const hint = status.install_hint || "Install this tool with your package manager and keep the command on PATH.";
         const current = (row.value === "***") ? "" : String(row.value == null ? "" : row.value);
-        picked = prompt(hint + "\n\nCommand or path:", current || String(row.tool || row.key || ""));
+        await viewSettingsEditor({
+          label:row.label || key,
+          description:status.install_hint || "Enter a command or executable path.",
+          value:current || String(row.tool || row.key || ""),
+          onSave: async function(value){ await settingsSave({[key]:String(value).trim()}, {}); await refreshAfterSettingEdit(); return true; }
+        }, true);
+        return;
       }
-      if(!picked) return;
+      if(!picked){
+        await viewSettingsEditor({label:row.label || key, description:"Enter a local file path.", value:String(row.value == null || row.value === "***" ? "" : row.value), onSave:async function(value){ await settingsSave({[key]:String(value).trim()}, {}); await refreshAfterSettingEdit(); return true; }}, true);
+        return;
+      }
       await settingsSave({[key]: String(picked).trim()}, {});
       await refreshAfterSettingEdit();
       return;
     }
     if(type === "directory" || type === "file"){
       const picked = await settingsPickPath(type === "file" ? "file" : "directory");
-      if(!picked) return;
+      if(!picked){
+        await viewSettingsEditor({label:row.label || key, description:"Enter a local " + (type === "file" ? "file" : "folder") + " path." + (type === "file" ? "" : manualFolderHint()), value:String(row.value == null || row.value === "***" ? "" : row.value), onSave:async function(value){ await settingsSave({[key]:String(value).trim()}, {}); await refreshAfterSettingEdit(); return true; }}, true);
+        return;
+      }
       await settingsSave({[key]: picked}, {});
       await refreshAfterSettingEdit();
       return;
     }
     if(type === "csv_list"){
       const current = Array.isArray(row.value) ? row.value.join(", ") : String(row.value == null ? "" : row.value);
-      const raw = prompt(row.label || key, current);
-      if(raw == null) return;
-      const values = String(raw || "").split(",").map(x=>x.trim()).filter(Boolean);
-      await settingsSave({[key]: values}, {});
-      await refreshAfterSettingEdit();
+      await viewSettingsEditor({label:row.label || key, description:"Enter comma-separated values.", value:current, onSave:async function(raw){ const values=String(raw || "").split(",").map(x=>x.trim()).filter(Boolean); await settingsSave({[key]:values}, {}); await refreshAfterSettingEdit(); return true; }}, true);
       return;
     }
     if(type === "json"){
-      const raw = prompt(row.label || key, JSON.stringify(row.value == null ? {} : row.value, null, 2));
-      if(raw == null) return;
-      let value = {};
-      try{
-        value = JSON.parse(raw);
-      }catch(e){
-        alert("Invalid JSON");
-        return;
-      }
-      await settingsSave({[key]: value}, {});
-      await refreshAfterSettingEdit();
+      await viewSettingsEditor({label:row.label || key, description:"Enter valid JSON.", value:JSON.stringify(row.value == null ? {} : row.value, null, 2), multiline:true, onSave:async function(raw){ let value={}; try{ value=JSON.parse(raw); }catch(e){ throw new Error("Invalid JSON."); } await settingsSave({[key]:value}, {}); await refreshAfterSettingEdit(); return true; }}, true);
       return;
     }
     if(type === "number" || type === "startup_number"){
@@ -723,12 +939,23 @@
       }, true);
       return;
     }
-    const raw = prompt(row.label || key, (row.value === "***") ? "" : String(row.value == null ? "" : row.value));
-    if(raw == null) return;
-    let value = raw;
-    if(type === "startup_number") await settingsSave({}, {[key]: value});
-    else await settingsSave({[key]: value}, {});
-    await refreshAfterSettingEdit();
+    await viewSettingsEditor({
+      label:row.label || key,
+      description:"Edit the value, then select Save.",
+      value:(row.value === "***") ? "" : String(row.value == null ? "" : row.value),
+      secret:!!row.secret,
+      onSave:async function(value){
+        if(type === "startup_number") await settingsSave({}, {[key]:value});
+        else{
+          const updates = {[key]:value};
+          const currentDebrid = state.connectionStatus && state.connectionStatus.DEBRID;
+          if(row.provider && !(currentDebrid && currentDebrid.active_provider)) updates.DEBRID_PROVIDER = String(row.provider);
+          await settingsSave(updates, {});
+        }
+        await refreshAfterSettingEdit();
+        return true;
+      }
+    }, true);
   }
 
 
@@ -737,26 +964,13 @@
 
   function libControlsHide(){}
 
-  function libControlsShow(html){}
 
   function libSetStatus(msg, tone){
     try{
-      if(!state.libSearch) state.libSearch = {q:"", filter:"", engine:"combined", cache_key:"", result_source:"combined", last_count:0, results:[], knaben_results:[], slsk_users:[]};
+      if(!state.libSearch) state.libSearch = DebriPod.createSearchResultsState();
       state.libSearch.status_msg = msg ? String(msg) : "";
       state.libSearch.status_tone = tone ? String(tone) : "";
     }catch(e){}
-    // legacy element (if present)
-    const el = document.getElementById("libSearchStatus");
-    if(!el) return;
-    if(!msg){
-      el.style.display = "none";
-      el.textContent = "";
-      el.className = "ipodPill";
-      return;
-    }
-    el.style.display = "inline-flex";
-    el.textContent = String(msg);
-    el.className = "ipodPill" + (tone ? (" " + tone) : "");
   }
 
   function libSetFileStatus(msg, tone){
@@ -764,7 +978,7 @@
     if(view){
       view._fileStatus = msg ? String(msg) : "";
       view._fileStatusTone = tone ? String(tone) : "";
-      const target = (view._searchResult || view._rd || view._slsk || view._slskbrowse || null);
+      const target = (view._searchResult || view._slskbrowse || null);
       if(target && typeof target.buildItems === "function"){
         try{ libSearchRebuildFilesList(target.buildItems()); }catch(e){}
       }
@@ -778,9 +992,10 @@
     const out = {exts: new Set(), bitDepth: 0, sampleRate: 0, source: "", rest: []};
 
     for(const t of tokens){
-      if(t === "source:knaben" || t === "src:knaben"){ out.source = "knaben"; continue; }
+      if(t === "source:torrent" || t === "src:torrent"){ out.source = "torrent"; continue; }
       else if(t === "source:soulseek" || t === "src:soulseek" || t === "source:slsk" || t === "src:slsk"){ out.source = "soulseek"; continue; }
       else if(t === "source:youtube" || t === "src:youtube" || t === "source:yt" || t === "src:yt"){ out.source = "youtube"; continue; }
+      else if(t === "source:library" || t === "src:library" || t === "source:local" || t === "src:local" || t === "library" || t === "local"){ out.source = "library"; continue; }
       else if(t === "source:combined" || t === "src:combined"){ out.source = "combined"; continue; }
       if(t === "flac" || t === ".flac") out.exts.add("flac");
       else if(t === "mp3" || t === ".mp3") out.exts.add("mp3");
@@ -844,40 +1059,59 @@
     return String(Math.round(n)) + " Bps";
   }
 
+  let _libUnifiedSearchModel = null;
+  let _libUnifiedSearchAbortController = null;
+  function libUnifiedSearchModel(){
+    if(!state.libSearch) state.libSearch = DebriPod.createSearchResultsState();
+    if(!_libUnifiedSearchModel || _libUnifiedSearchModel.state !== state.libSearch){
+      _libUnifiedSearchModel = new DebriPod.SearchResultsModel(state.libSearch,{onChange:function(){ if(state.current && state.current.kind === "libsearch") libRefreshList(true); }});
+    }
+    return _libUnifiedSearchModel;
+  }
+
   function libResultsToItems(){
+    if(DebriPod.SearchResultsModel){
+      const model = libUnifiedSearchModel();
+      const items = [];
+      items.push({kind:"libsearch_query",row_layout_key:"search-query",label:"Enter query or link",pills:[]});
+      items.push({kind:"libsearch_action",label:"Search history"});
+      const activeCount=Object.values(state.libSearch.filters||{}).reduce((n,set)=>n+(set instanceof Set?set.size:0),0);
+      items.push({kind:"libsearch_filter",row_layout_key:"search-filter-fixed",label:"Enter filters",pills:activeCount?[{text:String(activeCount)+" active"}]:[]});
+      items.push({kind:"libsearch_action",label:"Clear"});
+      // "Search results: N" sits right under Clear and opens the per-provider
+      // submenu. The spinner shows while any source is still searching.
+      const total = DebriPod.searchTotalCount(state.libSearch.providerStatus, state.libSearch.allResults, state.libSearch.running);
+      items.push({kind:"libsearch_results_summary", label:"Search results: " + String(total), loading:!!state.libSearch.running, sub_label:""});
+      // Results are listed directly in the search menu, after the rows above.
+      model.resultRows().forEach((row)=>items.push(row));
+      return items;
+    }
     const q = state.libSearch.q || "";
     const filt = libParseFilter(state.libSearch.filter || "");
     const items = [];
 
-    const stMsg = (state.libSearch && state.libSearch.status_msg) ? String(state.libSearch.status_msg) : "";
-    const stTone = (state.libSearch && state.libSearch.status_tone) ? String(state.libSearch.status_tone) : "";
-    const qPills = [];
-    if(stMsg){
-      qPills.push({text: stMsg, tone: stTone || ""});
-    }
-    if(state.libSearch && Array.isArray(state.libSearch.source_status)){
-      for(const src of state.libSearch.source_status){
-        if(!src) continue;
-        const label = String(src.label || src.source || "");
-        const count = Number(src.result_count || 0);
-        const err = String(src.error || "");
-        if(err) qPills.push({text: label + " error", tone:"warn"});
-        else if(label) qPills.push({text: label + " " + String(count), tone: src.done === false ? "" : "ok"});
-      }
-    }
-    items.push({kind:"libsearch_query", label:"Enter query", pills: qPills});
+    const sourceRows = Object.values((state.libSearch && state.libSearch.sourceStatus) || {});
+    const sourceMap = {};
+    sourceRows.forEach(src=>{ if(src && src.source) sourceMap[String(src.source).toLowerCase()] = src; });
+    const sourcePills = ["library", "torrent", "soulseek", "youtube"].map(source=>{
+      const src = sourceMap[source] || {};
+      const label = source === "soulseek" ? "Soulseek" : source.charAt(0).toUpperCase() + source.slice(1);
+      if(String(src.error || "")) return {text:label + " ×", tone:"warn"};
+      if(src.done === false || !sourceMap[source]) return {text:label + " …", tone:""};
+      return {text:label + " " + String(Number(src.result_count || 0)), tone:"ok"};
+    });
+    items.push({
+      kind:"libsearch_query",
+      label:"Enter query or link",
+      pills: [],
+      expanded:false,
+      sub_row:null
+    });
+    items.push({kind:"libsearch_action", label:"Search history"});
     items.push({kind:"libsearch_filter", label:"Enter filters"});
 
     items.push({kind:"libsearch_action", label:"Clear"});
-    items.push({kind:"libsearch_action", label:"Search history"});
-    if(state.libSearch && Array.isArray(state.libSearch.source_status)){
-      for(const src of state.libSearch.source_status){
-        const err = String((src && src.error) || "").trim();
-        if(err){
-          items.push({kind:"info", label:String(src.label || src.source || "Source") + ": " + err});
-        }
-      }
-    }
+    items.push({kind:"libsearch_status", row_layout_key:"search-sources", label:"", pills:sourcePills});
 
     for(const r of (state.libSearch.results || [])){
       const source = String(r.source || "").toLowerCase();
@@ -918,17 +1152,28 @@
       if(Number(r.size || 0) > 0) pills.push({text: humanBytes(Number(r.size || 0))});
       if(source === "soulseek" && Number(r.speed || 0) > 0){
         pills.push({text: libHumanSpeed(Number(r.speed || 0))});
-      }else if(source === "knaben"){
+      }else if(source === "torrent"){
         const s = Number(r.seeders || 0);
         const l = Number(r.leechers || 0);
         pills.push({text: "S " + String(s) + " L " + String(l)});
       }else if(source === "youtube"){
         if(r.length) pills.push({text: String(r.length)});
         if(r.published) pills.push({text: String(r.published)});
+      }else if(source === "library"){
+        if(r.media) pills.push({text:String(r.media)});
+        if(r.quality) pills.push({text:String(r.quality)});
+        if(Number(r.completion || 0) > 0) pills.push({text:String(Math.round(Number(r.completion || 0))) + "%"});
       }
 
-      const primary = user ? ('<span class="artistStrong">' + escapeHtml(user) + '</span>') : ('<span class="artistStrong">' + escapeHtml(title) + '</span>');
-      const sub = user ? title : String(r.directory_title || r.directory || r.category || "");
+      let primary = user ? ('<span class="artistStrong">' + escapeHtml(user) + '</span>') : ('<span class="artistStrong">' + escapeHtml(title) + '</span>');
+      let sub = user ? title : String(r.directory_title || r.directory || r.category || "");
+      if(source === "library" && String(r.media || "") === "audio"){
+        primary = (user ? '<span class="artistStrong">' + escapeHtml(user) + '</span>   ' : "") + escapeHtml(title);
+        sub = [String(r.album || ""), String(r.quality || "")].filter(Boolean).join(" · ");
+      }else if(source === "library" && String(r.media || "") === "video"){
+        primary = '<span class="artistStrong">' + escapeHtml(title) + '</span>';
+        sub = String(r.directory || r.name || "");
+      }
 
       items.push({
         kind:"libsearch_result",
@@ -943,6 +1188,13 @@
     }
 
     return items;
+  }
+
+  // Search updates arrive while the user may be on another page; they must
+  // never draw search rows over it. Returning to Search rebuilds from state.
+  function libRefreshSearchIfVisible(){
+    if(state.current && state.current.kind === "libsearch") libRefreshList(true);
+    else if(state.current && state.current.kind === "libsearch_result_groups" && typeof state.current.load === "function") state.current.load();
   }
 
   function libRefreshList(preserveSel){
@@ -961,19 +1213,29 @@
       }
     }catch(e){ restoreSel = null; restoreScroll = null; }
 
-    state.items = Array.isArray(items) ? items : [];
+    const nextItems = Array.isArray(items) ? items : [];
+    if(!preserveSel && state.current && !state.current._dpFilled){
+      // Entering the page (also with Back) places its rows like every other page.
+      state.current._dpFilled = true;
+      resetList(nextItems);
+      return;
+    }
     if(preserveSel){
-      const max = Math.max(0, state.items.length - 1);
-      state.sel = Math.max(0, Math.min(max, prevSel));
+      // Selection follows the row's identity (see updateListItemsInPlace).
     }else if(restoreSel != null){
-      const max = Math.max(0, state.items.length - 1);
+      const max = Math.max(0, nextItems.length - 1);
       state.sel = Math.max(0, Math.min(max, restoreSel));
     }else{
       state.sel = 0;
     }
 
     setHeader();
-    renderList();
+    if(preserveSel){
+      // Status changes patch rows in place; new results replace only rows.
+      updateListItemsInPlace(nextItems, {animate:true, selectionIndex:state.sel, reason:"search results"});
+      return;
+    }
+    replaceListItems(nextItems, {animate:true, preserveSelection:false, preserveScroll:true, selectionIndex:state.sel, reason:"search results"});
 
     if(!preserveSel && restoreScroll != null && libList){
       const top = Math.max(0, restoreScroll);
@@ -987,11 +1249,10 @@
     const prevSel = state.sel;
     const prevScroll = (libList ? libList.scrollTop : 0);
     const arr = Array.isArray(items) ? items : [];
-    state.items = arr;
     const max = Math.max(0, arr.length - 1);
     state.sel = Math.max(0, Math.min(max, prevSel));
     setHeader();
-    renderList();
+    replaceListItems(arr, {animate:true, preserveSelection:true, preserveScroll:true, selectionIndex:state.sel, reason:"search detail"});
     try{ if(libList) libList.scrollTop = prevScroll; }catch(e){}
   }
 
@@ -1003,6 +1264,7 @@
       kind:"libsearch",
       label:"Search",
       load: async function(){
+        if(state.current) state.current._dpFilled = false; // each entry (also Back) gets the page swap
         libControlsHide();
         // keep existing query/filter text; list rows handle editing/focus
         state.libSearch.engine = state.libSearch.engine || "";
@@ -1018,6 +1280,7 @@ async function viewLibTasks(push){
     kind:"libtasks",
     label:"Tasks",
     load: async function(){
+      if(state.current) state.current._dpFilled = false; // each entry (also Back) gets the page swap
       libControlsHide();
       try{
         const js = await apiGet("/api/tasks");
@@ -1030,6 +1293,157 @@ async function viewLibTasks(push){
   }, push);
 }
 
+// Every state a download can report (task or file, any source), as shown in its row.
+const DOWNLOAD_STATE_LABELS = {
+  queued:"Queued", adding:"Adding to debrid", waiting:"Waiting for debrid", requesting:"Requesting link",
+  connecting:"Connecting", initializing:"Connecting", downloading:"Downloading", uploading:"Uploading",
+  paused:"Paused", incomplete:"Interrupted, retrying", interrupted:"Interrupted", canceling:"Canceling",
+  canceled:"Canceled", cancelled:"Canceled", aborted:"Canceled", failed:"Failed", error:"Failed",
+  complete:"Done", completed:"Done", done:"Done"
+};
+
+function downloadStateLabel(value){
+  const key = String(value || "queued").toLowerCase();
+  return DOWNLOAD_STATE_LABELS[key] || key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+// The left icon of a download row: "done", "failed" and "canceled" have their own symbol.
+function downloadProgressFor(value, percent){
+  const label = downloadStateLabel(value);
+  const state = ["Done", "Failed", "Canceled"].indexOf(label) >= 0 ? label.toLowerCase() : "active";
+  return {state:state, percent:percent};
+}
+
+// Files queued from search results. Their rows follow the real download by task id.
+const searchDownloads = new Map();
+
+function searchDownloadKey(target, key){
+  const result = target.result || {};
+  const source = String(target.source || "soulseek");
+  const scope = source === "soulseek" ? (target.user || result.user) : (result.result_id || target.result_id || result.canonical_url || result.url);
+  return [source, String(scope || ""), String(key || "")].join("\n");
+}
+
+function searchDownloadFile(mark){
+  const files = libTaskFilesForTask(mark.task);
+  if(mark.index != null) return files[mark.index];
+  if(mark.file_id) return files.find(f=>identifierText(f && f.file_id) === mark.file_id);
+  const path = value=>String(value || "").replace(/\//g, "\\").toLowerCase();
+  return files.find(f=>path(f && f.remote_path) === path(mark.remote_path));
+}
+
+// The left icon of a search result file, or null when it was never queued.
+function searchDownloadProgress(target, key, serverState){
+  const mark = searchDownloads.get(searchDownloadKey(target, key));
+  if(!mark) return serverState ? downloadProgressFor(serverState, null) : null;
+  if(!mark.task) return {state:"active", percent:null};
+  const task = mark.task;
+  const whole = downloadProgressFor(task.state, task.overall_percent == null ? null : Number(task.overall_percent));
+  const file = searchDownloadFile(mark);
+  if(!file){
+    if(whole.state === "failed" && task.message) whole.note = String(task.message);
+    return whole;
+  }
+  const total = Number(file.total || 0), done = Number(file.done || 0);
+  const waiting = ["queued", "requesting", "initializing"].indexOf(String(file.state || "queued").toLowerCase()) >= 0;
+  const progress = downloadProgressFor(file.state, waiting && !done ? null : (total > 0 ? Math.max(0, Math.min(100, Math.floor(done / total * 100))) : 0));
+  // A task that ended early leaves files behind that never started.
+  if(progress.state === "active" && (whole.state === "failed" || whole.state === "canceled")) progress.state = whole.state;
+  if(progress.state === "failed") progress.note = String(file.error || task.message || "Failed");
+  return progress;
+}
+
+// The left icon of "Download selected": busy until the task really starts, then a check mark.
+function searchRequestIcon(target){
+  const request = target && target.downloadRequest;
+  if(!request) return null;
+  if(request.state === "failed") return {state:"failed", percent:null};
+  if(request.state === "sending") return {state:"busy"};
+  if(request.mark && request.mark.gone) return null;
+  const task = request.mark && request.mark.task;
+  const value = String(task && task.state || "queued").toLowerCase();
+  if(["queued", "adding", "waiting"].indexOf(value) >= 0) return {state:"busy"};
+  const state = downloadProgressFor(value, null).state;
+  return {state:state === "active" ? "done" : state, percent:null};
+}
+
+function searchDownloadSending(target){
+  return !!(target.downloadRequest && target.downloadRequest.state === "sending");
+}
+
+// The selection changed: the last request's icon no longer describes it.
+function searchDownloadTouched(target){
+  if(target && !searchDownloadSending(target)) target.downloadRequest = null;
+}
+
+function searchDownloadTarget(){
+  const view = state.current || {};
+  const target = view._searchResult || view._slskbrowse;
+  return target && typeof target.buildItems === "function" ? target : null;
+}
+
+function searchDownloadsRefresh(){
+  const target = searchDownloadTarget();
+  if(target) updateListItemsInPlace(target.buildItems(), {animate:true, reason:"search downloads"});
+}
+
+function searchDownloadBegin(target){
+  const request = target.downloadRequest = {state:"sending", mark:null};
+  if(state.current && state.current._fileStatus) libSetFileStatus("", "");
+  else searchDownloadsRefresh();
+  return request;
+}
+
+// marks: [selection key, how to find the file in the task] for every file sent.
+function searchDownloadQueued(target, request, taskId, marks){
+  for(const [key, how] of marks){
+    const mark = Object.assign({task_id:String(taskId || ""), task:null}, how);
+    searchDownloads.set(searchDownloadKey(target, key), mark);
+    if(!request.mark) request.mark = mark;
+    target.selected.delete(key);
+  }
+  request.state = "queued";
+  searchDownloadsRefresh();
+  scheduleLibTasksPoll(500);
+}
+
+function searchDownloadFailed(request){
+  request.state = "failed";
+  searchDownloadsRefresh();
+}
+
+function searchDownloadsActive(){
+  return Array.from(searchDownloads.values()).some(mark=>!mark.task || ["done", "error", "canceled"].indexOf(String(mark.task.state || "")) < 0);
+}
+
+async function searchDownloadsPollTick(){
+  if(!searchDownloads.size || !searchDownloadTarget()) return;
+  const marks = Array.from(searchDownloads.entries());   // only files queued before this answer
+  const js = await apiGet("/api/tasks", {networkOnly:true});
+  if(!js || !Array.isArray(js.tasks)) return;
+  for(const [key, mark] of marks){
+    const task = js.tasks.find(t=>String(t.id || "") === mark.task_id);
+    if(task) mark.task = task;
+    else{
+      mark.gone = true;
+      if(searchDownloads.get(key) === mark) searchDownloads.delete(key);
+    }
+  }
+  searchDownloadsRefresh();
+}
+
+// Combined speed, in bytes per second, of the files transferring now.
+function taskFilesSpeed(files){
+  let total = 0;
+  for(const f of files || []){
+    const st = String((f && f.state) || "").toLowerCase();
+    if(["complete", "done", "paused", "canceled", "failed", "error"].indexOf(st) >= 0) continue;
+    const speed = Number((f && f.speed) || 0);
+    if(isFinite(speed) && speed > 0) total += speed;
+  }
+  return total;
+}
+
 function libTasksBuildItems(){
   var tasks = Array.isArray(state.libTasks.tasks) ? state.libTasks.tasks : [];
   var items = [];
@@ -1037,27 +1451,19 @@ function libTasksBuildItems(){
   for(const t of tasks){
     const id = String(t.id || "");
     const title = String(t.title || "Task");
-    const src = String(t.source || "rd").toLowerCase();
+    const src = String(t.source || "debrid").toLowerCase();
     const stLower = String(t.state || "").toLowerCase();
     const pills = [];
     pills.push(src === "soulseek" ? "Soulseek" : (src === "youtube" ? "YouTube" : "Debrid"));
-    if(t.paused) pills.push({text:"paused", tone:"warn"});
-    if(stLower){
-      let tone = "";
-      if(stLower === "done") tone = "ok";
-      else if(stLower === "error" || stLower === "canceled") tone = "warn";
-      pills.push({text: stLower, tone: tone});
-    }
-    // light overall percent indicator when available
-    try{
-      const ot = Number(t.overall_total || 0);
-      const od = Number(t.overall_done || 0);
-      if(ot > 0){
-        const pct = Math.max(0, Math.min(100, Math.floor((od / ot) * 100)));
-        pills.push(String(pct) + "%");
-      }
-    }catch(e){}
-    items.push({kind:"libtask_entry", label:title, task_id:id, pills:pills});
+    const finished = ["done", "error", "canceled", "canceling"].indexOf(stLower) >= 0;
+    const shown = t.paused && !finished ? "paused" : stLower;
+    pills.push(downloadStateLabel(shown));
+    if(stLower === "error" && t.message) pills.push(String(t.message));
+    const taskFiles = libTaskFilesForTask(t) || [];
+    items.push({kind:"libtask_entry", label:title, task_id:id, pills:pills,
+      panelInfo:{status:downloadStateLabel(shown), source:pills[0], file_count:taskFiles.length, size:Number(t.overall_total || 0),
+        speed:shown === "downloading" ? taskFilesSpeed(taskFiles) : 0},
+      downloadProgress:downloadProgressFor(shown, t.overall_percent == null ? null : Number(t.overall_percent))});
   }
   if(tasks.length === 0){
     items.push({kind:"info", label:"No tasks"});
@@ -1081,19 +1487,28 @@ function libTasksRefreshList(preserveSel){
     }
   }catch(e){ restoreSel = null; restoreScroll = null; }
 
-  state.items = Array.isArray(items) ? items : [];
+  const nextItems = Array.isArray(items) ? items : [];
+  if(!preserveSel && state.current && !state.current._dpFilled){
+    // Entering the page (also with Back) places its rows like every other page.
+    state.current._dpFilled = true;
+    resetList(nextItems);
+    return;
+  }
   if(preserveSel){
-    const max = Math.max(0, state.items.length - 1);
-    state.sel = Math.max(0, Math.min(max, prevSel));
+    // Selection follows the row's identity (see updateListItemsInPlace).
   }else if(restoreSel != null){
-    const max = Math.max(0, state.items.length - 1);
+    const max = Math.max(0, nextItems.length - 1);
     state.sel = Math.max(0, Math.min(max, restoreSel));
   }else{
     state.sel = 0;
   }
 
   setHeader();
-  renderList();
+  if(preserveSel){
+    updateListItemsInPlace(nextItems, {animate:true, selectionIndex:state.sel, reason:"task list"});
+    return;
+  }
+  replaceListItems(nextItems, {animate:true, preserveSelection:false, preserveScroll:true, selectionIndex:state.sel, reason:"task list"});
 
   if(!preserveSel && restoreScroll != null && libList){
     const top = Math.max(0, restoreScroll);
@@ -1104,11 +1519,12 @@ function libTasksRefreshList(preserveSel){
 }
 
 function libTaskFilesForTask(t){
-  var src = String((t && t.source) || "rd").toLowerCase();
+  var src = String((t && t.source) || "debrid").toLowerCase();
   if(src === "soulseek"){
     return Array.isArray(t.slsk_files) ? t.slsk_files : [];
   }
-  return Array.isArray(t.rd_files) ? t.rd_files : [];
+  if(src === "youtube") return Array.isArray(t.youtube_files) ? t.youtube_files : [];
+  return Array.isArray(t.debrid_files) ? t.debrid_files : [];
 }
 
 function libTaskBuildItemsForView(view){
@@ -1116,52 +1532,40 @@ function libTaskBuildItemsForView(view){
   var files = libTaskFilesForTask(t);
   var items = [];
   var selCount = (view && view.selected && view.selected.size) ? view.selected.size : 0;
+  var taskState = String((t && t.state) || "").toLowerCase();
+  var canRestart = ["interrupted", "error", "failed", "canceled", "queued"].indexOf(taskState) >= 0;
 
   items.push({kind:"libtask_action", label:"Pause selected", action:"pause_selected", badge: selCount ? String(selCount) : ""});
+  items.push({kind:"libtask_action", label:"Resume selected", action:"resume_selected", badge: selCount ? String(selCount) : ""});
   items.push({kind:"libtask_action", label:"Cancel selected", action:"cancel_selected", badge: selCount ? String(selCount) : ""});
+  if(canRestart) items.push({kind:"libtask_action", label:"Restart task", action:"restart_task", pills:["New attempt"]});
   items.push({kind:"libtask_action", label:"Select all", action:"selectall"});
   items.push({kind:"libtask_action", label:"Clear task", action:"clear_task"});
+  const libraryNav = (t && t.library_nav) || {};
+  items.push({kind:"libtask_action", label:"Open library location", action:"open_library_location", library_nav:libraryNav, disabled:!libraryNav.available, pills:libraryNav.available ? [] : [{text:"Not indexed", tone:"warn"}]});
 
   var msg = String((t && t.message) || "");
   if(msg){
+    // Soulseek tasks: show the combined speed of the files transferring now.
+    // Kept in the label so in-place task updates patch it every poll.
+    if(String((t && t.source) || "").toLowerCase() === "soulseek" && taskState === "downloading"){
+      msg += " · " + humanBytes(taskFilesSpeed(files)) + "/s";
+    }
     items.push({kind:"info", label: msg});
   }
 
   for(const f of files){
-    const fid = String((f && f.file_id) || "");
+    const fid = identifierText(f && f.file_id);
     const rp = String((f && (f.name || f.remote_path || f.out_path)) || "");
     const name = (rp.split("\\").pop() || rp || fid || "File");
     const stLower = String((f && f.state) || "queued").toLowerCase();
     const done = Number((f && f.done) || 0);
     const total = Number((f && f.total) || 0);
 
-    let pct = 0;
-    let bar = 0;
-    let pctText = "?";
-    if(total > 0){
-      pct = Math.max(0, Math.min(100, Math.floor((done / total) * 100)));
-      bar = pct / 100;
-      pctText = String(pct) + "%";
-    }else if(stLower === "complete" || stLower === "done"){
-      pct = 100;
-      bar = 1;
-      pctText = "100%";
-    }else{
-      pct = 0;
-      bar = 0;
-      pctText = "0%";
-    }
-
-    let stTone = "";
-    if(stLower === "complete" || stLower === "done") stTone = "ok";
-    else if(stLower === "failed" || stLower === "error" || stLower === "canceled" || stLower === "aborted" || stLower === "incomplete" || stLower === "paused") stTone = "warn";
-
-    const stLabel = slskDownloadLabel(stLower) || String(stLower || "").toUpperCase();
-    const pills = [
-      {text: stLabel, tone: stTone},
-      {text: pctText, tone: ""},
-      {text: "", tone: "", bar: bar}
-    ];
+    const progress = downloadProgressFor(stLower, total > 0 ? Math.max(0, Math.min(100, Math.floor((done / total) * 100))) : 0);
+    const pills = [downloadStateLabel(stLower)];
+    const error = String((f && f.error) || "").trim();
+    if(error && (progress.state === "failed" || stLower === "incomplete")) pills.push(error);
 
     const item = {
       kind:"libtask_file",
@@ -1170,7 +1574,9 @@ function libTaskBuildItemsForView(view){
       file_id:fid,
       selectable:true,
       selected:(view && view.selected && fid) ? view.selected.has(fid) : false,
-      pills:pills
+      pills:pills,
+      panelInfo:{status:pills[0], size:total, speed:taskFilesSpeed([f])},
+      downloadProgress:progress
     };
     item.onToggle = ()=>{
       if(!view.selected) view.selected = new Set();
@@ -1213,7 +1619,7 @@ async function viewLibTask(push, taskId){
 }
 
 async function libTasksPollTick(){
-  var vk = (state.current && state.current.kind) ? state.current.kind : "";
+  let vk = (state.current && state.current.kind) ? state.current.kind : "";
   if(vk !== "libtasks" && vk !== "libtask") return;
   try{
     if(window.DebriPod && DebriPod.clientSync && DebriPod.clientSync.isServerUnavailable && DebriPod.clientSync.isServerUnavailable()){
@@ -1221,8 +1627,11 @@ async function libTasksPollTick(){
     }
   }catch(e){}
   try{
-    const js = await apiGet("/api/tasks");
+    // Always ask the server: the local mirror would hand back stale progress.
+    const js = await apiGet("/api/tasks", {networkOnly:true});
     const tasks = (js && js.tasks) ? js.tasks : [];
+    vk = (state.current && state.current.kind) ? state.current.kind : "";
+    if(vk !== "libtasks" && vk !== "libtask") return;
     const signature = JSON.stringify(tasks.map(t=>({
       id:t.id || "",
       state:t.state || "",
@@ -1230,8 +1639,9 @@ async function libTasksPollTick(){
       message:t.message || "",
       overall_done:t.overall_done || 0,
       overall_total:t.overall_total || 0,
-      rd_files:(t.rd_files || []).map(f=>[f.file_id, f.state, f.done, f.total]),
-      slsk_files:(t.slsk_files || []).map(f=>[f.file_id, f.state, f.done, f.total])
+      debrid_files:(t.debrid_files || []).map(f=>[f.file_id, f.state, f.done, f.total]),
+      youtube_files:(t.youtube_files || []).map(f=>[f.file_id, f.state, f.done, f.total]),
+      slsk_files:(t.slsk_files || []).map(f=>[f.file_id, f.state, f.done, f.total, Math.round(Number(f.speed || 0))])
     })));
     if(state.libTasks && state.libTasks.lastSignature === signature) return;
     if(!state.libTasks) state.libTasks = {tasks:[]};
@@ -1246,14 +1656,8 @@ async function libTasksPollTick(){
         view.task = t;
         if(t.title) view.label = String(t.title);
       }
-      const prevSel = state.sel;
-      const prevScroll = (libList ? libList.scrollTop : 0);
-      state.items = libTaskBuildItemsForView(view);
-      const max = Math.max(0, state.items.length - 1);
-      state.sel = Math.max(0, Math.min(max, prevSel));
       setHeader();
-      renderList();
-      try{ if(libList) libList.scrollTop = prevScroll; }catch(e){}
+      updateListItemsInPlace(libTaskBuildItemsForView(view), {animate:true, reason:"task polling"});
     }
   }catch(e){}
 }
@@ -1265,7 +1669,8 @@ function scheduleLibTasksPoll(delay){
     if(window.dpLibTasksTimer) clearTimeout(window.dpLibTasksTimer);
     window.dpLibTasksTimer = setTimeout(async ()=>{
       try{ await libTasksPollTick(); }catch(e){}
-      const visible = !!(state.current && (state.current.kind === "libtasks" || state.current.kind === "libtask"));
+      try{ await searchDownloadsPollTick(); }catch(e){}
+      const visible = !!(state.current && (state.current.kind === "libtasks" || state.current.kind === "libtask")) || searchDownloadsActive();
       const base = Number(window.DEBRIPOD_TASKS_POLL_MS || 1200);
       const next = visible ? base : Math.max(15000, base * 6);
       scheduleLibTasksPoll(document.hidden ? Math.max(30000, next) : next);
@@ -1288,43 +1693,79 @@ async function libDoSearch(engine, q){
     try{
       if(window.DebriPod && DebriPod.clientSync && DebriPod.clientSync.isServerUnavailable && DebriPod.clientSync.isServerUnavailable()){
         libSetStatus(DebriPod.clientSync.serverRequiredMessage ? DebriPod.clientSync.serverRequiredMessage("Search") : "Search requires the local DebriPod server.", "warn");
-        if(state.libSearch) state.libSearch.searching = false;
-        libRefreshList(true);
+        if(state.libSearch){ state.libSearch.searching = false; state.libSearch.running = false; }
+        libRefreshSearchIfVisible();
         return;
       }
     }catch(e){}
-    const useEngine = String(engine || "combined").toLowerCase() || "combined";
+    const useEngine = "combined";
     state.libSearch.q = qq;
     state.libSearch.engine = useEngine;
     const searchToken = Date.now() + ":" + Math.random().toString(16).slice(2);
     state.libSearch.search_token = searchToken;
     state.libSearch.searching = true;
-    state.libSearch.source_status = [];
+    state.libSearch.running = true;
+    state.libSearch.sourceStatus = {};
+    state.libSearch.cached = false;
+    state.libSearch.showSourceStatus = true;
     libSetStatus("Searching", "");
-    libRefreshList(true);
+    libRefreshSearchIfVisible();
     try{
-      const js = useEngine === "combined" ? await libSearchCombinedProgressive(qq, searchToken) : await apiGet("/api/libsearch/youtube?q=" + encodeURIComponent(qq));
+      const js = await libSearchCombinedProgressive(qq, searchToken);
       if(state.libSearch.search_token !== searchToken) return;
       if(!js || !js.ok){
         throw new Error((js && js.error) ? js.error : "Search failed");
       }
       state.libSearch.result_source = useEngine;
       state.libSearch.cache_key = js.cache_key || "";
-      state.libSearch.results = Array.isArray(js.results) ? js.results : [];
-      state.libSearch.knaben_results = js.knaben_results || [];
-      state.libSearch.slsk_users = js.slsk_users || [];
+      if(Array.isArray(js.results)) libUnifiedSearchModel().ingestFinal({search_id:libUnifiedSearchModel().state.searchId,results:js.results,provider_status:js.provider_status||[],cached:js.cached});
       state.libSearch.last_count = Number(js.result_count || state.libSearch.results.length || 0);
       state.libSearch.searching = false;
-      state.libSearch.source_status = Array.isArray(js.source_status) ? js.source_status : state.libSearch.source_status;
-      libSetStatus(String(state.libSearch.last_count) + " results", "ok");
-      libRefreshList(true);
+      state.libSearch.running = false;
+      if(Array.isArray(js.source_status)){
+      state.libSearch.sourceStatus = {};
+        js.source_status.forEach(row=>{ if(row && row.source) state.libSearch.sourceStatus[String(row.source)] = Object.assign({state:row.error ? "error" : "ready", done:true}, row); });
+      }
+      state.libSearch.cached = !!js.cached;
+      libSetStatus(String(state.libSearch.last_count) + " results" + (state.libSearch.cached ? " · Cached" : ""), "ok");
+      libRefreshSearchIfVisible();
     }catch(e){
+      if(state.libSearch.search_token !== searchToken || (e && e.name === "AbortError")) return;
       state.libSearch.searching = false;
+      state.libSearch.running = false;
       libSetStatus("Error", "warn");
-      libRefreshList(true);
-      alert(String(e && e.message ? e.message : e));
+      libRefreshSearchIfVisible();
+      reportUiStatus(String(e && e.message ? e.message : e), "warn");
     }
   }
+
+  // Show a history entry's saved results at once. Returns false when nothing
+  // is saved (expired or never finished), so the caller can search again.
+  async function libRestoreSearchFromHistory(q, cacheKey){
+    const qq = String(q || "").trim(), key = String(cacheKey || "").trim();
+    if(!qq || !key) return false;
+    let js = null;
+    try{ js = await apiGet("/api/search_history/results?key=" + encodeURIComponent(key), {networkOnly:true}); }catch(e){ js = null; }
+    if(!js || !js.ok || !Array.isArray(js.results)) return false;
+    if(_libUnifiedSearchAbortController){ try{ _libUnifiedSearchAbortController.abort(); }catch(e){} }
+    const model = libUnifiedSearchModel();
+    state.libSearch.q = qq;
+    state.libSearch.engine = "combined";
+    state.libSearch.search_token = "history:" + key;
+    model.reset(qq, key);
+    model.ingestFinal({search_id:key, results:js.results, provider_status:js.provider_status || [], cached:true});
+    state.libSearch.result_source = "combined";
+    state.libSearch.cache_key = key;
+    state.libSearch.sourceStatus = {};
+    state.libSearch.last_count = js.results.length;
+    state.libSearch.searching = false;
+    state.libSearch.running = false;
+    state.libSearch.cached = true;
+    libSetStatus(String(js.results.length) + " results · Cached", "ok");
+    libRefreshSearchIfVisible();
+    return true;
+  }
+  try{ window.libRestoreSearchFromHistory = libRestoreSearchFromHistory; }catch(e){}
 
   async function viewLibSearchHistory(push){
     showNowPlaying(false);
@@ -1341,14 +1782,13 @@ async function libDoSearch(engine, q){
           for(const h of hist){
             const q = h.q || "";
             const engine = h.engine || "";
-            const when = h.when || "";
+            const when = Number(h.ts || 0) > 0 ? new Date(Number(h.ts) * 1000).toLocaleString() : "";
             const lbl = q ? q : "(empty)";
             const pills = [];
-            if(engine) pills.push(engine);
             if(when) pills.push(String(when));
-            items.push({kind:"libsearch_history_entry", label: lbl, engine: engine, q: q, pills: pills});
+            items.push({kind:"libsearch_history_entry", label: lbl, engine: engine, q: q, cache_key:String(h.cache_key || ""), pills: pills});
           }
-          if(!items.length){
+          if(!hist.length){
             items.push({kind:"info", label:"No search history"});
           }
         }catch(e){
@@ -1359,6 +1799,7 @@ async function libDoSearch(engine, q){
     }, push);
   }
   
+  // Info root. About comes first; settings groups follow in daily-use order.
   async function viewLibInfo(push){
     showNowPlaying(false);
     await setView({
@@ -1366,13 +1807,35 @@ async function libDoSearch(engine, q){
       label:"Info",
       load: async function(){
         libControlsHide();
+        try{
+          await settingsLoad();
+        }catch(e){}
+        const items = [];
+        items.push({kind:"libinfo_action", label:"About", action:"about_menu", description:"Version, server address and control binds"});
+        items.push({kind:"libinfo_action", label:"Playback", action:"settings_playback"});
+        items.push({kind:"libinfo_action", label:"Visualizer", action:"ui_settings_menu"});
+        items.push({kind:"libinfo_action", label:"Library", action:"settings_library"});
+        items.push({kind:"libinfo_action", label:"Downloads", action:"settings_downloads"});
+        items.push({kind:"libinfo_action", label:"Services", action:"settings_services"});
+        items.push({kind:"libinfo_action", label:"Account", action:"account_settings"});
+        items.push({kind:"libinfo_action", label:"Advanced", action:"settings_advanced"});
+        resetList(items);
+      }
+    }, push);
+  }
+
+  // About: version, where the server runs, and the control bindings.
+  async function viewLibAbout(push){
+    showNowPlaying(false);
+    await setView({
+      kind:"libinfo_about",
+      label:"About",
+      load: async function(){
+        libControlsHide();
         const items = [];
 
-        const v = (APP_INFO && APP_INFO.display_version) ? String(APP_INFO.display_version) : ((APP_INFO && APP_INFO.version) ? ("v" + String(APP_INFO.version)) : "vdev");
-        const vPills = [];
-        if(v) vPills.push(v);
-        if(APP_INFO && APP_INFO.source) vPills.push("source: " + String(APP_INFO.source));
-        if(APP_INFO && APP_INFO.short_commit) vPills.push(String(APP_INFO.short_commit));
+        const commit = (APP_INFO && APP_INFO.short_commit) ? String(APP_INFO.short_commit) : "unknown commit";
+        const vPills = [commit];
         if(APP_INFO && APP_INFO.dirty) vPills.push({text:"dirty", tone:"warn"});
         items.push({kind:"info", label:"DebriPod", pills: vPills});
 
@@ -1381,48 +1844,37 @@ async function libDoSearch(engine, q){
         const hp = [];
         if(host) hp.push(host);
         if(port) hp.push(port);
-        items.push({kind:"info", label:"Host and port", pills: hp});
+        items.push({kind:"info", label:"Host and port", symbol:"network", pills: hp});
 
-        items.push({kind:"libinfo_action", label:"Full Screen", action:"force_fullscreen"});
         items.push({kind:"libinfo_action", label:"Binds", action:"binds_menu"});
-
-        try{
-          await settingsLoad();
-        }catch(e){}
-
-        items.push({kind:"libinfo_action", label:"Account", action:"account_settings"});
-        items.push({kind:"libinfo_action", label:"Visualizer", action:"ui_settings_menu"});
-        items.push({kind:"libinfo_action", label:"Library", action:"settings_library"});
-        items.push({kind:"libinfo_action", label:"Downloads", action:"settings_downloads"});
-        const svcPills = [];
-        try{
-          const settings = state.appSettings || {};
-          const connections = state.connectionStatus || {};
-          const tools = state.toolStatus || {};
-          const slsk = connections.SOULSEEK || {};
-          const lf = connections.LASTFM_SESSION || {};
-          const rd = connections.REAL_DEBRID_API_KEY || {};
-          const knaben = connections.KNABEN_API_KEY || {};
-          svcPills.push({text: rd.set ? "Debrid set" : "Debrid unset", tone: rd.set ? "ok" : "warn"});
-          svcPills.push({text: slsk.set ? (slsk.connected ? "Soulseek connected" : "Soulseek not connected") : "Soulseek unset", tone: slsk.set && slsk.connected ? "ok" : "warn"});
-          svcPills.push({text: lf.set ? (lf.username ? ("Last.fm " + String(lf.username)) : "Last.fm set") : "Last.fm unset", tone: lf.set ? "ok" : "warn"});
-          svcPills.push({text: knaben.set ? "Knaben set" : "Knaben optional", tone: knaben.set ? "ok" : ""});
-          svcPills.push({text: settings.YTDLP_CMD ? "YouTube tool" : "YouTube default"});
-          if(tools.ffmpeg && tools.ffmpeg.ok === false) svcPills.push({text:"ffmpeg missing", tone:"warn"});
-        }catch(e){}
-        items.push({kind:"libinfo_action", label:"Services", action:"settings_services", pills:svcPills});
-        items.push({kind:"libinfo_action", label:"Service Status", action:"service_status"});
-        items.push({kind:"libinfo_action", label:"Playback", action:"settings_playback"});
-        items.push({kind:"libinfo_action", label:"Advanced", action:"settings_advanced"});
-
         resetList(items);
       }
     }, push);
   }
 
-  function titleCaseSetting(value){
-    const text = String(value || "").trim();
-    return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+  async function taskNotificationRow(){
+    let notificationStatus = "unavailable";
+    try{
+      if(window.DebriPod && DebriPod.pwaNotifications) notificationStatus = await DebriPod.pwaNotifications.status();
+    }catch(e){}
+    return {kind:"libinfo_action", label:notificationStatus === "enabled" ? "Disable task notifications" : "Enable task notifications", action:notificationStatus === "enabled" ? "disable_task_notifications" : "enable_task_notifications", notificationStatus:notificationStatus, pills:[notificationStatus.charAt(0).toUpperCase() + notificationStatus.slice(1)]};
+  }
+
+  // Settings pages draw from the client cache first, which would show the old
+  // state right after connecting. This request always goes to the server.
+  async function lastfmConnection(){
+    try{ return await apiGet("/api/lastfm/status", {networkOnly:true, skipMirror:true}); }catch(e){}
+    const saved = (state.connectionStatus || {}).LASTFM_SESSION || {};
+    return {available:!!saved.available, enabled:!!saved.set, username:saved.username};
+  }
+
+  // One row for the whole Last.fm connection: connect, waiting, or disconnect.
+  function lastfmAccountRow(connection){
+    const lf = connection || {};
+    if(lf.enabled) return {kind:"libinfo_action", label:"Disconnect Last.fm", sub_label:"Connected" + (lf.username ? " as " + lf.username : ""), action:"lastfm_disconnect", active:true, forceTwoLine:true};
+    if(!lf.available) return {kind:"libinfo_action", label:"Connect Last.fm", sub_label:"Not set up on this server yet", action:"lastfm_login", disabled:true, forceTwoLine:true};
+    if(state.lastfmLogin) return {kind:"libinfo_action", label:"Waiting for Last.fm", sub_label:"Approve it there, or select to reopen", action:"lastfm_login", forceTwoLine:true};
+    return {kind:"libinfo_action", label:"Connect Last.fm", sub_label:"Sign in to scrobble what you play", action:"lastfm_login", forceTwoLine:true};
   }
 
   function glassElementLabel(key){
@@ -1459,14 +1911,14 @@ async function libDoSearch(engine, q){
   function setupFolderRows(folders){
     return (Array.isArray(folders) ? folders : []).map((f, idx)=>{
       const path = String((f && f.path) || f || "");
-      const mode = String((f && f.mode) || "list").toLowerCase();
       return {
         kind:"settings_library_folder",
         setupReturnPage:"library",
         label:settingPathBase(path),
         sub_label:path,
         folderIndex:idx,
-        pills:[{text: mode === "meta" || mode === "metadata" ? "Metadata" : "List"}],
+        pills:["Indexed"],
+        disabled:!canEditLibraryFolders(),
         forceTwoLine:true
       };
     });
@@ -1477,10 +1929,10 @@ async function libDoSearch(engine, q){
     if(p === "library") return "Add a library folder (required)";
     if(p === "tools") return "Optional tools";
     if(p === "soulseek_lastfm") return "Soulseek and Last.fm";
-    if(p === "realdebrid") return "Real Debrid";
+    if(p === "debrid") return "Debrid";
     if(p === "skip_tools_confirm") return "Skip optional tools?";
     if(p === "skip_soulseek_lastfm_confirm") return "Skip Soulseek and Last.fm?";
-    if(p === "skip_realdebrid_confirm") return "Skip Real Debrid?";
+    if(p === "skip_debrid_confirm") return "Skip Debrid?";
     return "Setup";
   }
 
@@ -1506,17 +1958,18 @@ async function libDoSearch(engine, q){
         const slUser = setupConfigured(status, "setup.soulseek_username_configured", false);
         const slPass = setupConfigured(status, "setup.soulseek_password_configured", false);
         const slDir = setupConfigured(status, "setup.soulseek_download_folder_configured", !!settings.SOULSEEK_DOWNLOAD_DIR);
-        const lfKey = setupConfigured(status, "setup.lastfm_api_key_configured", false);
-        const lfSecret = setupConfigured(status, "setup.lastfm_secret_configured", false);
-        const lfSession = setupConfigured(status, "setup.lastfm_session_configured", false);
-        const rdToken = setupConfigured(status, "setup.real_debrid_token_configured", false);
-        const rdDir = setupConfigured(status, "setup.real_debrid_download_folder_configured", !!settings.DOWNLOAD_DIR);
+        const lastfm = setupPage === "soulseek_lastfm" ? await lastfmConnection() : {};
+        const debrid = (status && status.debrid) || ((status && status.services) ? status.services.debrid : {}) || {};
+        const activeProvider = String(debrid.active_provider || setup.debrid_provider || "");
+        const providerRows = debrid.providers || {};
+        const anyProviderConfigured = !!activeProvider || DEBRID_PROVIDER_ROWS.some(p=>providerRows[p.id] && providerRows[p.id].configured);
+        const debridDir = setupConfigured(status, "setup.debrid_download_folder_configured", !!settings.DOWNLOAD_DIR);
         const toolsDone = !!ffmpeg.ok && !!ffprobe.ok && !!ytdlp.ok && youtubeFolderSet;
-        const soulLastDone = slUser && slPass && slDir && lfKey && lfSecret && lfSession;
-        const rdDone = rdToken && rdDir;
+        const soulLastDone = slUser && slPass && slDir && (lastfm.enabled || !lastfm.available);
         if(setupPage === "library"){
           items.push({kind:"info", label:"Why this is required", sub_label:"DebriPod needs at least one local folder for initial library indexing. This enables local browsing, artwork palettes, playback history, and precomputed local audio analysis. You can add more folders later from Library settings.", pills:[setupRequiredPill(status, skipped)], forceTwoLine:true});
-          items.push({kind:"settings_add_library_folder", setupReturnPage:"library", label:"Add folder", sub_label:"Choose a folder, then pick Metadata folder or List folder.", pills:["Required"], forceTwoLine:true});
+          if(!canEditLibraryFolders()) items.push({kind:"info", label:"Library folders are read-only on this device", sub_label:libraryFolderDesktopMessage(), forceTwoLine:true});
+          items.push({kind:"settings_add_library_folder", setupReturnPage:"library", label:"Add folder", sub_label:"Choose a folder to index for music, movies, shows, videos, and folder browsing.", pills:["Required"], disabled:!canEditLibraryFolders(), forceTwoLine:true});
           setupFolderRows(folders).forEach((row)=>items.push(row));
           if(status.library_folder_count){
             items.push({kind:"libinfo_action", label:"Continue", sub_label:"Move to optional tool setup.", action:"setup_page:tools", pills:["Ready"]});
@@ -1531,33 +1984,36 @@ async function libDoSearch(engine, q){
           items.push({kind:"libinfo_action", label:"yt-dlp download folder", sub_label:setupDisplayPath(settings.YOUTUBE_DOWNLOAD_DIR), action:"setup_dir:YOUTUBE_DOWNLOAD_DIR:yt-dlp download folder:tools", pills:[youtubeFolderSet ? "Configured" : {text:"Missing", tone:"warn"}], forceTwoLine:true});
           items.push({kind:"libinfo_action", label:toolsDone ? "Finish tools" : "Skip tools", sub_label:toolsDone ? "Continue to Soulseek and Last.fm." : "Missing tools may limit thumbnails, metadata extraction, transcoding, compatibility conversion, downloads, and precompute.", action:toolsDone ? "setup_page:soulseek_lastfm" : "setup_page:skip_tools_confirm", pills:[toolsDone ? "Finish" : "Optional"], forceTwoLine:true});
         }else if(setupPage === "soulseek_lastfm"){
-          items.push({kind:"info", label:"Soulseek and Last.fm", sub_label:"Soulseek enables Soulseek search and downloads when credentials are configured. Last.fm enables scrobbling, loved track sync, and metadata actions after API credentials and authorization. Both are optional and can be configured later from Services settings.", pills:["Optional"], forceTwoLine:true});
+          items.push({kind:"info", label:"Soulseek and Last.fm", sub_label:"Soulseek enables Soulseek search and downloads when credentials are configured. Last.fm scrobbles what you play and syncs loved tracks once you sign in. Both are optional and can be configured later from Services settings.", pills:["Optional"], forceTwoLine:true});
           items.push({kind:"libinfo_action", label:"Soulseek username", sub_label:slUser ? "Configured" : "Missing", action:"setup_edit:SOULSEEK_USERNAME:Soulseek username:soulseek_lastfm", pills:[slUser ? "Configured" : {text:"Missing", tone:"warn"}]});
           items.push({kind:"libinfo_action", label:"Soulseek password", sub_label:slPass ? "Configured" : "Missing", action:"setup_secret:SOULSEEK_PASSWORD:Soulseek password:soulseek_lastfm", pills:[slPass ? "Configured" : {text:"Missing", tone:"warn"}]});
           items.push({kind:"libinfo_action", label:"Soulseek download folder", sub_label:setupDisplayPath(settings.SOULSEEK_DOWNLOAD_DIR), action:"setup_dir:SOULSEEK_DOWNLOAD_DIR:Soulseek download folder:soulseek_lastfm", pills:[slDir ? "Configured" : {text:"Missing", tone:"warn"}], forceTwoLine:true});
-          items.push({kind:"info", label:"Last.fm setup help", sub_label:"To use Last.fm, create or sign in to a Last.fm account, create an API application, then copy the API key and shared secret into DebriPod. After saving them, use the authorize row to create a session for scrobbling and loved track sync.", pills:["Help"], forceTwoLine:true});
-          items.push({kind:"libinfo_action", label:"Last.fm API key", sub_label:lfKey ? "Configured" : "Missing", action:"setup_secret:LASTFM_API_KEY:Last.fm API key:soulseek_lastfm", pills:[lfKey ? "Configured" : {text:"Missing", tone:"warn"}]});
-          items.push({kind:"libinfo_action", label:"Last.fm secret", sub_label:lfSecret ? "Configured" : "Missing", action:"setup_secret:LASTFM_API_SECRET:Last.fm secret:soulseek_lastfm", pills:[lfSecret ? "Configured" : {text:"Missing", tone:"warn"}]});
-          items.push({kind:"libinfo_action", label:"Last.fm session / authorize", sub_label:lfSession ? "Last.fm session is configured." : "Authorize after saving API key and secret.", action:"setup_lastfm_authorize", pills:[lfSession ? "Authorized" : "Authorize"], forceTwoLine:true});
-          items.push({kind:"libinfo_action", label:soulLastDone ? "Finish Soulseek and Last.fm" : "Skip Soulseek and Last.fm", sub_label:soulLastDone ? "Continue to Real Debrid." : "Skipping keeps these features unavailable until credentials, folders, and authorization are configured.", action:soulLastDone ? "setup_page:realdebrid" : "setup_page:skip_soulseek_lastfm_confirm", pills:[soulLastDone ? "Finish" : "Optional"], forceTwoLine:true});
-        }else if(setupPage === "realdebrid"){
-          items.push({kind:"info", label:"Real Debrid", sub_label:"Real Debrid enables debrid-backed streaming and downloads plus torrent/debrid lookup actions. It is optional and can be configured later, but a token is required for Real Debrid features.", pills:["Optional"], forceTwoLine:true});
-          items.push({kind:"info", label:"How to get a token", sub_label:"Sign in to Real Debrid, open the API token page in your account settings, copy the private API token, and paste it here. Keep it private because it gives access to your Real Debrid account features.", pills:["Help"], forceTwoLine:true});
-          items.push({kind:"libinfo_action", label:"Real Debrid token", sub_label:rdToken ? "Configured" : "Missing", action:"setup_secret:REAL_DEBRID_API_KEY:Real Debrid token:realdebrid", pills:[rdToken ? "Configured" : {text:"Missing", tone:"warn"}]});
-          items.push({kind:"libinfo_action", label:"Real Debrid download folder", sub_label:setupDisplayPath(settings.DOWNLOAD_DIR), action:"setup_dir:DOWNLOAD_DIR:Real Debrid download folder:realdebrid", pills:[rdDir ? "Configured" : {text:"Missing", tone:"warn"}], forceTwoLine:true});
-          items.push({kind:"libinfo_action", label:rdDone ? "Finish setup" : "Skip Real Debrid", sub_label:rdDone ? "Complete setup and start indexing." : "Skipping leaves debrid streaming/downloads and torrent lookup unavailable until configured.", action:rdDone ? "setup_finish" : "setup_page:skip_realdebrid_confirm", pills:[rdDone ? "Finish" : "Optional"], forceTwoLine:true});
+          items.push(lastfmAccountRow(lastfm));
+          items.push({kind:"libinfo_action", label:soulLastDone ? "Finish Soulseek and Last.fm" : "Skip Soulseek and Last.fm", sub_label:soulLastDone ? "Continue to Debrid." : "Skipping keeps these features unavailable until you set them up in Services settings.", action:soulLastDone ? "setup_page:debrid" : "setup_page:skip_soulseek_lastfm_confirm", pills:[soulLastDone ? "Finish" : "Optional"], forceTwoLine:true});
+        }else if(setupPage === "debrid"){
+          items.push({kind:"info", label:"Debrid", sub_label:"Choose one debrid provider for streaming and downloads. Only one provider can be active at a time.", forceTwoLine:true});
+          const activeLabel = String(((providerRows[activeProvider] || {}).label) || activeProvider);
+          DEBRID_PROVIDER_ROWS.forEach((p)=>{
+            const info = providerRows[p.id] || {};
+            const isActive = p.id === activeProvider;
+            const isConfigured = !!info.configured;
+            const isDisabled = !!activeProvider && !isActive;
+            items.push({kind:"libinfo_action", label:p.label + " token", sub_label:isActive ? "Active provider" : (isDisabled ? ("Disabled because " + activeLabel + " is active.") : (isConfigured ? "Configured" : "Missing")), action:isDisabled ? "" : ("setup_debrid_provider:" + p.id + ":" + p.key + ":" + p.label), disabled:isDisabled, forceTwoLine:true});
+          });
+          items.push({kind:"libinfo_action", label:"Debrid folder", sub_label:setupDisplayPath(settings.DOWNLOAD_DIR), action:"setup_dir:DOWNLOAD_DIR:Debrid folder:debrid", pills:[debridDir ? "Configured" : {text:"Missing", tone:"warn"}], forceTwoLine:true});
+          items.push(anyProviderConfigured ? {kind:"libinfo_action", label:"Finish setup", action:"setup_finish", forceTwoLine:true} : {kind:"libinfo_action", label:"Skip Debrid", action:"setup_page:skip_debrid_confirm", forceTwoLine:true});
         }else if(setupPage === "skip_tools_confirm"){
           items.push({kind:"info", label:"Skip optional tools?", sub_label:"Missing tools may limit thumbnails, metadata extraction, transcoding, compatibility conversion, YouTube/local video downloads, and precompute features.", pills:["Optional"], forceTwoLine:true});
           items.push({kind:"libinfo_action", label:"Skip and continue", action:"setup_skip_tools_confirmed", pills:["Skipped"]});
           items.push({kind:"libinfo_action", label:"Go back", action:"setup_page:tools"});
         }else if(setupPage === "skip_soulseek_lastfm_confirm"){
-          items.push({kind:"info", label:"Skip Soulseek and Last.fm?", sub_label:"Soulseek search/downloads remain unavailable until credentials and folders are configured. Scrobbling, loved track sync, and Last.fm metadata actions remain unavailable until credentials and authorization are configured.", pills:["Optional"], forceTwoLine:true});
+          items.push({kind:"info", label:"Skip Soulseek and Last.fm?", sub_label:"Soulseek search/downloads remain unavailable until credentials and folders are configured. Scrobbling and loved track sync remain unavailable until you connect Last.fm.", pills:["Optional"], forceTwoLine:true});
           items.push({kind:"libinfo_action", label:"Skip and continue", action:"setup_skip_soulseek_lastfm_confirmed", pills:["Skipped"]});
           items.push({kind:"libinfo_action", label:"Go back", action:"setup_page:soulseek_lastfm"});
-        }else if(setupPage === "skip_realdebrid_confirm"){
-          items.push({kind:"info", label:"Skip Real Debrid?", sub_label:"Real Debrid streaming/downloads, torrent lookup/download actions, and debrid-backed playback will be unavailable until a token is added. You can configure Real Debrid later from Services settings.", pills:["Optional"], forceTwoLine:true});
-          items.push({kind:"libinfo_action", label:"Skip and finish setup", action:"setup_skip_realdebrid_confirmed", pills:["Finish"]});
-          items.push({kind:"libinfo_action", label:"Go back", action:"setup_page:realdebrid"});
+        }else if(setupPage === "skip_debrid_confirm"){
+          items.push({kind:"info", label:"Skip Debrid?", sub_label:"Debrid streaming, downloads, and torrent lookup actions will remain unavailable until a provider token is configured in Services.", pills:["Optional"], forceTwoLine:true});
+          items.push({kind:"libinfo_action", label:"Skip and finish setup", action:"setup_skip_debrid_confirmed", pills:["Finish"]});
+          items.push({kind:"libinfo_action", label:"Go back", action:"setup_page:debrid"});
         }else{
           items.push({kind:"libinfo_action", label:"Add a library folder (required)", action:"setup_page:library", pills:[setupRequiredPill(status, skipped)]});
         }
@@ -1566,26 +2022,23 @@ async function libDoSearch(engine, q){
     }, !!push);
   }
 
-  function glassTintLabel(value){
-    const tint = normalizeLiquidGlassTint(value, 1);
-    if(tint < 0.995) return tint.toFixed(2) + " Dark";
-    if(tint > 1.005) return tint.toFixed(2) + " Light";
-    return "1.00 Clear";
+  function glassMaterialLabel(value){
+    const material = normalizeLiquidGlassMaterial(value, 0);
+    const signed = (material > 0 ? "+" : "") + material.toFixed(2);
+    if(material < -0.005) return signed + " Dark";
+    if(material > 0.005) return signed + " Light";
+    return "0.00 Transparent";
   }
 
   function glassElementSummary(key){
     const settings = cloneGlassElementSettings(uiSettings.liquidGlassElements);
     const item = settings[key] || {};
-    return [
-      glassTintLabel(item.glassTint),
-      "R " + String(item.refraction),
-      "B " + String(item.bevelDepth)
-    ];
+    return [glassMaterialLabel(item.material)];
   }
 
   async function viewLibUiSettings(push){
     showNowPlaying(false, {immediate:true});
-    try{ if(libList){ libList.style.display = "block"; libList.classList.remove("npUnderlay", "pageFadeHidden"); } }catch(e){}
+    try{ if(libList) libList.style.display = "block"; }catch(e){}
     const restoreSel = (!push && state.current && state.current.kind === "libuisettings") ? state.sel : null;
     const restoreScroll = (!push && state.current && state.current.kind === "libuisettings" && libList) ? libList.scrollTop : null;
     await setView({
@@ -1597,100 +2050,38 @@ async function libDoSearch(engine, q){
         libControlsHide();
         const items = [];
         const vizOn = (typeof visualizerEnabled === "boolean") ? visualizerEnabled : !!uiSettings.visualizer;
-        const presetName = (typeof visualizerPresetName !== "undefined") ? visualizerPresetName : normalizeVisualizerPreset(uiSettings.visualizerPreset);
-        const presetLabel = (typeof visualizerPresetLabel === "function") ? visualizerPresetLabel(presetName) : String(presetName || "album");
         const fps = (typeof visualizerFpsLock !== "undefined") ? visualizerFpsLock : uiSettings.visualizerFpsLock;
-        const bpm = (typeof visualizerBpm !== "undefined") ? visualizerBpm : (state.visualizerBpm || 120);
         items.push({kind:"libui_action", label:"Visualizer", action:"toggle_visualizer", pills:[vizOn ? "On" : "Off"]});
+        items.push({kind:"libui_action", label:"Upload Wallpaper", action:"upload_test_wallpaper", sub_label:"Choose a photo for glass comparison. Turning Visualizer on clears it.", forceTwoLine:true});
         items.push({
           kind:"libui_action",
           label:"Max visualizer brightness",
-          sub_label:"At 100%, the brightest visualizer output is capped to the measured album cover brightness.",
+          sub_label:"Caps the brightest blurred-artwork output.",
           action:"set_visualizer_max_brightness",
-          pills:[String(normalizeVisualizerMaxBrightnessPct(uiSettings.visualizerMaxBrightnessPct)) + "% of album cover"],
+          pills:[String(normalizeVisualizerMaxBrightnessPct(uiSettings.visualizerMaxBrightnessPct)) + "% cap"],
           forceTwoLine:true,
           settingRow:true
         });
-        items.push({kind:"libui_action", label:"Visualizer Preset", action:"cycle_visualizer_preset", pills:[presetLabel]});
         items.push({kind:"libui_action", label:"FPS Lock", action:"cycle_visualizer_fps_lock", pills:[String(normalizeVisualizerFpsLock(fps)) + " FPS"]});
-        items.push({kind:"info", label:"Estimated Tempo", pills:[String(Math.round(bpm || 120)) + " BPM"]});
+        items.push({kind:"libui_action", label:"Rotations per song", sub_label:"Integer number of artwork rotations during each song.", action:"set_visualizer_rotations", pills:[String(normalizeVisualizerRotationsPerTrack(uiSettings.visualizerRotationsPerTrack))], forceTwoLine:true, settingRow:true});
+        [
+          ["frequency", "Frequency response", uiSettings.visualizerFrequencyResponse],
+          ["energy", "Energy response", uiSettings.visualizerEnergyResponse],
+          ["beat", "Beat response", uiSettings.visualizerBeatResponse]
+        ].forEach((entry)=>{
+          ["brightness", "opacity", "saturation", "contrast"].forEach((channel)=>{
+            items.push({kind:"libui_action", label:entry[1] + " " + channel, sub_label:"Direct visualizer response amount", action:"set_visualizer_response:" + entry[0] + ":" + channel, pills:[String(Math.round(Number((entry[2] || {})[channel] || 0) * 100)) + "%"], forceTwoLine:true, settingRow:true});
+          });
+        });
+        uiTuningRows().slice(6).forEach((row)=>{
+          items.push({kind:"libui_action", label:row.label, sub_label:"Info pill glass strength", action:row.action, pills:[String(row.value)], forceTwoLine:true, settingRow:true});
+        });
+        const ambient = uiSettings.videoAmbient || {};
+        items.push({kind:"libui_action", label:"Video ambient lighting", action:"toggle_video_ambient", pills:[ambient.enabled ? "On" : "Off"]});
+        [["sampleFps", "Video ambient sample FPS", 1, 30, true], ["brightness", "Video ambient brightness", 0, 2], ["saturation", "Video ambient saturation", 0, 2], ["audioEnergyBrightness", "Video ambient audio brightness", 0, 2], ["smoothing", "Video ambient smoothing", 0, 0.99]].forEach((entry)=>{
+          items.push({kind:"libui_action", label:entry[1], action:"set_video_ambient:" + entry[0], pills:[entry[4] ? String(Math.round(Number(ambient[entry[0]] || 0))) + " FPS" : String(Math.round(Number(ambient[entry[0]] || 0) * 100)) + "%"], forceTwoLine:true, settingRow:true});
+        });
         resetList(items);
-      }
-    }, push);
-  }
-
-  async function viewPerformancePanel(push){
-    showNowPlaying(false);
-    await setView({
-      kind:"performance",
-      label:"Performance",
-      load: async function(){
-        libControlsHide();
-        const items = [];
-        let backend = null;
-        try{ backend = await apiGet("/api/performance", {networkOnly:true, skipMirror:true}); }catch(e){ backend = null; }
-        const schedulerStats = (window.DebriPod && DebriPod.frameScheduler && DebriPod.frameScheduler.stats) ? DebriPod.frameScheduler.stats() : {};
-        items.push({kind:"info", label:"FPS", pills:[String(Math.round(Number(schedulerStats.fps || 0))), "long " + String(Number(schedulerStats.longFrames || 0))]});
-        const renderers = (window.DebriPod && DebriPod.liquidDiagnostics && DebriPod.liquidDiagnostics.renderers) ? DebriPod.liquidDiagnostics.renderers() : [];
-        for(const r of renderers){
-          items.push({kind:"info", label:"LiquidGL " + String(r.key || "renderer"), pills:[r.visible ? "visible" : "hidden", "res " + String(r.resolution || ""), String(r.texture || "")]});
-        }
-        const rows = (window.DebriPod && DebriPod.listDiagnostics && DebriPod.listDiagnostics.rows) ? DebriPod.listDiagnostics.rows() : {visible:0,total:(state.items || []).length};
-        items.push({kind:"info", label:"Rows", pills:[String(rows.visible || 0) + " visible", String(rows.total || 0) + " total"]});
-        const sync = (window.DebriPod && DebriPod.clientSync && DebriPod.clientSync.getStateSummary) ? DebriPod.clientSync.getStateSummary() : null;
-        const versions = (backend && backend.library_versions) || (sync && sync.library_versions) || {};
-        Object.keys(versions).forEach((rootId)=>{
-          items.push({kind:"info", label:"Library root " + rootId, pills:["v" + String(versions[rootId] || 0)]});
-        });
-        if(sync) items.push({kind:"info", label:"Last sync", pills:[sync.server_version ? String(new Date(Number(sync.server_version) * 1000).toLocaleTimeString()) : "Unknown"]});
-        const indexing = (backend && backend.indexing) || {};
-        items.push({kind:"info", label:"Indexing", pills:[indexing.any_building ? "building" : "idle"]});
-        const services = (backend && backend.services) || {};
-        Object.keys(services).forEach((name)=>{
-          const svc = services[name] || {};
-          const pills = [svc.connected ? "connected" : (svc.configured ? "configured" : (svc.status || "not configured"))];
-          if(svc.error) pills.push({text:String(svc.error), tone:"warn"});
-          items.push({kind:"info", label:"Service " + name, pills:pills});
-        });
-        const clientTimings = (window.DebriPod && DebriPod.apiClient && DebriPod.apiClient.recentTimings) ? DebriPod.apiClient.recentTimings().slice(-8).reverse() : [];
-        clientTimings.forEach((t)=>{
-          items.push({kind:"info", label:String(t.method || "GET") + " " + String(t.url || ""), pills:[String(Math.round(Number(t.ms || 0))) + " ms", String(t.status || "")]});
-        });
-        const serverTimings = (backend && Array.isArray(backend.api_timings)) ? backend.api_timings.slice(-8).reverse() : [];
-        serverTimings.forEach((t)=>{
-          items.push({kind:"info", label:"Server " + String(t.path || ""), pills:[String(t.ms || 0) + " ms", String(t.status || "")]});
-        });
-        const version = (backend && backend.version) || APP_INFO || {};
-        items.push({kind:"info", label:"Version", pills:[String(version.display || version.display_version || "vdev"), String(version.source || ""), String(version.short_commit || ""), version.dirty ? {text:"dirty", tone:"warn"} : "clean"]});
-        resetList(items);
-      }
-    }, push);
-  }
-
-  async function viewGlassElementSettings(elementKey, push){
-    showNowPlaying(false);
-    const settings = cloneGlassElementSettings(uiSettings.liquidGlassElements);
-    const item = settings[elementKey];
-    if(!item) return viewLibAdvancedCategory("glass", false);
-    await setView({
-      kind:"libglasselement",
-      label:item.label,
-      glassElementKey:elementKey,
-      load: async function(){
-        libControlsHide();
-        const rows = [
-          {label:"Glass tint", field:"glassTint", value:glassTintLabel(item.glassTint), action:"set_glass_value:" + elementKey + ":glassTint"},
-          {label:"Resolution", field:"resolution", value:item.resolution, action:"set_glass_value:" + elementKey + ":resolution"},
-          {label:"Refraction", field:"refraction", value:item.refraction, action:"set_glass_value:" + elementKey + ":refraction"},
-          {label:"Refraction fill", field:"refractionFill", value:item.refractionFill, action:"set_glass_value:" + elementKey + ":refractionFill"},
-          {label:"Bevel depth", field:"bevelDepth", value:item.bevelDepth, action:"set_glass_value:" + elementKey + ":bevelDepth"},
-          {label:"Bevel width", field:"bevelWidth", value:item.bevelWidth, action:"set_glass_value:" + elementKey + ":bevelWidth"},
-          {label:"Frost", field:"frost", value:item.frost, action:"set_glass_value:" + elementKey + ":frost"},
-          {label:"Magnification", field:"magnify", value:item.magnify, action:"set_glass_value:" + elementKey + ":magnify"},
-          {label:"Specular", field:"specular", value:item.specular ? "On" : "Off", action:"toggle_glass_specular:" + elementKey},
-          {label:"Shadow", field:"shadow", value:item.shadow ? "On" : "Off", action:"toggle_glass_shadow:" + elementKey}
-        ];
-        resetList(rows.map((row)=>({kind:"libui_action", label:row.label, action:row.action, pills:[String(row.value)]})));
       }
     }, push);
   }
@@ -1700,67 +2091,35 @@ async function libDoSearch(engine, q){
       {action:"set_center_bounce_amount", label:"Center bounce amount", value:uiSettings.centerBounceAmount},
       {action:"set_center_bounce_duration", label:"Center bounce duration", value:uiSettings.centerBounceDuration},
       {action:"set_center_bounce_overshoot", label:"Center bounce overshoot", value:uiSettings.centerBounceOvershoot},
-      {action:"set_wheel_click_tilt_amount", label:"Wheel click tilt amount", value:uiSettings.wheelClickTiltAmount},
+      {action:"set_wheel_click_tilt_amount", label:"Tilt on click", value:uiSettings.wheelClickTiltAmount},
       {action:"set_wheel_tilt_ramp_duration", label:"Wheel tilt ramp duration", value:uiSettings.wheelTiltRampDuration},
-      {action:"set_wheel_tilt_release_duration", label:"Wheel tilt release duration", value:uiSettings.wheelTiltReleaseDuration},
-      {action:"set_info_pill_dark_multiplier", label:"Info pill dark multiplier", value:uiSettings.infoPillDarkMultiplier},
-      {action:"set_info_pill_light_multiplier", label:"Info pill light multiplier", value:uiSettings.infoPillLightMultiplier}
+      {action:"set_wheel_tilt_release_duration", label:"Wheel tilt release duration", value:uiSettings.wheelTiltReleaseDuration}
     ];
   }
 
-  const TEXT_MODE_ORDER = ["black", "white", "engraved", "contrast", "transparent"];
   const ANIMATION_FPS_ORDER = [30, 60, 120];
-  const TEXT_MODE_LABELS = {
-    black:"Black",
-    white:"White",
-    engraved:"Engraved",
-    contrast:"Contrast",
-    transparent:"Transparent"
-  };
-
-  function textModeLabel(value){
-    return TEXT_MODE_LABELS[normalizeTextMode(value)] || "Transparent";
-  }
 
   function textModeRows(){
-    const modes = cloneTextModes(uiSettings.textModes);
-    return [
-      {key:"wheelLabels", label:"Wheel labels"},
-      {key:"pathPill", label:"Path pill"},
-      {key:"infoPill", label:"Info pill"},
-      {key:"rows", label:"Rows"},
-      {key:"rowPills", label:"Row pills"},
-      {key:"selectedRow", label:"Selected row"},
-      {key:"selectedRowPills", label:"Selected row pills"}
-    ].map((row)=>({
+    return [{
       kind:"libui_action",
-      label:row.label,
-      sub_label:"Text color mode",
-      action:"cycle_text_mode:" + row.key,
-      pills:[textModeLabel(modes[row.key])],
+      label:"Text Opacity",
+      sub_label:"Base foreground opacity used to derive text and symbol emphasis",
+      action:"set_text_opacity",
+      pills:[String(Math.round(normalizeTextOpacity(uiSettings.textOpacity == null ? uiSettings.textTransparency : uiSettings.textOpacity) * 100)) + "%"],
       forceTwoLine:true,
       settingRow:true
-    })).concat([{
-      kind:"libui_action",
-      label:"Text transparency",
-      sub_label:"Opacity used by transparent text mode",
-      action:"set_text_transparency",
-      pills:[String(Math.round(normalizeTextTransparency(uiSettings.textTransparency) * 100)) + "%"],
-      forceTwoLine:true,
-      settingRow:true
-    }]);
+    }];
   }
 
   function animationRows(){
     const fps = cloneAnimationFps(uiSettings.animationFps);
-    return [
-      {key:"selectedRow", label:"Selected row animations"},
-      {key:"wheelTilt", label:"Wheel tilt animations"},
-      {key:"libraryList", label:"Library list moving animation"},
-      {key:"infoPill", label:"Info pill animations"},
-      {key:"albumArtTransition", label:"Album art transition animation"},
-      {key:"pageTransition", label:"Page transition animation"},
-      {key:"pathPill", label:"Path pill animations"}
+    const rows = [
+      {key:"selectedRow", label:"Selected row FPS"},
+      {key:"wheelTilt", label:"Wheel tilt FPS"},
+      {key:"libraryList", label:"Library list FPS"},
+      {key:"infoPill", label:"Info pill FPS"},
+      {key:"pathPill", label:"Path pill FPS"},
+      {key:"rowInsertion", label:"Row insertion FPS"}
     ].map((row)=>({
       kind:"libui_action",
       label:row.label,
@@ -1770,64 +2129,342 @@ async function libDoSearch(engine, q){
       forceTwoLine:true,
       settingRow:true
     }));
+    const motion = uiTuningRows().slice(0, 6).map((row)=>({kind:"libui_action", label:row.label, sub_label:"Motion and timing", action:row.action, pills:[String(row.value)], forceTwoLine:true, settingRow:true}));
+    const tiltMax = settingRowsForCategory("advanced").filter((row)=> row && row.key === "WHEEL_ROTATION_MAX_DEGREES").map(settingRowToListItem);
+    motion.splice(4, 0, ...tiltMax);
+    return rows.concat(motion);
   }
 
   function advancedCategoryLabels(){
     return {
       glass:"Glass",
-      text:"Text",
-      ui:"Visualizer",
       animations:"Animations",
       search:"Search",
-      downloads:"Downloads",
-      services:"Services",
-      playback:"Playback",
-      system:"System"
+      system:"System",
+      developer:"Developer",
+      mcp:"MCP",
+      service_limits:"Limits and ports"
     };
+  }
+
+  function glassQualitySummary(){
+    const names = {auto:"Auto", superfluid:"Superfluid", glass:"Glass", lite:"Lite", frost:"Frost", static:"Solid"};
+    const chosen = uiSettings.glassQuality || "auto";
+    if(chosen !== "auto") return names[chosen] || chosen;
+    let active = "";
+    try{ active = DebriPod.glass.instance.tier().name; }catch(e){}
+    return active ? "Auto · " + (names[active] || active) : "Auto";
   }
 
   function advancedRowsForCategory(category){
     const cat = String(category || "system");
     if(cat === "glass"){
       const items = [];
+      items.push({kind:"libui_action", label:"Enable device motion", sub_label:"Allow tilt lighting and wheel motion; tap to retry permission", action:"enable_glass_motion", pills:[window.DebriPod && DebriPod.glassLighting ? DebriPod.glassLighting.status() : "Unavailable"], forceTwoLine:true, settingRow:true});
+      items.push({kind:"libui_action", label:"Motion effect", sub_label:"Device-motion lighting and wheel strength", action:"set_glass_quality:glassMotionEffectMultiplier", pills:[String(Number(uiSettings.glassMotionEffectMultiplier == null ? 1 : uiSettings.glassMotionEffectMultiplier).toFixed(2)) + "x"], forceTwoLine:true, settingRow:true});
       GLASS_ELEMENT_KEYS.forEach((key)=>{
-        items.push({kind:"libui_action", label:glassElementLabel(key), sub_label:"Liquid Glass element controls", action:"glass_section:" + key, pills:glassElementSummary(key), forceTwoLine:true, settingRow:true});
+        items.push({kind:"libui_action", label:glassElementLabel(key), sub_label:"Dark ↔ transparent ↔ light", action:"set_glass_value:" + key + ":material", pills:glassElementSummary(key), forceTwoLine:true, settingRow:true});
       });
-      return items;
+      items.push({kind:"libui_action", label:"Glass quality", sub_label:"Auto picks a level for this device and steps down if frames run slow", action:"cycle_glass_quality", pills:[glassQualitySummary()], forceTwoLine:true, settingRow:true});
+      items.push({kind:"libui_action", label:"Glass interaction FPS", action:"set_glass_quality:glassInteractionFps", pills:[String(normalizeAnimationFps(uiSettings.glassInteractionFps)) + " FPS"], forceTwoLine:true, settingRow:true});
+      return items.concat(textModeRows());
     }
-    if(cat === "ui"){
-      return uiTuningRows().map((row)=>({kind:"libui_action", label:row.label, sub_label:"Visualizer tuning", action:row.action, pills:[String(row.value)], forceTwoLine:true, settingRow:true}))
-        .concat(settingRowsForCategory("advanced").filter((row)=> row && String(row.key || "").indexOf("TASKS_") === 0).map(settingRowToListItem));
+    if(cat === "developer"){
+      return settingRowsForCategory("advanced").filter((row)=>{
+        const key = String((row && row.key) || "");
+        return key === "AIOSLSK_LOGGING_ENABLED" || key === "POLL_INTERVAL_SECONDS" || key === "TASKS_POLL_MS";
+      }).map(settingRowToListItem).concat([
+        {kind:"libui_action", label:"Render scale", sub_label:"Glass backing-resolution scale", action:"set_glass_quality:glassRenderScale", pills:[String(Number(uiSettings.glassRenderScale || 1).toFixed(2)) + "x"], forceTwoLine:true, settingRow:true},
+        {kind:"libui_action", label:"Frost samples", sub_label:"Deterministic frost kernel samples", action:"set_glass_quality:glassFrostSamples", pills:[String(Math.round(Number(uiSettings.glassFrostSamples || 8)))], forceTwoLine:true, settingRow:true}
+      ]);
     }
-    if(cat === "text") return textModeRows();
+    if(cat === "mcp"){
+      const mcpKeys = new Set(["ENABLE_MCP", "MCP_TOKEN", "MCP_YOUTUBE_SEARCH_LIMIT", "MCP_SOULSEEK_SEARCH_LIMIT", "MCP_TORRENT_SEARCH_LIMIT"]);
+      const rows = settingRowsForCategory("advanced").filter((row)=> row && mcpKeys.has(String(row.key || ""))).map(settingRowToListItem);
+      if(uncopiedMcpToken) rows.push({kind:"libinfo_action", label:"Copy new MCP token", action:"mcp_token_copy", pills:["Copy"]});
+      return rows;
+    }
     if(cat === "animations") return animationRows();
     if(cat === "system"){
-      const systemKeys = new Set(["PORT", "ENABLE_MCP", "MCP_TOKEN", "MCP_PROTOCOL_VERSION", "MCP_SEARCH_RESULT_LIMIT", "MCP_SSE_KEEPALIVE_SECONDS", "MCP_SESSION_TTL_SECONDS", "CACHE_DIR_NAME", "STREAM_PROXY_ALLOWED_HOST_SUFFIXES", "REQUEST_TIMEOUT_SECONDS", "POLL_INTERVAL_SECONDS"]);
+      const systemKeys = new Set(["PORT", "STREAM_PROXY_ALLOWED_HOST_SUFFIXES", "REQUEST_TIMEOUT_SECONDS"]);
       const reindex = state.fullReindexStatus || {};
       const pct = Math.max(0, Math.min(100, Number(reindex.percent || 0)));
       const reindexPill = reindex.running ? (String(Math.round(pct)) + "%") : (reindex.error ? {text:"Error", tone:"warn"} : (pct >= 100 ? "Complete" : "Idle"));
       const reindexRow = {
         kind:"libui_action",
         label:"Full reindex",
-        sub_label:reindex.running ? ("Running " + String(reindex.phase || "index") + (reindex.root ? (" for " + reindex.root) : "")) : "Rebuilds all library folders, artwork palettes, audio analysis, video analysis, and client sync data",
+        sub_label:reindex.running ? ("Running " + String(reindex.phase || "index") + (reindex.root ? (" for " + reindex.root) : "")) : "Rebuilds all library folders, artwork palettes, audio analysis, and client sync data",
         action:"full_reindex",
         pills:[reindexPill],
         forceTwoLine:true,
         settingRow:true
       };
-      return [reindexRow].concat(settingRowsForCategory("advanced").filter((row)=> row && systemKeys.has(String(row.key || ""))).map(settingRowToListItem));
+      const backupRows = state.serverControlsOwner ? [{
+        kind:"libui_action", label:"Database backups", sub_label:"Create a verified backup or restore an existing local backup", action:"database_backups", pills:["Owner"], forceTwoLine:true, settingRow:true
+      }] : [];
+      return [reindexRow].concat(backupRows, settingRowsForCategory("advanced").filter((row)=> row && systemKeys.has(String(row.key || ""))).map(settingRowToListItem));
     }
     return settingRowsForCategory("advanced").filter((row)=>{
       const key = String((row && row.key) || "");
-      if(cat === "search") return key === "RESULTS_PER_PAGE" || key === "MAX_FILES_PER_TORRENT" || key === "MAX_TORRENT_WAIT_SECONDS" || key === "SEARCH_HISTORY_MAX_ITEMS" || key === "SEARCH_DISK_CACHE_TTL_SECONDS" || key === "SEARCH_STREAM_SESSION_TTL_SECONDS";
-      if(cat === "downloads") return key === "REPLACE_ORIGINAL";
-      if(cat === "services") return key.indexOf("SOULSEEK_") === 0 || key.indexOf("KNABEN_") === 0 || key.indexOf("LASTFM_") === 0 || key === "YTDLP_CMD" || key.indexOf("YOUTUBE_") === 0 || key === "RD_BASE";
-      if(cat === "playback") return key === "WHEEL_ROTATION_MAX_DEGREES" || key === "FFMPEG_PATH" || key === "FFPROBE_PATH" || key === "AUDIO_TRANSCODE" || key === "VIDEO_BROWSER_TARGET_EXT" || key === "AUTO_TRANSCODE_FOR_BROWSER_COMPATIBILITY" || key === "PRELOAD_NEXT_CHUNK_BYTES";
+      if(cat === "search") return key === "MAX_FILES_PER_TORRENT" || key === "MAX_TORRENT_WAIT_SECONDS" || key === "SEARCH_HISTORY_MAX_ITEMS" || key === "SEARCH_DISK_CACHE_TTL_SECONDS" || key === "SEARCH_STREAM_SESSION_TTL_SECONDS";
+      if(cat === "service_limits") return key.indexOf("SOULSEEK_") === 0 || key.indexOf("TORRENT_SEARCH_") === 0 || key.indexOf("LASTFM_") === 0 || key.indexOf("YOUTUBE_") === 0 || /^(RD|ALLDEBRID|PREMIUMIZE|TORBOX)_BASE$/.test(key);
       return false;
     }).map(settingRowToListItem);
   }
 
+  // Side panel contract (row-system.js panelEntries): what a setting does, its
+  // current value, and what it can be set to. Navigation rows return null.
+  const SETTING_KEY_HELP = {
+    DOWNLOAD_DIR:"Where debrid downloads are saved.",
+    SOULSEEK_DOWNLOAD_DIR:"Where Soulseek downloads are saved.",
+    YOUTUBE_DOWNLOAD_DIR:"Where YouTube downloads are saved.",
+    USER_ALLOWED_FOLDERS:"Paths that non-owner users may use for library and download folders.",
+    SOULSEEK_USERNAME:"Your Soulseek account name.",
+    SOULSEEK_PASSWORD:"Your Soulseek account password.",
+    YTDLP_CMD:"Command used to run yt-dlp for YouTube search, streaming and downloads.",
+    FFMPEG_PATH:"ffmpeg converts and streams audio and video.",
+    FFPROBE_PATH:"ffprobe reads codec, duration and bitrate from media files.",
+    PRELOAD_NEXT_FOR_GAPLESS:"Loads the next track before the current one ends.",
+    ENABLE_GAPLESS_PLAYBACK:"Plays tracks back to back with no silence between them.",
+    HLS_DATA_SAVING:"Lets streams drop to a lower quality when the connection is slow. Off keeps a quality that loses nothing against the file.",
+    PORT:"Port the DebriPod server listens on.",
+    WHEEL_ROTATION_MAX_DEGREES:"Largest angle the click wheel tilts when pressed.",
+    MAX_FILES_PER_TORRENT:"Most files taken from one torrent when downloading.",
+    MAX_TORRENT_WAIT_SECONDS:"How long to wait for a debrid service to finish caching a torrent.",
+    SEARCH_HISTORY_MAX_ITEMS:"How many past searches are kept.",
+    SEARCH_DISK_CACHE_TTL_SECONDS:"How long saved search results are kept on disk.",
+    SEARCH_STREAM_SESSION_TTL_SECONDS:"How long a debrid stream link from a search stays valid before it is fetched again.",
+    POLL_INTERVAL_SECONDS:"How often the server checks debrid downloads for progress.",
+    SOULSEEK_LISTENING_PORT:"Port other Soulseek users connect to.",
+    SOULSEEK_OBFUSCATED_PORT:"Second port for obfuscated Soulseek connections. 0 leaves it off.",
+    SOULSEEK_SEARCH_TIMEOUT_SEC:"How long a Soulseek search waits for results.",
+    SOULSEEK_SEARCH_MAX_RESULTS:"Most Soulseek users whose results are kept from one search in the app. 0 means no limit.",
+    TORRENT_SEARCH_MAX_RESULTS:"Most results from each torrent source in one search in the app. 0 means no limit.",
+    SOULSEEK_SEARCH_IDLE_STOP_SEC:"Ends a Soulseek search early after this long with no new results.",
+    SOULSEEK_SEARCH_HARD_MAX_SEC:"Longest a Soulseek search may run.",
+    AIOSLSK_LOGGING_ENABLED:"Writes detailed Soulseek protocol logs to a separate file. Keep off unless troubleshooting.",
+    YOUTUBE_STREAM_CACHE_SUBDIR:"Folder name for cached YouTube streams.",
+    YOUTUBE_WEB_BASE:"Base address used for YouTube pages.",
+    YOUTUBE_SEARCH_LIMIT:"Most results per category (songs, videos, playlists and so on) in one search in the app. Higher is slower. 0 means no limit.",
+    YOUTUBE_CHANNEL_BROWSE_LIMIT:"Most videos listed when browsing a YouTube channel.",
+    YOUTUBE_REQUEST_HEADERS:"Extra HTTP headers sent with YouTube requests.",
+    RD_BASE:"Real Debrid API address. Change only for a proxy or mirror.",
+    ALLDEBRID_BASE:"AllDebrid API address. Change only for a proxy or mirror.",
+    PREMIUMIZE_BASE:"Premiumize API address. Change only for a proxy or mirror.",
+    TORBOX_BASE:"TorBox API address. Change only for a proxy or mirror.",
+    LASTFM_SIGNER_URL:"Server that signs Last.fm requests, so users can connect without an API key. Empty uses DebriPod's own.",
+    LASTFM_API_ROOT:"Last.fm API address.",
+    LASTFM_REQUEST_TIMEOUT_SECONDS:"How long to wait for Last.fm before giving up.",
+    ENABLE_MCP:"Turns on the MCP server so AI clients can search and control DebriPod. Takes effect right away.",
+    MCP_TOKEN:"Token MCP clients use to connect. Resetting copies a new one to your clipboard.",
+    MCP_YOUTUBE_SEARCH_LIMIT:"Most YouTube results an AI client gets from one search. 0 means no limit.",
+    MCP_SOULSEEK_SEARCH_LIMIT:"Most Soulseek folders an AI client gets from one search. 0 means no limit.",
+    MCP_TORRENT_SEARCH_LIMIT:"Most torrents an AI client gets from one search. 0 means no limit.",
+    STREAM_PROXY_ALLOWED_HOST_SUFFIXES:"Hosts DebriPod may proxy streams from.",
+    REQUEST_TIMEOUT_SECONDS:"How long to wait for debrid services before giving up.",
+    TASKS_POLL_MS:"How often the Tasks page refreshes."
+  };
+  const SETTING_KEY_NOTES = {
+    ENABLE_GAPLESS_PLAYBACK:"Needs Preload next."
+  };
+  const SETTING_ACCEPTS = {
+    directory:"A folder path on the server",
+    file:"A file path on the server",
+    tool_path:"A command on PATH or a full path to the program",
+    secret:"Text. Stored, never shown again",
+    text:"Text",
+    csv_list:"Comma-separated values",
+    json:"A JSON object"
+  };
+  const SETTING_KEY_ACCEPTS = {
+    STREAM_PROXY_ALLOWED_HOST_SUFFIXES:"Host suffixes, comma-separated (e.g. real-debrid.com)",
+    USER_ALLOWED_FOLDERS:"Folder paths on the server, comma-separated",
+    YTDLP_CMD:"A command on PATH or a full path to yt-dlp",
+    YOUTUBE_WEB_BASE:"A web address (https://…)",
+    RD_BASE:"A web address (https://…)", ALLDEBRID_BASE:"A web address (https://…)", PREMIUMIZE_BASE:"A web address (https://…)", TORBOX_BASE:"A web address (https://…)",
+    LASTFM_SIGNER_URL:"A web address (https://…), or empty", LASTFM_API_ROOT:"A web address (https://…)",
+    YOUTUBE_STREAM_CACHE_SUBDIR:"A folder name",
+    YOUTUBE_REQUEST_HEADERS:"A JSON object of header names to values"
+  };
+  const ACTION_HELP = {
+    toggle_visualizer:"Animates blurred album art behind the player in time with the music.",
+    upload_test_wallpaper:"Uses a photo as the background to compare glass looks. Turning Visualizer on clears it.",
+    set_visualizer_max_brightness:"Caps how bright the visualizer can get.",
+    cycle_visualizer_fps_lock:"Frame rate of the visualizer.",
+    set_visualizer_rotations:"How many times the artwork turns during one song.",
+    toggle_video_ambient:"Lights the screen around a video with the video's colors.",
+    set_center_bounce_amount:"How far the center button bounces when pressed.",
+    set_center_bounce_duration:"How long the center button bounce lasts.",
+    set_center_bounce_overshoot:"How far the bounce springs past its rest point.",
+    set_wheel_click_tilt_amount:"How much of Wheel tilt max a click uses.",
+    set_wheel_tilt_ramp_duration:"Time the wheel takes to tilt in.",
+    set_wheel_tilt_release_duration:"Time the wheel takes to settle back.",
+    enable_glass_motion:"Lets glass lighting and the wheel react when you tilt the device. Select to ask for motion permission again.",
+    cycle_glass_quality:"How glass is drawn. Auto picks a level for this device and steps down when frames run slow.",
+    set_text_opacity:"Base opacity for text and symbols.",
+    full_reindex:"Rebuilds every library folder, artwork palette, audio analysis and client sync data. Can take a long time.",
+    lastfm_login:"Connects your Last.fm account so your plays are scrobbled.",
+    lastfm_disconnect:"Stops scrobbling and signs DebriPod out of your Last.fm account. Your scrobbles stay on Last.fm.",
+    enable_task_notifications:"Sends a notification when a download finishes.",
+    disable_task_notifications:"Sends a notification when a download finishes."
+  };
+  const ACTION_UNITS = {set_visualizer_max_brightness:"%", set_center_bounce_duration:"ms", set_wheel_tilt_ramp_duration:"ms", set_wheel_tilt_release_duration:"ms", cycle_visualizer_fps_lock:"FPS"};
+  const FPS_OPTIONS = [30, 60, 120];
+
+  function panelPillText(item){
+    const pill = item && Array.isArray(item.pills) ? item.pills[0] : null;
+    if(pill == null) return "";
+    return String(typeof pill === "object" ? (pill.text || "") : pill);
+  }
+  function panelOptions(values, current){
+    return values.map((value)=>({label:String(value), current:String(value) === String(current)}));
+  }
+  function panelRange(meta, unit){
+    if(!meta || !Number.isFinite(Number(meta.min)) || !Number.isFinite(Number(meta.max))) return undefined;
+    const out = {min:Number(meta.min), max:Number(meta.max), step:Number(meta.step || 1)};
+    if(unit) out.unit = unit;
+    return out;
+  }
+  function settingKeyUnit(key){
+    if(/_MS$/.test(key)) return "ms";
+    if(/_(SECONDS|SEC)$/.test(key)) return "s";
+    if(key === "WHEEL_ROTATION_MAX_DEGREES") return "°";
+    return "";
+  }
+
+  // A numeric setting's value, short enough for the ring in the icon area.
+  // The side panel keeps the exact value.
+  function numericSettingText(item, numeric){
+    const key = String((item && item.key) || "");
+    const action = String((item && item.action) || "");
+    const value = Number(numeric.value);
+    const short = (n)=> String(Number(n.toFixed(Math.abs(n) < 10 ? 2 : 1)));
+    if(/PORT$/.test(key)) return String(Math.round(value));
+    let unit = settingKeyUnit(key);
+    if(/_duration$/.test(action)) unit = "ms";
+    if(action === "set_visualizer_max_brightness") return Math.round(value) + "%";
+    if(/^set_text_(opacity|transparency)$|^set_visualizer_response:|^set_video_ambient:(?!sampleFps)/.test(action)) return Math.round(value * 100) + "%";
+    if(/:(glassRenderScale|glassMotionEffectMultiplier)$/.test(action)) return short(value) + "x";
+    if(unit === "°") return short(value) + "°";
+    if(unit === "ms") return value >= 1000 ? short(value / 1000) + "s" : String(Math.round(value));
+    if(unit === "s"){
+      if(value >= 86400) return short(value / 86400) + "d";
+      if(value >= 3600) return short(value / 3600) + "h";
+      if(value >= 120) return short(value / 60) + "m";
+      return short(value) + "s";
+    }
+    return Math.abs(value) >= 10000 ? short(value / 1000) + "k" : short(value);
+  }
+  try{ window.numericSettingText = numericSettingText; }catch(e){}
+
+  function settingPanelForValue(item){
+    const key = String(item.key || "");
+    const type = String(item.settingType || "");
+    const panel = {description:SETTING_KEY_HELP[key] || item.sub_label || ""};
+    const notes = [];
+    if(SETTING_KEY_NOTES[key]) notes.push(SETTING_KEY_NOTES[key]);
+    if(type === "bool" || type === "startup_bool"){
+      const on = item.value === true || String(item.value).toLowerCase() === "true";
+      panel.current = on ? "On" : "Off";
+      panel.options = panelOptions(["On", "Off"], panel.current);
+    }else if(type === "choice"){
+      const labels = item.choiceLabels || {};
+      panel.current = labels[item.value] || settingValueLabel(item.value);
+      panel.options = (item.choices || []).map((value)=>({label:String(labels[value] || value), current:String(value) === String(item.value)}));
+    }else if(type === "number" || type === "startup_number"){
+      panel.current = settingValueLabel(item.value) + (settingKeyUnit(key) ? " " + settingKeyUnit(key) : "");
+      panel.range = panelRange(item.rangeMeta || numberSettingRangeMeta(key, type), settingKeyUnit(key));
+    }else if(type === "secret" || type === "mcp_token"){
+      const set = item.value === "***" || item.value === "Saved" || (item.value != null && item.value !== "" && item.value !== "Unset");
+      panel.current = set ? "Saved" : "Not set";
+      panel.accepts = type === "mcp_token" ? "Select to reset; the new token is copied to your clipboard" : SETTING_ACCEPTS.secret;
+    }else{
+      panel.current = Array.isArray(item.value) ? (item.value.length ? item.value.join(", ") : "None") : settingValueLabel(item.value);
+      if(type === "json" && item.value && typeof item.value === "object") panel.current = Object.keys(item.value).length ? Object.keys(item.value).join(", ") : "None";
+      panel.accepts = SETTING_KEY_ACCEPTS[key] || SETTING_ACCEPTS[type] || SETTING_ACCEPTS.text;
+    }
+    if(type === "tool_path"){
+      const status = item.toolStatus || {};
+      notes.push(status.ok ? ("Found: " + String(status.found || item.tool || key)) : (status.install_hint || "Not found on this server."));
+    }
+    if(type === "startup_number") notes.push("Takes effect after the server restarts.");
+    else if(key.indexOf("SOULSEEK_") === 0) notes.push("Applied when saved. Soulseek reconnects.");
+    if(item.ownerOnly) notes.push("Only the owner can change this.");
+    if(item.disabled && !SETTING_KEY_NOTES[key]) notes.push("Unavailable right now.");
+    if(notes.length) panel.note = notes.join(" ");
+    return panel;
+  }
+
+  function settingPanelForAction(item){
+    const action = String(item.action || "");
+    const [kind, key, field] = action.split(":");
+    const current = panelPillText(item);
+    let description = ACTION_HELP[action] || "";
+    const panel = {};
+    if(kind === "cycle_animation_fps"){
+      description = {selectedRow:"Frame-rate cap for the selected row's movement.", wheelTilt:"Frame-rate cap for the wheel tilt.", libraryList:"Frame-rate cap for scrolling and moving the library list.", infoPill:"Frame-rate cap for info pill animations.", pathPill:"Frame-rate cap for path pill animations.", rowInsertion:"Frame-rate cap for rows sliding in."}[key] || "Frame-rate cap for animations.";
+      panel.options = FPS_OPTIONS.map((fps)=>({label:fps + " FPS", current:current === fps + " FPS"}));
+    }else if(action === "cycle_visualizer_fps_lock"){
+      panel.options = FPS_OPTIONS.map((fps)=>({label:fps + " FPS", current:current === fps + " FPS"}));
+    }else if(action === "toggle_visualizer" || action === "toggle_video_ambient"){
+      panel.options = panelOptions(["On", "Off"], current);
+    }else if(action === "cycle_glass_quality"){
+      const names = {auto:"Auto", superfluid:"Superfluid", glass:"Glass", lite:"Lite", frost:"Frost", static:"Solid"};
+      const levels = (window.DebriPod && DebriPod.uiSettings && DebriPod.uiSettings.GLASS_QUALITY_LEVELS) || Object.keys(names);
+      const chosen = uiSettings.glassQuality || "auto";
+      panel.options = levels.map((level)=>({label:names[level] || level, current:level === chosen}));
+    }else if(action === "enable_task_notifications" || action === "disable_task_notifications"){
+      const status = String(item.notificationStatus || current || "").toLowerCase();
+      panel.options = panelOptions(["Enabled", "Disabled"], status === "enabled" ? "Enabled" : "Disabled");
+      if(status === "blocked") panel.note = "Notifications are blocked in this browser's settings.";
+      if(status === "unavailable") panel.note = "This browser can't show notifications. On iPhone, add DebriPod to the Home Screen first.";
+    }else if(action === "lastfm_login" || action === "lastfm_disconnect"){
+      panel.current = action === "lastfm_disconnect" ? String(item.sub_label || "Connected") : "Not connected";
+      if(item.disabled) panel.note = state.serverControlsOwner ? "Add a signing server under Limits and ports first." : "The owner of this server has to set it up first.";
+      return Object.assign(panel, {description:description});
+    }else if(kind === "set_visualizer_response"){
+      description = "How strongly the visualizer's " + field + " follows the music's " + key + ".";
+    }else if(kind === "set_video_ambient"){
+      description = {sampleFps:"How often the video's colors are sampled.", brightness:"Brightness of the ambient light.", saturation:"Color strength of the ambient light.", audioEnergyBrightness:"How much loud moments brighten the ambient light.", smoothing:"How slowly the ambient light changes."}[key] || "";
+    }else if(kind === "set_glass_value"){
+      description = "Tint of the " + glassElementLabel(key).toLowerCase() + " glass, from dark (-1) through clear (0) to light (+1).";
+    }else if(kind === "set_glass_quality"){
+      description = {glassMotionEffectMultiplier:"Strength of the tilt lighting and wheel motion.", glassRenderScale:"Resolution the glass is drawn at. Higher is sharper and uses more power.", glassFrostSamples:"Samples used for the frosted blur. More is smoother and uses more power.", glassInteractionFps:"Frame rate of the glass while you scroll or press."}[key] || "";
+    }
+    if(!description) return null;
+    panel.description = description;
+    if(panel.current == null && current) panel.current = current;
+    if(!panel.options){
+      const numeric = numericActionState(action);
+      if(numeric && numeric.rangeMeta){
+        let unit = ACTION_UNITS[action] || "";
+        if(kind === "set_video_ambient" && key === "sampleFps") unit = "FPS";
+        if(kind === "set_glass_quality" && key === "glassInteractionFps") unit = "FPS";
+        panel.range = panelRange(numeric.rangeMeta, unit);
+        // Rows that show a percentage get their range in percent too.
+        if(panel.range && /%$/.test(current) && !unit && Math.abs(panel.range.max) <= 4){
+          panel.range = {min:Math.round(panel.range.min * 100), max:Math.round(panel.range.max * 100), step:Math.max(1, Math.round(panel.range.step * 100)), unit:"%"};
+        }
+      }
+    }
+    if(action === "full_reindex" || action === "upload_test_wallpaper") delete panel.range;
+    return panel;
+  }
+
+  function settingPanelFor(item){
+    if(!item || typeof item !== "object") return null;
+    if(item.kind === "setting_value") return settingPanelForValue(item);
+    if(item.kind === "settings_torrent_source_toggle"){
+      const current = item.enabled ? "On" : "Off";
+      return {description:"Search " + String(item.label || "this site") + " for torrents.", current:current, options:panelOptions(["On", "Off"], current)};
+    }
+    if(item.action) return settingPanelForAction(item);
+    return null;
+  }
+  try{ window.settingPanelFor = settingPanelFor; }catch(e){}
+
   function settingRowToListItem(r){
+    const rangeMeta = (r.type === "number" || r.type === "startup_number") ? numberSettingRangeMeta(r.key, r.type) : null;
     return {
       kind:"setting_value",
       label:r.label,
@@ -1836,9 +2473,17 @@ async function libDoSearch(engine, q){
       settingType:r.type,
       choices:r.choices || [],
       value:r.value,
+      active:(r.type === "bool" || r.type === "startup_bool") && !!r.value,
+      provider:r.provider || "",
+      ownerOnly:!!r.ownerOnly,
+      choiceLabels:r.choiceLabels || null,
+      disabled:!!r.disabled,
+      rangeMeta:rangeMeta,
+      min:rangeMeta ? rangeMeta.min : undefined,
+      max:rangeMeta ? rangeMeta.max : undefined,
       tool:r.tool || "",
       toolStatus:r.toolStatus || null,
-      pills:(settingConnectionPills(r) || [{text:settingValueLabel(r.value)}]).concat([settingSavePill(r)]),
+      pills:(settingConnectionPills(r) || [{text:(r.choiceLabels && r.choiceLabels[r.value]) || settingValueLabel(r.value)}]).concat([settingSavePill(r)]),
       forceTwoLine:true,
       settingRow:true
     };
@@ -1854,10 +2499,7 @@ async function libDoSearch(engine, q){
         await settingsLoad();
         const labels = advancedCategoryLabels();
         const items = [
-          {kind:"libui_action", label:"Save advanced defaults", sub_label:"Writes commit ready app defaults to config", action:"save_advanced_defaults", pills:["Config"], forceTwoLine:true, settingRow:true},
-          {kind:"libui_action", label:"Reset advanced defaults", sub_label:"Removes saved advanced UI defaults from config", action:"reset_advanced_defaults", pills:["Config"], forceTwoLine:true, settingRow:true},
-          {kind:"libui_action", label:"Performance overlay button", sub_label:"Show the compact performance toggle button", action:"toggle_performance_overlay_button", pills:[uiSettings.performanceOverlayButton ? "On" : "Off"], forceTwoLine:true, settingRow:true}
-        ].concat(["glass", "text", "ui", "animations", "search", "downloads", "services", "playback", "system"].map((key)=>({
+        ].concat(["glass", "animations", "search", "system", "developer"].map((key)=>({
           kind:"libui_action",
           label:labels[key],
           sub_label:"Advanced " + String(labels[key] || key).toLowerCase() + " settings",
@@ -1900,12 +2542,8 @@ async function libDoSearch(engine, q){
       const js = await apiGet("/api/library/reindex/status", {networkOnly:true, cache:"no-store"});
       state.fullReindexStatus = (js && js.status) ? js.status : {};
       if(state.current && state.current.kind === "libadvancedcategory" && state.current.advancedCategory === "system"){
-        const prevSel = state.sel;
-        const prevScroll = libList ? libList.scrollTop : 0;
+        snapshotListState();
         resetList(advancedRowsForCategory("system"));
-        state.sel = Math.max(0, Math.min((state.items || []).length - 1, prevSel));
-        renderList();
-        try{ if(libList) libList.scrollTop = prevScroll; }catch(e){}
       }
       scheduleFullReindexPoll();
     }catch(e){
@@ -1933,11 +2571,49 @@ async function libDoSearch(engine, q){
       scheduleFullReindexPoll();
       return true;
     }catch(e){
-      alert(String(e && e.message ? e.message : e));
+      reportUiStatus(String(e && e.message ? e.message : e), "warn");
       return true;
     }
   }
 
+
+  // Shows icons/binds.svg over the list while the Binds page is current, with the same
+  // blurReplace fade as Now Playing (.bindsPicture / .isActive / .isLeaving in debripod.css).
+  // Called from setHeader, which runs on every page change, including Back.
+  let bindsFadeTimer = 0;
+  function syncBindsPicture(){
+    const host = document.querySelector(".ipodScreenContent");
+    if(!host) return;
+    let el = document.getElementById("bindsPicture");
+    const on = !!(state.current && state.current.kind === "libbinds");
+    if(!el){
+      if(!on) return;
+      el = document.createElement("div");
+      el.id = "bindsPicture";
+      el.className = "bindsPicture";
+      el.setAttribute("data-liquid-ignore", "");
+      el.setAttribute("data-sf-transition-exempt", "");
+      const img = document.createElement("img");
+      img.alt = "Touch gestures and their keyboard equivalents";
+      img.src = "/static/icons/binds.svg" + (window.DEBRIPOD_ASSET_VERSION ? "?v=" + encodeURIComponent(window.DEBRIPOD_ASSET_VERSION) : "");
+      el.appendChild(img);
+      host.appendChild(el);
+    }
+    if(bindsFadeTimer){ clearTimeout(bindsFadeTimer); bindsFadeTimer = 0; }
+    if(on){
+      if(el.classList.contains("isActive")) return;
+      el.classList.remove("isLeaving");
+      el.style.display = "block";
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        if(state.current && state.current.kind === "libbinds") el.classList.add("isActive");
+      }));
+    }else if(el.style.display === "block"){
+      el.classList.remove("isActive");
+      el.classList.add("isLeaving");
+      bindsFadeTimer = setTimeout(()=>{ bindsFadeTimer = 0; el.style.display = "none"; el.classList.remove("isLeaving"); }, 340);
+    }
+  }
+  window.syncBindsPicture = syncBindsPicture;
 
   async function viewLibBinds(push){
     showNowPlaying(false);
@@ -1948,26 +2624,78 @@ async function libDoSearch(engine, q){
         libControlsHide();
         const items = [];
 
-        items.push({kind:"info", label:"Navigation"});
-        items.push({kind:"info", label:"W", pills:["Back or menu"]});
-        items.push({kind:"info", label:"A", pills:["Previous or left"]});
-        items.push({kind:"info", label:"S", pills:["Select or center"]});
-        items.push({kind:"info", label:"D", pills:["Next or right"]});
-        items.push({kind:"info", label:"Space", pills:["Play or pause"]});
-        items.push({kind:"info", label:"Q", pills:["Scroll up"]});
-        items.push({kind:"info", label:"E", pills:["Scroll down"]});
-        items.push({kind:"info", label:"Mouse wheel", pills:["Scroll lists"]});
-        items.push({kind:"info", label:"Arrow Up", pills:["Scroll up","Now Playing volume up","Seek left in seek mode"]});
-        items.push({kind:"info", label:"Arrow Down", pills:["Scroll down","Now Playing volume down","Seek right in seek mode"]});
+        // The page is one picture (icons/binds.svg), shown over the list like the album cover; see syncBindsPicture.
+        items.push({kind:"info", label:"Binds", description:"Touch gestures and their keyboard equivalents"});
 
         resetList(items);
       }
     }, push);
   }
 
+  async function issueLoginTokenForUser(username){
+    const res = await apiPost("/api/auth/users/token", {username});
+    const js = (res && res.json) ? res.json : {};
+    if(!res || !res.ok || !js.ok){
+      reportUiStatus(String((js && js.error) ? js.error : "Could not issue a login token"), "warn");
+      return false;
+    }
+    await viewSettingsEditor({label:"New login token for "+username, description:"Copy this token now. It is not shown again. Older login tokens for this user no longer work.", value:String(js.login_token || ""), multiline:true, readOnly:true, saveLabel:"Copy token", savePill:"Copy", onSave:async function(value){ if(await copyTextToClipboard(value)){ reportUiStatus("Login token copied to clipboard.", "ok"); return true; } reportUiStatus("Select and copy the token from this page.", "warn"); return false; }}, false);
+    return true;
+  }
+
   async function handleLibInfoAction(action){
+    if(String(action || "").startsWith("issue_login_token:")) return await issueLoginTokenForUser(String(action).slice("issue_login_token:".length));
+    if(action === "settings_editor_save") return await commitSettingsEditor();
+    if(action === "settings_editor_cancel"){
+      const options = (state.current && state.current.settingsEditorOptions) || {};
+      if(typeof options.onCancel === "function") await options.onCancel();
+      else if(typeof goBack === "function") await goBack();
+      else await viewAccountSettings(false);
+      return true;
+    }
+    if(action === "settings_editor_toggle_secrets"){
+      const current = state.current || {};
+      const options = Object.assign({}, current.settingsEditorOptions || {}, {includeSecrets:!current.settingsEditorIncludeSecrets, value:current.editorValue});
+      await viewSettingsEditor(options, false);
+      return true;
+    }
+    if(action === "account_delete_confirmed"){
+      const current = state.current || {};
+      const res = await apiPost("/api/auth/users/delete_current", {});
+      const js = (res && res.json) ? res.json : {};
+      if(!res || !res.ok || !js.ok){
+        reportUiStatus(String((js && js.error) ? js.error : "Could not delete user"), "warn");
+        return false;
+      }
+      window.location.href = js.setup_required ? "/setup" : "/login";
+      return true;
+    }
+    if(action === "account_delete_cancel"){
+      await viewAccountSettings(false);
+      return true;
+    }
+    if(action === "mcp_token_reset_confirmed"){
+      await resetMcpToken();
+      return true;
+    }
+    if(action === "mcp_token_reset_cancel"){
+      await goBack();
+      return true;
+    }
+    if(action === "mcp_token_copy"){
+      await copyUncopiedMcpToken();
+      return true;
+    }
     if(String(action || "").indexOf("setup_page:") === 0){
       await viewSetupWizardPage(String(action).split(":")[1] || "library", true);
+      return true;
+    }
+    if(String(action || "").indexOf("setup_debrid_provider:") === 0){
+      const parts = String(action).split(":");
+      const provider = parts[1] || "";
+      const key = parts[2] || "";
+      const label = parts.slice(3).join(":") || "Debrid provider";
+      await viewSetupEditor({key:key, label:label + " token", returnPage:"debrid", secret:true, provider:provider}, true);
       return true;
     }
     if(String(action || "").indexOf("setup_edit:") === 0 || String(action || "").indexOf("setup_secret:") === 0){
@@ -1987,6 +2715,7 @@ async function libDoSearch(engine, q){
       const label = parts[2] || key;
       const returnPage = parts[3] || "library";
       await settingsLoad();
+      await authStatusLoad();
       const picked = await setupPickPath("directory");
       if(picked){
         await settingsSave({[key]: picked}, {});
@@ -1998,8 +2727,15 @@ async function libDoSearch(engine, q){
     }
     switch(action){
       case "lastfm_login":
-        await startLastfmLoginFlow();
-        await viewLibInfo(false);
+        await startLastfmLogin();
+        await refreshLastfmRow();
+        return true;
+      case "lastfm_disconnect":
+        await disconnectLastfm();
+        await refreshLastfmRow();
+        return true;
+      case "about_menu":
+        await viewLibAbout(true);
         return true;
       case "force_fullscreen":
         await forceFullscreenOn();
@@ -2011,6 +2747,14 @@ async function libDoSearch(engine, q){
       case "account_settings":
         await viewAccountSettings(true);
         return true;
+      case "enable_task_notifications":
+        try{ await DebriPod.pwaNotifications.enable(); }catch(e){ reportUiStatus(String(e && e.message || e), "warn"); }
+        await viewSettingsCategory("downloads", false);
+        return true;
+      case "disable_task_notifications":
+        try{ await DebriPod.pwaNotifications.disable(); }catch(e){}
+        await viewSettingsCategory("downloads", false);
+        return true;
       case "settings_library":
         await viewSettingsLibrary(true);
         return true;
@@ -2020,8 +2764,8 @@ async function libDoSearch(engine, q){
       case "settings_services":
         await viewSettingsCategory("services", true);
         return true;
-      case "service_status":
-        await viewServiceStatusPanel(true);
+      case "torrent_sources":
+        await viewTorrentSources(true);
         return true;
       case "settings_playback":
         await viewSettingsCategory("playback", true);
@@ -2057,20 +2801,12 @@ async function libDoSearch(engine, q){
       case "setup_remove_library_folder_cancel":
         await viewSetupWizardPage((state.current && state.current.setupReturnPage) || "library", false);
         return true;
-      case "setup_lastfm_authorize":
-        await viewSetupLastfmAuthPage(true);
-        return true;
-      case "setup_lastfm_auth_open":
-        return await setupLastfmAuthOpen();
-      case "setup_lastfm_auth_finish":
-        return await setupLastfmAuthFinish();
-        return true;
       case "setup_skip_tools_confirmed":
         return await setupSkipMany(["ffmpeg", "ffprobe", "ytdlp", "youtube"], "soulseek_lastfm");
       case "setup_skip_soulseek_lastfm_confirmed":
-        return await setupSkipMany(["soulseek", "lastfm"], "realdebrid");
-      case "setup_skip_realdebrid_confirmed":
-        return await setupSkipMany(["real_debrid"], "finish");
+        return await setupSkipMany(["soulseek", "lastfm"], "debrid");
+      case "setup_skip_debrid_confirmed":
+        return await setupSkipMany(["debrid"], "finish");
       case "setup_finish":
         return await setupFinish();
       default:
@@ -2078,131 +2814,106 @@ async function libDoSearch(engine, q){
     }
   }
 
-  function libSearchSortResults(results){
-    const arr = (Array.isArray(results) ? results : []).map(x=> Object.assign({}, x || {}));
-    arr.sort((a,b)=>{
-      const as = Number(a._score || 0);
-      const bs = Number(b._score || 0);
-      if(bs !== as) return bs - as;
-      const az = Number(a.size || 0);
-      const bz = Number(b.size || 0);
-      if(bz !== az) return bz - az;
-      return String(a.title || "").localeCompare(String(b.title || ""));
-    });
-    arr.forEach(x=>{ try{ delete x._score; }catch(e){} });
-    return arr;
+
+  async function viewLibDatabaseBackups(push){
+    showNowPlaying(false);
+    await setView({
+      kind:"libdatabasebackups",
+      label:"Database backups",
+      load: async function(){
+        libControlsHide();
+        let backups = [];
+        try{
+          const js = await apiGet("/api/system/backups", {networkOnly:true, cache:"no-store"});
+          backups = Array.isArray(js && js.backups) ? js.backups : [];
+        }catch(e){}
+        state.databaseBackups = backups;
+        const items = [{kind:"libui_action", label:"Create backup", sub_label:"Creates and verifies a local SQLite backup", action:"database_backup_create", pills:["Backup"], forceTwoLine:true, settingRow:true}];
+        backups.forEach((backup, index)=>{
+          const name = String((backup && backup.path) || "").split(/[\\/]/).pop() || "Backup";
+          const created = Number((backup && backup.created_at) || 0);
+          const when = created ? new Date(created * 1000).toLocaleString() : "";
+          items.push({kind:"libui_action", label:"Restore " + name, sub_label:"Restores this backup after making a safety backup. Restart DebriPod after restoring." + (when ? (" Created " + when + ".") : ""), action:"database_backup_restore:" + String(index), pills:["Restore"], forceTwoLine:true, settingRow:true});
+        });
+        if(!backups.length) items.push({kind:"info", label:"No backups yet."});
+        resetList(items);
+      }
+    }, push);
   }
 
   function libSearchCombinedStatusText(status){
-    const list = Array.isArray(status) ? status : [];
+    const list = Array.isArray(status) ? status : Object.values(status || {});
     if(!list.length) return "Searching";
     const done = list.filter(x=>x && x.done !== false).length;
-    const total = Math.max(3, list.length);
+    const total = Math.max(4, list.length);
     const count = list.reduce((n, x)=> n + Number((x && x.result_count) || 0), 0);
     return String(done) + "/" + String(total) + " sources, " + String(count) + " results";
   }
 
+  async function libUnifiedSearchStream(qq, searchToken){
+    const url="/api/libsearch/combined?q="+encodeURIComponent(qq)+"&stream=1";
+    const model=libUnifiedSearchModel(); model.reset(qq,"");
+    if(_libUnifiedSearchAbortController) _libUnifiedSearchAbortController.abort();
+    const controller = new AbortController();
+    _libUnifiedSearchAbortController = controller;
+    try{
+      const response=await fetch(url,{cache:"no-store",signal:controller.signal});
+      if(!response.ok || !response.body || !window.TextDecoder){
+        const fallbackResponse=await fetch("/api/libsearch/combined?q="+encodeURIComponent(qq),{cache:"no-store",signal:controller.signal});
+        const fallback=await fallbackResponse.json();
+        if(!fallbackResponse.ok || !fallback || !fallback.ok) throw new Error((fallback && fallback.error) || "Search failed");
+        model.setSearchId(fallback.search_id || searchToken);
+        model.ingestFinal({search_id:model.state.searchId,results:fallback.results||[],provider_status:fallback.provider_status||[],cached:fallback.cached});
+        return fallback;
+      }
+      const decoder=new TextDecoder(),reader=response.body.getReader(); let buffer="",finalPayload=null,validSources=0,parseErrors=0;
+      // Results from each source are held here, not shown: the page keeps a
+      // spinner until every source has answered, then shows one ranked list.
+      const pending=new Map();
+      function handle(line){
+        if(!line || state.libSearch.search_token!==searchToken)return;
+        let event=null; try{event=JSON.parse(line);}catch(_error){parseErrors++;return;}
+        if(event.event==="source"){
+          if(!model.ingestSourceStatus(event)) return;
+          validSources++;
+          (event.results||[]).forEach(raw=>{ if(raw && raw.result_id){ const id=String(raw.result_id), prev=pending.get(id); pending.set(id, prev ? Object.assign({}, prev, raw) : raw); } });
+          libSetStatus(libSearchCombinedStatusText(model.state.providerStatus),event.error?"warn":"");
+          libRefreshSearchIfVisible();
+        }else if(event.event==="done"){
+          if(!model.ingestFinal(event)) return;
+          finalPayload=event;
+          libSetStatus(String(model.state.allResults.length)+" results"+(event.cached?" · Cached":""),"ok");
+          libRefreshSearchIfVisible();
+        }else if(event.event==="start"){
+          model.setSearchId(event.search_id || searchToken);
+          state.libSearch.cached=!!event.cached; libSetStatus(event.cached?"Loading cached results":"Searching",""); libRefreshSearchIfVisible();
+        }
+      }
+      try{
+        while(true){const chunk=await reader.read();if(chunk.done)break;buffer+=decoder.decode(chunk.value,{stream:true});const lines=buffer.split(/\n/);buffer=lines.pop()||"";lines.forEach(handle);}
+        if(buffer)handle(buffer);
+      }catch(error){
+        if(error && error.name === "AbortError") throw error;
+        if(!validSources) throw error;
+      }
+      if(!finalPayload && !validSources && parseErrors) throw new Error("Search stream was incomplete");
+      if(!finalPayload){
+        const ranked=Array.from(pending.values()).sort((a,b)=>Number(b.rank_score||0)-Number(a.rank_score||0)||String(a.result_id).localeCompare(String(b.result_id)));
+        model.ingestFinal({search_id:model.state.searchId,results:ranked,provider_status:model.state.providerStatus,cached:false});
+      }
+      return finalPayload||{ok:true,search_id:model.state.searchId,q:qq,cache_key:"",results:model.state.allResults,result_count:model.state.allResults.length,provider_status:model.state.providerStatus};
+    }finally{
+      if(_libUnifiedSearchAbortController === controller) _libUnifiedSearchAbortController = null;
+    }
+  }
+
   async function libSearchCombinedProgressive(qq, searchToken){
-    const url = "/api/libsearch/combined?q=" + encodeURIComponent(qq) + "&stream=1";
-    try{
-      if(window.DebriPod && DebriPod.clientSync && DebriPod.clientSync.isServerUnavailable && DebriPod.clientSync.isServerUnavailable()){
-        throw new Error(DebriPod.clientSync.serverRequiredMessage ? DebriPod.clientSync.serverRequiredMessage("Search") : "Search requires the local DebriPod server.");
-      }
-    }catch(e){
-      if(e && e.message) throw e;
-    }
-    const started = (performance && performance.now) ? performance.now() : Date.now();
-    const res = await fetch(url, {cache:"no-store"});
-    try{
-      if(window.DebriPod && DebriPod.apiClient && DebriPod.apiClient.rememberTiming){
-        DebriPod.apiClient.rememberTiming("GET", url, res.status, started);
-      }
-    }catch(e){}
-    if(!res.ok || !res.body || !window.TextDecoder){
-      return await apiGet("/api/libsearch/combined?q=" + encodeURIComponent(qq));
-    }
-    const decoder = new TextDecoder();
-    const reader = res.body.getReader();
-    let buffer = "";
-    const sourceResults = {};
-    const sourceStatus = [];
-    let finalPayload = null;
-    function upsertStatus(payload, done){
-      const source = String(payload.source || "");
-      if(!source) return;
-      const row = {
-        source:source,
-        label:String(payload.source_label || payload.label || source),
-        ok:payload.ok !== false,
-        error:String(payload.error || ""),
-        result_count:Number(payload.result_count || (Array.isArray(payload.results) ? payload.results.length : 0) || 0),
-        duration_ms:Number(payload.duration_ms || 0),
-        done:done !== false
-      };
-      const idx = sourceStatus.findIndex(x=>x && x.source === source);
-      if(idx >= 0) sourceStatus[idx] = row;
-      else sourceStatus.push(row);
-    }
-    function applyProgress(){
-      if(state.libSearch.search_token !== searchToken) return;
-      const merged = [];
-      Object.keys(sourceResults).forEach((key)=>{
-        merged.push.apply(merged, sourceResults[key] || []);
-      });
-      state.libSearch.results = libSearchSortResults(merged);
-      state.libSearch.last_count = state.libSearch.results.length;
-      state.libSearch.source_status = sourceStatus.slice();
-      libSetStatus(libSearchCombinedStatusText(sourceStatus), sourceStatus.some(x=>x && x.error) ? "warn" : "");
-      libRefreshList(true);
-    }
-    function handleLine(line){
-      if(!line) return;
-      let ev = null;
-      try{ ev = JSON.parse(line); }catch(e){ return; }
-      if(!ev || state.libSearch.search_token !== searchToken) return;
-      if(ev.event === "source"){
-        sourceResults[String(ev.source || "")] = Array.isArray(ev.results) ? ev.results : [];
-        upsertStatus(ev, true);
-        applyProgress();
-      }else if(ev.event === "done"){
-        finalPayload = ev;
-      }else if(ev.event === "start"){
-        const sources = Array.isArray(ev.sources) ? ev.sources : ["youtube", "soulseek", "knaben"];
-        state.libSearch.source_status = sources.map(src=>({source:String(src), label:String(src), result_count:0, done:false, error:""}));
-        libSetStatus("Searching", "");
-        libRefreshList(true);
-      }
-    }
-    while(true){
-      const chunk = await reader.read();
-      if(chunk.done) break;
-      buffer += decoder.decode(chunk.value, {stream:true});
-      const lines = buffer.split(/\n/);
-      buffer = lines.pop() || "";
-      lines.forEach(handleLine);
-    }
-    if(buffer) handleLine(buffer);
-    if(finalPayload) return finalPayload;
-    return {
-      ok:true,
-      q:qq,
-      cache_key:"",
-      results:state.libSearch.results || [],
-      result_count:(state.libSearch.results || []).length,
-      source_status:sourceStatus
-    };
+    return await libUnifiedSearchStream(qq, searchToken);
   }
 
   function settingRangeMeta(field, fallbackMin, fallbackMax){
     const ranges = {
-      glassTint: {min:0, max:2, step:0.01},
-      resolution: {min:0.25, max:3, step:0.05},
-      refraction: {min:0, max:0.25, step:0.001},
-      refractionFill: {min:0, max:1, step:0.01},
-      bevelDepth: {min:0, max:0.35, step:0.001},
-      bevelWidth: {min:0, max:0.5, step:0.001},
-      frost: {min:0, max:5, step:0.01},
-      magnify: {min:0.001, max:3, step:0.001}
+      material: {min:-1, max:1, step:0.01}
     };
     if(ranges[field]) return ranges[field];
     const min = Number.isFinite(Number(fallbackMin)) ? Number(fallbackMin) : 0;
@@ -2226,6 +2937,110 @@ async function libDoSearch(engine, q){
     return range.integer ? Math.trunc(next) : next;
   }
 
+  // One normalized state drives the persistent row ring, the range editor,
+  // and the temporary precise adjustment feedback. Consumers should use this
+  // helper instead of guessing whether a value is already a percentage.
+  function numericActionState(action){
+    const simple = {
+      set_text_opacity:["textOpacity",0,1,.01], set_text_transparency:["textOpacity",0,1,.01],
+      set_center_bounce_amount:["centerBounceAmount",0,.3,.01], set_center_bounce_duration:["centerBounceDuration",0,1000,1],
+      set_center_bounce_overshoot:["centerBounceOvershoot",0,1.4,.01], set_wheel_click_tilt_amount:["wheelClickTiltAmount",0,1,.01],
+      set_wheel_tilt_ramp_duration:["wheelTiltRampDuration",0,1000,1], set_wheel_tilt_release_duration:["wheelTiltReleaseDuration",0,1200,1],
+      set_visualizer_max_brightness:["visualizerMaxBrightnessPct",0,200,1], set_visualizer_rotations:["visualizerRotationsPerTrack",1,12,1],
+      cycle_visualizer_fps_lock:["visualizerFpsLock",30,120,30]
+    };
+    const spec = simple[action];
+    if(spec) return {value:uiSettings[spec[0]],rangeMeta:{min:spec[1],max:spec[2],step:spec[3]}};
+    const [kind,key,field] = String(action || "").split(":");
+    if(kind === "cycle_animation_fps") return {value:uiSettings.animationFps[key],rangeMeta:{min:30,max:120,step:30}};
+    if(kind === "set_glass_value") return {value:uiSettings.liquidGlassElements[key][field],rangeMeta:settingRangeMeta(field,0,1)};
+    if(kind === "set_visualizer_response"){
+      const group={frequency:"visualizerFrequencyResponse",energy:"visualizerEnergyResponse",beat:"visualizerBeatResponse"}[key];
+      if(group) return {value:uiSettings[group][field],rangeMeta:{min:["saturation","contrast"].includes(field)?-1:0,max:field==="brightness"?2:1,step:.01}};
+    }
+    const ranges=kind === "set_glass_quality" ? {glassRenderScale:[.5,2,.01],glassFrostSamples:[0,16,1],glassIdleFps:[30,120,30],glassInteractionFps:[30,120,30],glassMotionEffectMultiplier:[0,2,.01]}
+      : kind === "set_video_ambient" ? {sampleFps:[1,30,1],brightness:[0,2,.01],saturation:[0,2,.01],audioEnergyBrightness:[0,2,.01],smoothing:[0,.99,.01]} : {};
+    if(ranges[key]){const [min,max,step]=ranges[key];return {value:kind==="set_video_ambient"?uiSettings.videoAmbient[key]:uiSettings[key],rangeMeta:{min,max,step}};}
+    return null;
+  }
+
+  function numericSettingState(item, index){
+    let source = item && typeof item === "object" ? item : {};
+    const actionState = numericActionState(source.action);
+    if(actionState) source = Object.assign({}, source, actionState);
+    const active = activeRangeEditor();
+    if(active && active.kind === "range_editor" && (index == null || Number(active.itemIndex) === Number(index))){
+      source = Object.assign({}, source, {value:active.rangeValue, rangeMeta:active.rangeMeta,min:active.rangeMeta.min,max:active.rangeMeta.max});
+    }
+    if(!source.rangeMeta && !source.range && !source.numericRange && !(source.min != null && source.max != null)) return null;
+    const meta = source.rangeMeta || source.range || source.numericRange || {};
+    const min = Number.isFinite(Number(source.min)) ? Number(source.min) : (Number.isFinite(Number(meta.min)) ? Number(meta.min) : 0);
+    const max = Number.isFinite(Number(source.max)) ? Number(source.max) : (Number.isFinite(Number(meta.max)) ? Number(meta.max) : 1);
+    let value = Number(source.value);
+    if(!Number.isFinite(value) && Number.isFinite(Number(source.current))) value = Number(source.current);
+    if(!Number.isFinite(value) && Number.isFinite(Number(source.bar))) value = min + Math.max(0, Math.min(1, Number(source.bar))) * (max - min);
+    if(!Number.isFinite(value)) return null;
+    const primitive = window.DebriPod && DebriPod.uiPrimitives;
+    const normalized = primitive ? primitive.normalizeSetting(value,{min,max,step:meta.step||source.step}) : {value:Math.max(min,Math.min(max,value)),min,max,progress:max===min?0:Math.max(0,Math.min(1,(value-min)/(max-min))),step:Number(meta.step || source.step || 0)};
+    return Object.assign(normalized,{integer:!!(meta.integer || source.integer)});
+  }
+
+  function saveRangeFeedbackSnapshot(view){
+    if(view.feedback || typeof document === "undefined") return;
+    const pill = document.getElementById("infoPill");
+    const wrap = document.getElementById("npProgressWrap");
+    const fill = document.getElementById("npProgressFill");
+    const cur = document.getElementById("npCur");
+    const tech = document.getElementById("npTech");
+    const dur = document.getElementById("npDur");
+    view.feedback = {
+      pillClass:pill ? pill.className : "",
+      pillStyle:pill ? pill.getAttribute("style") : null,
+      wrapStyle:wrap ? wrap.getAttribute("style") : null,
+      fillStyle:fill ? fill.getAttribute("style") : null,
+      cur:cur ? cur.textContent : "",
+      tech:tech ? tech.textContent : "",
+      progressText:tech ? tech.dataset.progressText : "",
+      dur:dur ? dur.textContent : ""
+    };
+  }
+
+  function syncRangeFeedback(view){
+    if(!view || view.kind !== "range_editor" || typeof document === "undefined") return;
+    const stateValue = numericSettingState({value:view.rangeValue, rangeMeta:view.rangeMeta}, view.itemIndex);
+    if(!stateValue) return;
+    const pill = document.getElementById("infoPill");
+    const wrap = document.getElementById("npProgressWrap");
+    const fill = document.getElementById("npProgressFill");
+    const cur = document.getElementById("npCur");
+    const tech = document.getElementById("npTech");
+    const dur = document.getElementById("npDur");
+    if(pill){ pill.classList.remove("infoPillHidden"); pill.classList.add("rangeEditorFeedback"); pill.style.pointerEvents = "none"; pill.setAttribute("data-sf-transition-exempt", ""); }
+    if(wrap) wrap.style.display = "block";
+    if(fill) fill.style.width = (stateValue.progress * 100).toFixed(2) + "%";
+    if(cur) cur.textContent = rangeEditorValueLabel(stateValue.min, view.rangeMeta);
+    if(tech){ tech.textContent = rangeEditorValueLabel(stateValue.value, view.rangeMeta); tech.dataset.progressText = tech.textContent; }
+    if(dur) dur.textContent = rangeEditorValueLabel(stateValue.max, view.rangeMeta);
+    try{ if(typeof forceInfoPillGlassRender === "function") forceInfoPillGlassRender("numeric adjustment", false); }catch(e){}
+  }
+
+  function restoreRangeFeedback(view){
+    const snapshot = view && view.feedback;
+    if(!snapshot || typeof document === "undefined") return;
+    const pill = document.getElementById("infoPill");
+    const wrap = document.getElementById("npProgressWrap");
+    const fill = document.getElementById("npProgressFill");
+    const cur = document.getElementById("npCur");
+    const tech = document.getElementById("npTech");
+    const dur = document.getElementById("npDur");
+    if(pill){ pill.removeAttribute("data-sf-transition-exempt"); pill.className = snapshot.pillClass; if(snapshot.pillStyle == null) pill.removeAttribute("style"); else pill.setAttribute("style", snapshot.pillStyle); }
+    if(wrap){ if(snapshot.wrapStyle == null) wrap.removeAttribute("style"); else wrap.setAttribute("style", snapshot.wrapStyle); }
+    if(fill){ if(snapshot.fillStyle == null) fill.removeAttribute("style"); else fill.setAttribute("style", snapshot.fillStyle); }
+    if(cur) cur.textContent = snapshot.cur;
+    if(tech){tech.textContent = snapshot.tech;tech.dataset.progressText = snapshot.progressText || "";}
+    if(dur) dur.textContent = snapshot.dur;
+  }
+
   async function viewRangeEditor(config, push){
     const meta = config.meta || settingRangeMeta("", 0, 1);
     const current = rangeEditorClamp(config.current, meta, Number(meta.min || 0));
@@ -2235,11 +3050,13 @@ async function libDoSearch(engine, q){
       rangeConfig:config,
       rangeMeta:meta,
       rangeValue:current,
+      originalValue:current,
       rangeWheelArmed:true,
       rangeKeyboardOpen:false,
       itemIndex: state.sel,
       committing:false
     };
+    saveRangeFeedbackSnapshot(state.inlineRangeEditor);
     renderRangeEditor();
   }
 
@@ -2255,7 +3072,7 @@ async function libDoSearch(engine, q){
     const max = Number(meta.max);
     const pct = max > min ? ((value - min) / (max - min)) : 0;
     const armed = !!view.rangeWheelArmed;
-    return [{kind:"range_editor_input", label:view.label || "Value", value:rangeEditorValueLabel(value, meta), bar:Math.max(0, Math.min(1, pct)), pills:[armed ? "Wheel active" : "Click to adjust", rangeEditorValueLabel(value, meta), rangeEditorValueLabel(min, meta) + "-" + rangeEditorValueLabel(max, meta)]}];
+    return [{kind:"range_editor_input", label:view.label || "Value", value:value, rangeMeta:meta, min:min, max:max, normalizedValue:Math.max(0, Math.min(1, pct)), bar:Math.max(0, Math.min(1, pct)), pills:[armed ? "Wheel active" : "Click to adjust", rangeEditorValueLabel(value, meta), rangeEditorValueLabel(min, meta) + "-" + rangeEditorValueLabel(max, meta)]}];
   }
 
   function renderRangeEditor(){
@@ -2264,6 +3081,7 @@ async function libDoSearch(engine, q){
       state.inlineRangeEditor.itemIndex = idx;
       state.sel = idx;
       renderList();
+      syncRangeFeedback(state.inlineRangeEditor);
       return;
     }
     resetList(rangeEditorRows());
@@ -2278,6 +3096,8 @@ async function libDoSearch(engine, q){
       const step = rangeEditorWheelStep(meta);
       const next = rangeEditorClamp(Number(view.rangeValue || 0) + Number(delta || 0) * step, meta, Number(view.rangeValue || 0));
       view.rangeValue = next;
+      const config = view.rangeConfig || {};
+      if(typeof config.onPreview === "function") Promise.resolve(config.onPreview(next)).catch(()=>{});
       renderRangeEditor();
       return true;
     }catch(e){
@@ -2318,7 +3138,7 @@ async function libDoSearch(engine, q){
       try{
         const input = libList ? libList.querySelector(".ipodItem.sel .libInlineInput") : null;
         if(input){
-          input.focus();
+          input.focus({preventScroll:true});
           input.click();
           const n = String(input.value || "").length;
           input.setSelectionRange(n, n);
@@ -2354,8 +3174,17 @@ async function libDoSearch(engine, q){
     const view = activeRangeEditor() || {};
     if(view.kind !== "range_editor") return false;
     if(view.rangeKeyboardOpen) return false;
-    if(view.rangeWheelArmed) return openRangeEditorKeyboard();
+    if(view.rangeWheelArmed){
+      Promise.resolve(applyRangeEditor()).catch(()=>{});
+      return true;
+    }
     return armRangeEditorWheel();
+  }
+
+  function rangeEditorCenterHold(){
+    const view = activeRangeEditor() || {};
+    if(view.kind !== "range_editor" || view.rangeKeyboardOpen) return false;
+    return openRangeEditorKeyboard();
   }
 
   function rangeEditorCancelActive(){
@@ -2375,6 +3204,7 @@ async function libDoSearch(engine, q){
     const value = rangeEditorClamp(view.rangeValue, meta, Number(meta.min || 0));
     try{
       if(typeof config.onCommit === "function") await config.onCommit(value);
+      restoreRangeFeedback(view);
       state.inlineRangeEditor = null;
       if(typeof config.onReturn === "function") await config.onReturn();
       else if(state.current && state.current.kind === "range_editor") goBack();
@@ -2387,18 +3217,43 @@ async function libDoSearch(engine, q){
 
   async function cancelRangeEditor(){
     const view = activeRangeEditor() || {};
+    if(view.kind !== "range_editor" || view.committing || view.cancelling) return false;
+    view.cancelling = true;
     const config = view.rangeConfig || {};
-    state.inlineRangeEditor = null;
-    if(typeof config.onReturn === "function") await config.onReturn();
-    else if(state.current && state.current.kind === "range_editor") goBack();
-    else if(typeof renderList === "function") renderList();
+    const original = rangeEditorClamp(view.originalValue, view.rangeMeta, Number((view.rangeMeta || {}).min || 0));
+    view.rangeValue = original;
+    try{
+      if(typeof config.onPreview === "function") await config.onPreview(original);
+    }catch(e){}
+    try{
+      state.inlineRangeEditor = null;
+      restoreRangeFeedback(view);
+      if(typeof config.onReturn === "function") await config.onReturn();
+      else if(state.current && state.current.kind === "range_editor") goBack();
+      else if(typeof renderList === "function") renderList();
+    }finally{
+      view.cancelling = false;
+    }
     return true;
   }
 
   async function handleLibUiAction(action){
+    if(String(action || "").indexOf("database_backup_restore:") === 0){
+      const index = Number(String(action).split(":")[1]);
+      const backup = Array.isArray(state.databaseBackups) ? state.databaseBackups[index] : null;
+      const path = String((backup && backup.path) || "");
+      if(!path) return false;
+      try{
+        const res = await apiPost("/api/system/backups/restore", {path:path});
+        const js = res && res.json ? res.json : {};
+        if(!res || !res.ok || !js.ok) throw new Error((js && js.error) || "Restore failed");
+      }catch(e){}
+      await viewLibDatabaseBackups(false);
+      return true;
+    }
     const setNumber = async (key, label, min, max)=>{
       const current = uiSettings[key];
-      const returnCategory = (state.current && state.current.kind === "libadvancedcategory") ? (state.current.advancedCategory || "ui") : "ui";
+      const returnCategory = (state.current && state.current.kind === "libadvancedcategory") ? (state.current.advancedCategory || "animations") : "";
       await viewRangeEditor({
         label:label,
         current:current,
@@ -2411,7 +3266,8 @@ async function libDoSearch(engine, q){
           try{ if(typeof forceInfoPillGlassRender === "function") forceInfoPillGlassRender("ui tuning", true); }catch(e){}
         },
         onReturn: async function(){
-          await viewLibAdvancedCategory(returnCategory, false);
+          if(returnCategory) await viewLibAdvancedCategory(returnCategory, false);
+          else await viewLibUiSettings(false);
         }
       }, true);
       return true;
@@ -2423,50 +3279,27 @@ async function libDoSearch(engine, q){
         label:glassElementLabel(elementKey) + " " + field,
         current:current,
         meta:settingRangeMeta(field, 0, 1),
+        onPreview: async function(value){
+          if(typeof previewLiquidGlassElementMaterial === "function") previewLiquidGlassElementMaterial(elementKey, Number(value));
+        },
         onCommit: async function(value){ setLiquidGlassElementSetting(elementKey, field, Number(value)); },
-        onReturn: async function(){ await viewGlassElementSettings(elementKey, false); }
+        onReturn: async function(){ await viewLibAdvancedCategory("glass", false); }
       }, true);
       return true;
     };
-    const saveAdvancedDefaults = async ()=>{
-      try{
-        uiSettings.textModes = cloneTextModes(uiSettings.textModes);
-        uiSettings.animationFps = cloneAnimationFps(uiSettings.animationFps);
-        uiSettings.textTransparency = normalizeTextTransparency(uiSettings.textTransparency);
-        saveUiSettings();
-        const res = await apiPost("/api/ui/advanced_defaults/save", {
-          uiSettings: uiSettings,
-          liquidGlassElements: cloneGlassElementSettings(uiSettings.liquidGlassElements),
-          appSettings: state.appSettings || {},
-          startupSettings: state.startupSettings || {}
-        });
-        const js = res && res.json ? res.json : {};
-        if(!res || !res.ok || !js.ok) throw new Error((js && js.error) ? js.error : "Failed to write defaults");
-        if(js.advanced_ui_defaults && window.DebriPod && DebriPod.uiSettings && DebriPod.uiSettings.applyServerAdvancedDefaults){
-          DebriPod.uiSettings.applyServerAdvancedDefaults(js.advanced_ui_defaults);
-          uiSettings = DebriPod.uiSettings.settings;
-        }
-        try{ libSetStatus("Advanced defaults saved to config.", "ok"); }catch(statusErr){}
-      }catch(e){
-        alert(String(e && e.message ? e.message : e));
-      }
-      await viewLibAdvancedSettings(false);
-      return true;
-    };
-    const resetAdvancedDefaults = async ()=>{
-      try{
-        const res = await apiPost("/api/ui/advanced_defaults/reset", {});
-        const js = res && res.json ? res.json : {};
-        if(!res || !res.ok || !js.ok) throw new Error((js && js.error) ? js.error : "Failed to reset defaults");
-        if(window.DebriPod && DebriPod.uiSettings && DebriPod.uiSettings.applyServerAdvancedDefaults){
-          DebriPod.uiSettings.applyServerAdvancedDefaults({});
-          uiSettings = DebriPod.uiSettings.settings;
-        }
-        try{ libSetStatus("Advanced defaults removed from config.", "ok"); }catch(statusErr){}
-      }catch(e){
-        alert(String(e && e.message ? e.message : e));
-      }
-      await viewLibAdvancedSettings(false);
+    const setDeviceQualityNumber = async (label, current, meta, onCommit, onReturn)=>{
+      await viewRangeEditor({
+        label:label,
+        current:current,
+        meta:meta,
+        onCommit: async function(value){
+          await onCommit(value);
+          saveUiSettings();
+          try{ if(typeof scheduleVisualizerFrame === "function") scheduleVisualizerFrame(0); }catch(e){}
+          try{ if(typeof scheduleLiquidGlassRender === "function") scheduleLiquidGlassRender(); }catch(e){}
+        },
+        onReturn:onReturn
+      }, true);
       return true;
     };
     const returnAdvancedCategory = async (category)=>{
@@ -2482,16 +3315,14 @@ async function libDoSearch(engine, q){
       return true;
     };
     switch(action){
+      case "enable_glass_motion": {
+        const lighting = window.DebriPod && DebriPod.glassLighting;
+        if(lighting) await lighting.requestOrientationPermission(true);
+        return await returnAdvancedCategory("glass");
+      }
       default:
         if(String(action || "").indexOf("cycle_text_mode:") === 0){
-          const key = String(action).split(":")[1] || "";
-          const modes = cloneTextModes(uiSettings.textModes);
-          if(!Object.prototype.hasOwnProperty.call(modes, key)) return false;
-          const current = normalizeTextMode(modes[key]);
-          const idx = Math.max(0, TEXT_MODE_ORDER.indexOf(current));
-          modes[key] = TEXT_MODE_ORDER[(idx + 1) % TEXT_MODE_ORDER.length];
-          uiSettings.textModes = cloneTextModes(modes);
-          return await returnAdvancedCategory("text");
+          return false;
         }
         if(String(action || "").indexOf("cycle_animation_fps:") === 0){
           const key = String(action).split(":")[1] || "";
@@ -2503,32 +3334,39 @@ async function libDoSearch(engine, q){
           uiSettings.animationFps = cloneAnimationFps(fps);
           return await returnAdvancedCategory("animations");
         }
-        if(String(action || "").indexOf("glass_section:") === 0){
-          await viewGlassElementSettings(String(action).split(":")[1] || "", true);
-          return true;
-        }
         if(String(action || "").indexOf("advanced_category:") === 0){
           await viewLibAdvancedCategory(String(action).split(":")[1] || "system", true);
           if(String(action).split(":")[1] === "system") refreshFullReindexStatus();
           return true;
         }
-        if(String(action || "").indexOf("toggle_glass_specular:") === 0){
-          const key = String(action).split(":")[1] || "";
-          const settings = cloneGlassElementSettings(uiSettings.liquidGlassElements);
-          if(settings[key]) setLiquidGlassElementSetting(key, "specular", !settings[key].specular);
-          await viewGlassElementSettings(key, false);
-          return true;
-        }
-        if(String(action || "").indexOf("toggle_glass_shadow:") === 0){
-          const key = String(action).split(":")[1] || "";
-          const settings = cloneGlassElementSettings(uiSettings.liquidGlassElements);
-          if(settings[key]) setLiquidGlassElementSetting(key, "shadow", !settings[key].shadow);
-          await viewGlassElementSettings(key, false);
-          return true;
-        }
         if(String(action || "").indexOf("set_glass_value:") === 0){
           const parts = String(action).split(":");
           return await setGlassNumber(parts[1] || "", parts[2] || "");
+        }
+        if(String(action || "").indexOf("set_visualizer_response:") === 0){
+          const parts = String(action).split(":");
+          const responseKey = {frequency:"visualizerFrequencyResponse", energy:"visualizerEnergyResponse", beat:"visualizerBeatResponse"}[parts[1]];
+          const channel = parts[2];
+          if(!responseKey || !["brightness", "opacity", "saturation", "contrast"].includes(channel)) return false;
+          const response = Object.assign({}, uiSettings[responseKey] || {});
+          const min = channel === "saturation" || channel === "contrast" ? -1 : 0;
+          const max = channel === "brightness" ? 2 : 1;
+          return await setDeviceQualityNumber("Visualizer " + parts[1] + " " + channel, Number(response[channel] || 0), {min:min, max:max, step:0.01}, async function(value){ response[channel] = Number(value); uiSettings[responseKey] = cloneVisualizerResponse(response, uiSettings[responseKey]); }, async function(){ await viewLibUiSettings(false); });
+        }
+        if(String(action || "").indexOf("set_video_ambient:") === 0){
+          const key = String(action).split(":")[1] || "";
+          const spec = {sampleFps:[1,30,1,true], brightness:[0,2,0.01], saturation:[0,2,0.01], audioEnergyBrightness:[0,2,0.01], smoothing:[0,0.99,0.01]}[key];
+          if(!spec) return false;
+          const ambient = Object.assign({}, uiSettings.videoAmbient || {});
+          return await setDeviceQualityNumber("Video ambient " + key, Number(ambient[key] || 0), {min:spec[0], max:spec[1], step:spec[2], integer:!!spec[3]}, async function(value){ ambient[key] = Number(value); uiSettings.videoAmbient = cloneVideoAmbientSettings(ambient); }, async function(){ await viewLibUiSettings(false); });
+        }
+        if(String(action || "").indexOf("set_glass_quality:") === 0){
+          const key = String(action).split(":")[1] || "";
+          const spec = {glassRenderScale:[0.5,2,0.01], glassFrostSamples:[0,16,1,true], glassIdleFps:[30,120,30,true], glassInteractionFps:[30,120,30,true], glassMotionEffectMultiplier:[0,2,0.01]}[key];
+          if(!spec) return false;
+          const glassBack = (state.current && state.current.kind === "libadvancedcategory" && state.current.advancedCategory) || "glass";
+          const labels = {glassRenderScale:"Glass render scale", glassFrostSamples:"Frost samples", glassIdleFps:"Idle glass FPS", glassInteractionFps:"Glass interaction FPS", glassMotionEffectMultiplier:"Motion effect"};
+          return await setDeviceQualityNumber(labels[key] || key, Number(uiSettings[key] || 0), {min:spec[0], max:spec[1], step:spec[2], integer:!!spec[3]}, async function(value){ uiSettings[key] = Number(value); }, async function(){ await viewLibAdvancedCategory(glassBack, false); });
         }
         return false;
       case "range_editor_apply":
@@ -2552,43 +3390,64 @@ async function libDoSearch(engine, q){
           }
         }, true);
         return true;
-      case "cycle_visualizer_preset":
-        cycleVisualizerPreset();
-        await viewLibUiSettings(false);
+      case "cycle_glass_quality": {
+        const levels = DebriPod.uiSettings.GLASS_QUALITY_LEVELS;
+        const index = levels.indexOf(uiSettings.glassQuality || "auto");
+        uiSettings.glassQuality = levels[(index + 1) % levels.length];
+        saveUiSettings();
+        try{ if(window.DebriPod && DebriPod.glass && DebriPod.glass.instance) DebriPod.glass.instance.invalidate(true); }catch(e){}
+        try{ if(typeof scheduleLiquidGlassRender === "function") scheduleLiquidGlassRender(); }catch(e){}
+        await viewLibAdvancedCategory("glass", false);
         return true;
+      }
       case "cycle_visualizer_fps_lock":
         cycleVisualizerFpsLock();
         await viewLibUiSettings(false);
         return true;
-      case "save_advanced_defaults":
-        return await saveAdvancedDefaults();
-      case "reset_advanced_defaults":
-        return await resetAdvancedDefaults();
-      case "toggle_performance_overlay_button":
-        uiSettings.performanceOverlayButton = !uiSettings.performanceOverlayButton;
-        saveUiSettings();
-        if(window.DebriPod && DebriPod.performanceOverlay && DebriPod.performanceOverlay.refresh){
-          DebriPod.performanceOverlay.refresh();
-          setTimeout(()=>{ try{ DebriPod.performanceOverlay.refresh(); }catch(e){} }, 0);
-        }
-        await viewLibAdvancedSettings(false);
+      case "upload_test_wallpaper":
+        if(window.DebriPod && DebriPod.wallpaper) DebriPod.wallpaper.choose();
+        return true;
+      case "set_visualizer_rotations":
+        await viewRangeEditor({
+          label:"Rotations per song",
+          current:normalizeVisualizerRotationsPerTrack(uiSettings.visualizerRotationsPerTrack),
+          meta:{min:1, max:12, step:1, integer:true},
+          onCommit: async function(value){
+            setVisualizerRotationsPerTrack(value);
+          },
+          onReturn: async function(){ await viewLibUiSettings(false); }
+        }, true);
         return true;
       case "full_reindex":
         return await startFullReindex();
+      case "database_backups":
+        await viewLibDatabaseBackups(true);
+        return true;
+      case "toggle_video_ambient":
+        uiSettings.videoAmbient = cloneVideoAmbientSettings(Object.assign({}, uiSettings.videoAmbient || {}, {enabled:!(uiSettings.videoAmbient && uiSettings.videoAmbient.enabled)}));
+        saveUiSettings();
+        await viewLibUiSettings(false);
+        return true;
+      case "database_backup_create":
+        try{ await apiPost("/api/system/backups/create", {}); }catch(e){}
+        await viewLibDatabaseBackups(false);
+        return true;
+      case "set_text_opacity":
       case "set_text_transparency":
         await viewRangeEditor({
-          label:"Text transparency",
-          current:normalizeTextTransparency(uiSettings.textTransparency),
+          label:"Text Opacity",
+          current:normalizeTextOpacity(uiSettings.textOpacity == null ? uiSettings.textTransparency : uiSettings.textOpacity),
           meta:{min:0, max:1, step:0.01},
           onCommit: async function(value){
-            uiSettings.textTransparency = normalizeTextTransparency(value);
+            uiSettings.textOpacity = normalizeTextOpacity(value);
+            uiSettings.textTransparency = uiSettings.textOpacity;
             saveUiSettings();
             if(typeof applyUiTuningCss === "function") applyUiTuningCss();
             if(typeof scheduleLiquidGlassRender === "function") scheduleLiquidGlassRender();
             if(typeof updateGlassTextUnderColors === "function") updateGlassTextUnderColors();
           },
           onReturn: async function(){
-            await viewLibAdvancedCategory("text", false);
+            await viewLibAdvancedCategory("glass", false);
           }
         }, true);
         return true;
@@ -2599,14 +3458,10 @@ async function libDoSearch(engine, q){
       case "set_center_bounce_overshoot":
         return await setNumber("centerBounceOvershoot", "Center bounce overshoot", 0, 1.4);
       case "set_wheel_click_tilt_amount":
-        return await setNumber("wheelClickTiltAmount", "Wheel click tilt amount", 0, 1);
+        return await setNumber("wheelClickTiltAmount", "Tilt on click", 0, 1);
       case "set_wheel_tilt_ramp_duration":
         return await setNumber("wheelTiltRampDuration", "Wheel tilt ramp duration (ms)", 0, 1000);
       case "set_wheel_tilt_release_duration":
         return await setNumber("wheelTiltReleaseDuration", "Wheel tilt release duration (ms)", 0, 1200);
-      case "set_info_pill_dark_multiplier":
-        return await setNumber("infoPillDarkMultiplier", "Info pill dark multiplier", 0, 4);
-      case "set_info_pill_light_multiplier":
-        return await setNumber("infoPillLightMultiplier", "Info pill light multiplier", 0, 4);
     }
   }

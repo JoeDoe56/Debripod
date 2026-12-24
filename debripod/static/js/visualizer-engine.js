@@ -1,4 +1,4 @@
-var volBarTimer = null;
+﻿var volBarTimer = null;
 var seekMode = false;
 var seekChanged = false;
 var seekPreview = 0;
@@ -7,339 +7,482 @@ var seekIdleTimer = null;
 var visualizerEnabled = !!uiSettings.visualizer;
 var visualizerActive = false;
 var visualizerTrackKey = "";
-var visualizerSampleNonce = 0;
-var visualizerPresetName = normalizeVisualizerPreset(uiSettings.visualizerPreset);
 var visualizerFpsLock = normalizeVisualizerFpsLock(uiSettings.visualizerFpsLock);
-var visualizerAlbumBrightness = 0.5;
-var defaultTheme = {
-  accent: "rgba(10,132,255,.88)",
-  accentStrong: "rgba(10,132,255,1)",
-  accentSoft: "rgba(10,132,255,.18)",
-  accentOutline: "rgba(10,132,255,.42)",
-  accentBar: "rgba(10,132,255,.92)",
-  accentGlow: "rgba(10,132,255,.36)",
-  visualizerA: "rgba(10,132,255,.42)",
-  visualizerB: "rgba(94,92,230,.30)",
-  visualizerC: "rgba(255,69,58,.18)"
-};
-
-var defaultVisualizerPalette = [
-  {r:10,g:132,b:255},
-  {r:94,g:92,b:230},
-  {r:255,g:69,b:58},
-  {r:48,g:209,b:88},
-  {r:255,g:159,b:10},
-  {r:191,g:90,b:242},
-  {r:0,g:199,b:190},
-  {r:255,g:55,b:95},
-  {r:100,g:210,b:255},
-  {r:255,g:214,b:10},
-  {r:50,g:173,b:230},
-  {r:175,g:82,b:222},
-  {r:52,g:199,b:89},
-  {r:255,g:149,b:0},
-  {r:125,g:122,b:255},
-  {r:90,g:200,b:250}
-];
-var MAX_VISUALIZER_PALETTE_COLORS = 16;
-var visualizerPaletteCache = new Map();
-var visualizerPalette = defaultVisualizerPalette.slice();
-var visualizerTargetPalette = defaultVisualizerPalette.slice();
-var currentVisualizerPalette = null;
-var selectedTextContrastMix = {low: 0.18, mid: 0.42, high: 0.40};
-var selectedContrastRgb = {r:255,g:255,b:255};
-var selectedPillContrastRgb = {r:255,g:255,b:255};
-var selectedContrastAppliedRgb = null;
-var selectedPillContrastAppliedRgb = null;
-var selectedRenderContrastAppliedRgb = null;
-var selectedPillRenderContrastAppliedRgb = null;
-var selectedPillEdgeApplied = "";
-var visualizerPaletteRevision = 0;
-var visualizerLastTextureSignature = "";
-var visualizerLastPaletteRolesSignature = "";
-var visualizerLastVisibleRendererSignature = "";
-var visualizerLastSelectedRowSignature = "";
-var visualizerPaletteDbPromise = null;
-var visualizerAudioCtx = null;
-var visualizerAnalyser = null;
-var visualizerData = null;
-var visualizerSources = new WeakMap();
 var visualizerFrameHandle = 0;
 var visualizerFrameTimer = 0;
 var visualizerLastFrameTs = 0;
 var visualizerEnergy = 0;
+var visualizerBeatPulse = 0;
 var visualizerBass = 0;
 var visualizerMid = 0;
 var visualizerTreble = 0;
-var visualizerBands = [0, 0, 0, 0, 0, 0, 0];
-var visualizerBpm = 120;
-var visualizerBeatPulse = 0;
-var visualizerBeatLastTs = 0;
-var visualizerBeatEnergyAvg = 0;
-var visualizerBeatIntervals = [];
-var visualizerCanvasDpr = 0;
+var visualizerBands = new Float32Array(9);
+var visualizerActiveBands = [true, true, true, true, true, true, true, true, true];
+var visualizerBandCenters = new Float32Array(9);
+var visualizerBandWidths = new Float32Array(9);
 var visualizerCanvasW = 0;
 var visualizerCanvasH = 0;
+var visualizerCanvasCssW = 0;
+var visualizerCanvasCssH = 0;
+var visualizerCanvasDpr = 1;
 var visualizerGl = null;
 var visualizerProgram = null;
-var visualizerCopyProgram = null;
 var visualizerBuffer = null;
-var visualizerTexture = null;
-var visualizerFramebuffer = null;
+var visualizerArtTexture = null;
+var visualizerPreviousArtTexture = null;
+var visualizerUploadedPreviousArtKey = "";
 var visualizerUniforms = null;
-var visualizerBandUniformData = new Float32Array(7);
-var visualizerPaletteUniformData = new Float32Array(MAX_VISUALIZER_PALETTE_COLORS * 3);
 var visualizerWebglUnavailable = false;
-var visualizerVideoSampleCanvas = null;
-var visualizerVideoSampleCtx = null;
-var visualizerVideoSampleLastTs = 0;
-var visualizerArtBounds = null;
-var visualizerArtBoundsLastTs = 0;
+var visualizerUploadedArtKey = "";
+var visualizerArtUploadCount = 0;
+var visualizerFade = 0;
+var visualizerFadeTarget = 0;
+var visualizerTransportWasActive = false;
+var visualizerNeedsBlackFrame = true;
+var visualizerContrastState = "";
 var visualizerAnalysisNonce = 0;
 var visualizerAnalysisRetryTimer = 0;
-var visualizerVideoPaletteFrame = -1;
-var visualizerVideoPaletteKey = "";
+var visualizerArtFieldNonce = 0;
+var visualizerArtRetryTimer = 0;
+var visualizerArtField = {
+  key: "", loading: false, loaded: false, image: null, url: "", artIdentity: "", algorithmVersion: 0,
+  usefulLumaLow: 0, usefulLumaHigh: 1, source: "idle"
+};
+var visualizerRotationOffset = 0;
+var visualizerRotationStartProgress = 0;
+var visualizerFrozenAngle = Math.PI;
+var visualizerTrackTransition = {active:false, pendingFinish:false, pendingSince:0, waitingForArt:false, startedAt:0, progress:1, fromCover:"", toCover:"", sameCover:false};
+var visualizerArtTransition = {active:false, progress:1, fromImage:null, fromKey:"", toKey:"", fromAngle:Math.PI, toAngle:Math.PI, startedAt:0};
+var VISUALIZER_BAND_LUMA_MIN = 0.06;
+var VISUALIZER_BAND_LUMA_MAX = 0.94;
 var visualizerAnalysisState = {
-  key: "",
-  loaded: false,
-  loading: false,
-  stale: false,
-  rate: 30,
-  stride: 9,
-  bandCount: 7,
-  frameCount: 0,
-  bytes: null,
-  rootId: "",
-  rel: "",
-  source: "",
-  mediaKind: "",
-  videoPaletteFrames: null,
-  videoPalettePending: false
+  key: "", loaded: false, loading: false, stale: false, rate: 30, stride: 11, bandCount: 9,
+  frameCount: 0, bytes: null, rootId: "", rel: "", source: "idle", mediaKind: "", activeBands: visualizerActiveBands
 };
 
-var VISUALIZER_RENDER_CONFIG = {
-  dpr: 0.74,
-  interval: 17,
-  bassFields: 2,
-  midFields: 2,
-  trebleFields: 2,
-  speed: 0.72,
-  alpha: 0.72,
-  bright: 1.0,
-  coverage: 1.0,
-  density: 0.35
-};
+function clamp01(n){
+  var value = Number(n || 0);
+  return Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
+}
 
-function currentVisualizerRenderConfig(ts){
-  return VISUALIZER_RENDER_CONFIG;
+function clampByte(n){
+  return Math.max(0, Math.min(255, Math.round(Number(n || 0)) || 0));
+}
+
+function visualizerBandLumaEligibility(luma, usefulLow = 0.1, usefulHigh = 0.9){
+  var value = clamp01(luma);
+  var darkEnd = Math.min(0.1, Math.max(0.005, clamp01(usefulLow)));
+  var lightStart = Math.max(0.9, Math.min(0.995, clamp01(usefulHigh)));
+  var risePosition = clamp01((value - darkEnd * 0.4) / (darkEnd * 0.6));
+  var fallPosition = clamp01((value - lightStart) / ((1 - lightStart) * 0.6));
+  var rise = risePosition * risePosition * (3 - 2 * risePosition);
+  var fall = 1 - fallPosition * fallPosition * (3 - 2 * fallPosition);
+  return Math.max(0, Math.min(1, rise * fall));
+}
+
+function visualizerReactiveSourcePixel(rgb, opacity, fade){
+  var source = Array.isArray(rgb) ? rgb : [0, 0, 0];
+  var alpha = clamp01(opacity) * clamp01(fade);
+  // LiquidGL samples the visualizer after its opaque-black canvas clear. Keep
+  // that composited source opaque so a fade changes the sampled color, not the
+  // glass layer's coverage.
+  return {
+    r: clamp01(Number(source[0] || 0)) * alpha,
+    g: clamp01(Number(source[1] || 0)) * alpha,
+    b: clamp01(Number(source[2] || 0)) * alpha,
+    a: 1
+  };
 }
 
 function currentVisualizerMediaElement(){
-  try{
-    if(isVideoActive && isVideoActive() && npVideo) return npVideo;
-  }catch(e){}
-  try{
-    if(activeAudio && activeAudio.src) return activeAudio;
-  }catch(e){}
+  try{ if(isVideoActive && isVideoActive() && npVideo) return npVideo; }catch(e){}
+  try{ if(activeAudio && activeAudio.src) return activeAudio; }catch(e){}
   return null;
 }
 
-function ensureVisualizerAudioGraphFor(el){
+function currentVisualizerMediaKind(){
+  try{ return state && state.now && state.now.media ? String(state.now.media).toLowerCase() : ""; }catch(e){ return ""; }
+}
+
+function normalizeVisualizerArtLuma(value, usefulLow, usefulHigh){
+  var low = clamp01(usefulLow);
+  var high = Math.max(low + 0.08, clamp01(usefulHigh));
+  return clamp01((clamp01(value) - low) / (high - low));
+}
+
+function visualizerArtRotationOverscan(viewportWidth, viewportHeight){
+  var width = Math.max(1, Number(viewportWidth || 1));
+  var height = Math.max(1, Number(viewportHeight || 1));
+  return Math.hypot(width, height) / Math.max(width, height);
+}
+
+function visualizerBackingSize(viewportWidth, viewportHeight, devicePixelRatio){
+  var cssWidth = Math.max(1, Math.round(Number(viewportWidth || 1)));
+  var cssHeight = Math.max(1, Math.round(Number(viewportHeight || 1)));
+  var dpr = Math.max(1, Math.min(2, Number(devicePixelRatio || 1)));
+  return {cssWidth:cssWidth, cssHeight:cssHeight, width:Math.max(1, Math.round(cssWidth * dpr)), height:Math.max(1, Math.round(cssHeight * dpr)), dpr:dpr};
+}
+
+function visualizerTextureUsesMipmaps(width, height){
+  return Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0 &&
+    (width & (width - 1)) === 0 && (height & (height - 1)) === 0;
+}
+
+function visualizerArtUrlWithCacheBust(url, field){
+  var source = String(url || "");
+  if(!source) return "";
+  var meta = field || {};
+  var version = [meta.cache_key, meta.art_identity, meta.algorithm_version, meta.width, meta.height]
+    .map(value=>String(value == null ? "" : value).trim())
+    .filter(Boolean)
+    .join(":");
+  if(!version) return source;
+  var hashIndex = source.indexOf("#");
+  var base = hashIndex >= 0 ? source.slice(0, hashIndex) : source;
+  var hash = hashIndex >= 0 ? source.slice(hashIndex) : "";
+  return base + (base.indexOf("?") >= 0 ? "&" : "?") + "dp_art=" + encodeURIComponent(version) + hash;
+}
+
+function rotatedVisualizerArtUv(u, v, angle, viewportWidth, viewportHeight){
+  var width = Math.max(1, Number(viewportWidth || 1));
+  var height = Math.max(1, Number(viewportHeight || 1));
+  var side = Math.hypot(width, height);
+  var x = (clamp01(u) - 0.5) * width;
+  var y = (clamp01(v) - 0.5) * height;
+  var cosine = Math.cos(Number(angle || 0));
+  var sine = Math.sin(Number(angle || 0));
+  return {u:clamp01(((cosine * x) + (sine * y)) / side + 0.5), v:clamp01(((-sine * x) + (cosine * y)) / side + 0.5)};
+}
+
+function visualizerRotationForProgress(progress01){
+  var rotations = arguments.length > 1 ? normalizeVisualizerRotationsPerTrack(arguments[1]) : 3;
+  return Math.PI + (2 * Math.PI * rotations * clamp01(progress01));
+}
+
+function normalizeVisualizerRotationsPerTrack(value){
+  var n = Number(value);
+  return Number.isFinite(n) ? Math.max(1, Math.min(12, Math.round(n))) : 3;
+}
+
+function currentVisualizerRotationCount(){
+  try{ return normalizeVisualizerRotationsPerTrack(uiSettings && uiSettings.visualizerRotationsPerTrack); }catch(e){ return 3; }
+}
+
+function visualizerCoverKey(value){
+  var text = String(value || "").trim();
+  if(!text) return "";
+  // Preserve query parameters that identify artwork (root_id/rel).
+  return text.replace(/#.*$/, "").replace(/([?&])dp_art=[^&]*&?/, "$1").replace(/[?&]$/, "").replace(/\\/g, "/");
+}
+
+function visualizerProgress01(media){
   try{
-    if(!el || !(window.AudioContext || window.webkitAudioContext)) return false;
-    if(!visualizerAudioCtx){
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      visualizerAudioCtx = new Ctx();
-    }
-    if(!visualizerAnalyser){
-      visualizerAnalyser = visualizerAudioCtx.createAnalyser();
-      visualizerAnalyser.fftSize = 256;
-      visualizerAnalyser.smoothingTimeConstant = 0.62;
-      visualizerData = new Uint8Array(visualizerAnalyser.frequencyBinCount);
-    }
-    if(!visualizerSources.has(el)){
-      const srcNode = visualizerAudioCtx.createMediaElementSource(el);
-      srcNode.connect(visualizerAnalyser);
-      visualizerAnalyser.connect(visualizerAudioCtx.destination);
-      visualizerSources.set(el, srcNode);
-    }
-    if(visualizerAudioCtx.state === "suspended"){
-      try{ visualizerAudioCtx.resume(); }catch(e){}
-    }
-    return true;
-  }catch(e){
-    return false;
+    var duration = Number(media && media.duration || 0);
+    if(!Number.isFinite(duration) || duration <= 0) return null;
+    var transport = typeof window !== "undefined" && window.DebriPod && window.DebriPod.playbackTransport;
+    var time = transport && typeof transport.visualizerTime === "function" ? transport.visualizerTime(media) : Number(media.currentTime || 0);
+    return clamp01(time / duration);
+  }catch(e){ return null; }
+}
+
+function currentVisualizerAngle(){
+  if(visualizerTrackTransition.active) return visualizerFrozenAngle;
+  var progress = visualizerProgress01(currentVisualizerMediaElement());
+  return progress === null ? visualizerFrozenAngle : visualizerRotationForProgress(clamp01((progress - visualizerRotationStartProgress) / Math.max(0.000001, 1 - visualizerRotationStartProgress)), currentVisualizerRotationCount()) + visualizerRotationOffset;
+}
+
+function beginVisualizerTrackTransition(previousCover){
+  if(!visualizerTrackTransition.active){
+    visualizerFrozenAngle = currentVisualizerAngle();
+    visualizerTrackTransition = {
+      active:true,
+      pendingFinish:false,
+      pendingSince:0,
+      waitingForArt:false,
+      artReady:false,
+      resolvedSameCover:null,
+      startedAt:(typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now(),
+      progress:0,
+      fromCover:visualizerCoverKey(previousCover || (state && state.nowMeta && state.nowMeta.art)),
+      toCover:"",
+      sameCover:false
+    };
+  }
+  scheduleVisualizerFrame(0);
+}
+
+function finishVisualizerTrackTransition(nextCover){
+  if(!visualizerTrackTransition.active) return;
+  var nextKey = visualizerCoverKey(nextCover);
+  var sameCover = visualizerTrackTransition.resolvedSameCover != null ? visualizerTrackTransition.resolvedSameCover : !!(visualizerTrackTransition.fromCover && nextKey && visualizerTrackTransition.fromCover === nextKey);
+  visualizerTrackTransition.toCover = nextKey;
+  visualizerTrackTransition.sameCover = sameCover;
+  visualizerTrackTransition.waitingForArt = !sameCover && !visualizerTrackTransition.artReady;
+  visualizerTrackTransition.pendingFinish = true;
+  visualizerTrackTransition.pendingSince = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+  scheduleVisualizerFrame(0);
+}
+
+function cancelVisualizerTrackTransition(){
+  if(!visualizerTrackTransition.active) return;
+  visualizerRotationStartProgress = visualizerProgress01(currentVisualizerMediaElement()) || 0;
+  visualizerRotationOffset = visualizerFrozenAngle - Math.PI;
+  visualizerTrackTransition.active = false;
+  visualizerTrackTransition.pendingFinish = false;
+  visualizerTrackTransition.progress = 1;
+  scheduleVisualizerFrame(0);
+}
+
+function updateVisualizerTrackTransition(now){
+  if(!visualizerTrackTransition.active) return;
+  var started = Number(visualizerTrackTransition.startedAt || now || 0);
+  visualizerTrackTransition.progress = clamp01((Number(now || 0) - started) / 260);
+  if(!visualizerTrackTransition.pendingFinish) return;
+  var media = currentVisualizerMediaElement();
+  var playing = !!(media && !media.paused && !media.ended);
+  var artReady = !visualizerTrackTransition.waitingForArt && (!visualizerArtTransition.active || visualizerArtTransition.progress >= 1);
+  if(playing && (visualizerTrackTransition.sameCover || artReady)){
+    visualizerRotationStartProgress = visualizerProgress01(media) || 0;
+    if(visualizerTrackTransition.sameCover) visualizerRotationOffset = visualizerFrozenAngle - Math.PI;
+    else visualizerRotationOffset = 0;
+    visualizerTrackTransition.active = false;
+    visualizerTrackTransition.pendingFinish = false;
+    visualizerTrackTransition.progress = 1;
   }
 }
 
-function clamp01(n){
-  var v = Number(n || 0);
-  return Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+function normalizeActiveBands(value, bandCount){
+  var count = Math.max(1, Math.min(9, Number(bandCount || 9)));
+  var raw = Array.isArray(value) ? value : [];
+  var active = Array.from({length:9}, (_unused, index)=> index < count && (raw.length ? raw[index] !== false : true));
+  if(!active.some(Boolean)) active = Array.from({length:9}, (_unused, index)=> index < count);
+  return active;
 }
 
-function currentVisualizerPreset(){
-  return VISUALIZER_PRESETS[normalizeVisualizerPreset(visualizerPresetName)] || VISUALIZER_PRESETS.album;
+function buildVisualizerBandLumaMap(activeBands){
+  var active = normalizeActiveBands(activeBands, 9);
+  var ordered = active.map((on, index)=> on ? index : -1).filter(index=>index >= 0);
+  var centers = Array.from({length:9}, ()=>-2);
+  var widths = Array.from({length:9}, ()=>0.0001);
+  if(ordered.length === 1){
+    centers[ordered[0]] = 0.5;
+    widths[ordered[0]] = 1.0;
+  }else{
+    var width = 1 / Math.max(1, ordered.length - 1);
+    ordered.forEach((band, orderedIndex)=>{
+      centers[band] = orderedIndex / (ordered.length - 1);
+      widths[band] = width;
+    });
+  }
+  return {activeBands:active, centers:centers, widths:widths};
 }
 
-function visualizerPresetLabel(name){
-  var preset = VISUALIZER_PRESETS[normalizeVisualizerPreset(name)];
-  return preset ? preset.label : "Orbit";
+function applyVisualizerBandLumaMap(activeBands){
+  var mapping = buildVisualizerBandLumaMap(activeBands);
+  visualizerActiveBands = mapping.activeBands;
+  visualizerBandCenters = new Float32Array(mapping.centers);
+  visualizerBandWidths = new Float32Array(mapping.widths);
+  return mapping;
 }
 
-function foldedBpmFromInterval(ms){
-  var bpm = 60000 / Math.max(1, Number(ms || 0));
-  while(bpm < 72) bpm *= 2;
-  while(bpm > 168) bpm /= 2;
-  return Math.max(72, Math.min(168, bpm));
+function visualizerBandWeightsAtLuma(luma, mapping){
+  var field = mapping || buildVisualizerBandLumaMap(visualizerActiveBands);
+  var position = clamp01(luma);
+  var weights = Array.from({length:9}, (_unused, index)=>{
+    if(!field.activeBands[index]) return 0;
+    return Math.max(0, 1 - Math.abs(position - field.centers[index]) / Math.max(0.0001, field.widths[index]));
+  });
+  var total = weights.reduce((sum, weight)=>sum + weight, 0);
+  if(total <= 0){
+    var nearest = field.activeBands.map((on, index)=>on ? Math.abs(position - field.centers[index]) : Infinity);
+    var index = nearest.indexOf(Math.min.apply(Math, nearest));
+    if(index >= 0) weights[index] = 1;
+    total = 1;
+  }
+  return weights.map(weight=>weight / total);
 }
 
-function updateVisualizerTempo(nowTs, bassLevel, energyLevel){
+function visualizerResponseForLuma(luma, bands, mapping){
+  var weights = visualizerBandWeightsAtLuma(luma, mapping);
+  var source = bands || visualizerBands;
+  return clamp01(weights.reduce((sum, weight, index)=>sum + weight * clamp01(source[index]), 0));
+}
+
+function visualizerResponseChannels(frequency, energy, beat, settings){
+  var cfg = settings || {};
+  var response = (kind, channel)=> Number((cfg[kind] || {})[channel] || 0);
+  var signal = {frequency:clamp01(frequency), energy:clamp01(energy), beat:clamp01(beat)};
+  var valueFor = (channel, base, minimum, maximum)=>{
+    var value = base + signal.frequency * response("frequency", channel) + signal.energy * response("energy", channel) + signal.beat * response("beat", channel);
+    return Math.max(minimum, Math.min(maximum, value));
+  };
+  return {brightness:valueFor("brightness", 1, 0, 4), opacity:valueFor("opacity", 0.78, 0, 1), saturation:valueFor("saturation", 1, 0, 3), contrast:valueFor("contrast", 1, 0, 3)};
+}
+
+function currentVisualizerResponseSettings(){
+  return {frequency:uiSettings.visualizerFrequencyResponse || {}, energy:uiSettings.visualizerEnergyResponse || {}, beat:uiSettings.visualizerBeatResponse || {}};
+}
+
+function currentVisualizerBrightnessCap(){
+  return clamp01(normalizeVisualizerMaxBrightnessPct(uiSettings.visualizerMaxBrightnessPct) / 100);
+}
+
+function visualizerShouldSchedule(fade, target, needsBlackFrame){
+  return Number(fade || 0) > 0.002 || Number(target || 0) > 0 || !!needsBlackFrame;
+}
+
+function resetVisualizerArtField(reason){
+  // Missing metadata during a handoff is not an instruction to blank glass.
+  if(visualizerTrackTransition.active && visualizerArtField.loaded && visualizerArtField.image) return;
+  visualizerArtFieldNonce += 1;
+  try{ if(visualizerArtRetryTimer) clearTimeout(visualizerArtRetryTimer); }catch(e){}
+  visualizerArtRetryTimer = 0;
+  visualizerArtField = {key:"", loading:false, loaded:false, image:null, url:"", artIdentity:"", algorithmVersion:0, usefulLumaLow:0, usefulLumaHigh:1, source:String(reason || "idle")};
+  visualizerUploadedArtKey = "";
+  visualizerNeedsBlackFrame = true;
+}
+
+function scheduleVisualizerArtRetry(rootId, rel, attempt){
   try{
-    const now = Number(nowTs || performance.now() || 0);
-    const energy = clamp01((Number(bassLevel || 0) * 0.72) + (Number(energyLevel || 0) * 0.28));
-    visualizerBeatEnergyAvg = visualizerBeatEnergyAvg ? (visualizerBeatEnergyAvg * 0.965 + energy * 0.035) : energy;
-    visualizerBeatPulse *= 0.86;
-    const threshold = Math.max(0.18, visualizerBeatEnergyAvg * 1.34 + 0.055);
-    const since = visualizerBeatLastTs ? now - visualizerBeatLastTs : 9999;
-    if(energy > threshold && since > 260){
-      visualizerBeatPulse = Math.min(1, 0.58 + energy * 0.55);
-      if(since < 1500){
-        visualizerBeatIntervals.push(since);
-        if(visualizerBeatIntervals.length > 10) visualizerBeatIntervals.shift();
-        const bpms = visualizerBeatIntervals.map(foldedBpmFromInterval).filter(v=>Number.isFinite(v));
-        if(bpms.length){
-          bpms.sort((a,b)=>a-b);
-          const median = bpms[Math.floor(bpms.length / 2)];
-          visualizerBpm = visualizerBpm + (median - visualizerBpm) * 0.18;
-        }
-      }
-      visualizerBeatLastTs = now;
-    }else if(since > 2600 && visualizerBpm !== 120){
-      visualizerBpm = visualizerBpm + (120 - visualizerBpm) * 0.01;
-    }
+    if(visualizerArtRetryTimer) return;
+    var nextAttempt = Math.max(1, Number(attempt || 0) + 1);
+    if(nextAttempt > 10) return;
+    visualizerArtRetryTimer = setTimeout(()=>{
+      visualizerArtRetryTimer = 0;
+      loadVisualizerArtFieldForTrack(rootId, rel, {retryAttempt:nextAttempt});
+    }, Math.min(15000, 1200 + nextAttempt * 900));
   }catch(e){}
 }
 
-function visualizerMotionTime(ts){
-  var preset = currentVisualizerPreset();
-  var bpmRate = Math.max(0.55, Math.min(1.65, Number(visualizerBpm || 120) / 120));
-  return Number(ts || 0) * 0.001 * bpmRate * (Number(preset.motion || 1));
-}
-
-function resetVisualizerTempo(){
-  visualizerBpm = 120;
-  visualizerBeatPulse = 0;
-  visualizerBeatLastTs = 0;
-  visualizerBeatEnergyAvg = 0;
-  visualizerBeatIntervals = [];
-  visualizerBands = [0, 0, 0, 0, 0, 0, 0];
+function loadVisualizerArtFieldForTrack(rootId, rel, options){
+  try{
+    var opts = options || {};
+    var rid = String(rootId || "");
+    var rp = String(rel || "");
+    if(!rid || !rp || typeof apiGet !== "function"){
+      resetVisualizerArtField("uncached idle");
+      return;
+    }
+    var key = rid + "\n" + rp;
+    if(visualizerArtField.key && visualizerArtField.key !== key && visualizerArtRetryTimer){
+      try{ clearTimeout(visualizerArtRetryTimer); }catch(e){}
+      visualizerArtRetryTimer = 0;
+    }
+    if(visualizerArtField.key === key && (visualizerArtField.loaded || visualizerArtField.loading || visualizerArtRetryTimer) && !opts.retryAttempt) return;
+    var nonce = ++visualizerArtFieldNonce;
+    // Keep the outgoing artwork alive while the next field warms and loads.
+    // Clearing this object during an ended-event handoff made the WebGL
+    // surface fade to its black clear color for a frame or two.
+    var previousField = visualizerArtField && visualizerArtField.loaded && visualizerArtField.image ? visualizerArtField : null;
+    if(previousField){
+      visualizerArtField = Object.assign({}, previousField, {key:key, loading:true, source:"transition-loading"});
+    }else{
+      visualizerArtField = {key:key, loading:true, loaded:false, image:null, url:"", artIdentity:"", algorithmVersion:0, usefulLumaLow:0, usefulLumaHigh:1, source:"loading"};
+    }
+    apiGet("/api/library/visualizer-art?root_id=" + encodeURIComponent(rid) + "&rel=" + encodeURIComponent(rp), {networkOnly:true, cache:"no-store", abortKey:"visualizer-art"})
+      .then((res)=>{
+        if(nonce !== visualizerArtFieldNonce) return;
+        var field = res && res.visualizer_art;
+        if(!field || !field.url){
+          visualizerArtField.loading = false;
+          visualizerArtField.source = "warming";
+          scheduleVisualizerArtRetry(rid, rp, opts.retryAttempt || 0);
+          return;
+        }
+        var image = new Image();
+        image.onload = ()=>{
+          if(nonce !== visualizerArtFieldNonce) return;
+          var fromKey = visualizerArtField && visualizerArtField.loaded ? String(visualizerArtField.artIdentity || "") + ":" + String(visualizerArtField.algorithmVersion || 0) : "";
+          var toKey = String(field.art_identity || field.cache_key || "") + ":" + String(field.algorithm_version || 0);
+          if(fromKey && fromKey !== toKey){
+            var frozenAngle = currentVisualizerAngle();
+            visualizerArtTransition = {active:true, progress:0, fromImage:visualizerArtField.image, fromKey:fromKey, toKey:toKey, fromAngle:frozenAngle, toAngle:Math.PI, startedAt:(typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now()};
+          }
+          if(visualizerTrackTransition.active){
+            visualizerTrackTransition.waitingForArt = false;
+            visualizerTrackTransition.artReady = true;
+            visualizerTrackTransition.resolvedSameCover = !!fromKey && fromKey === toKey;
+            visualizerTrackTransition.sameCover = visualizerTrackTransition.resolvedSameCover;
+          }
+          visualizerArtField = {
+            key:key, loading:false, loaded:true, image:image, url:visualizerArtUrlWithCacheBust(field.url, field), artIdentity:String(field.art_identity || field.cache_key || ""),
+            algorithmVersion:Number(field.algorithm_version || 0), usefulLumaLow:clamp01(field.useful_luma_low),
+            usefulLumaHigh:Math.max(clamp01(field.useful_luma_low) + 0.08, clamp01(field.useful_luma_high)), source:"art-cache"
+          };
+          visualizerUploadedArtKey = "";
+          // The new texture is uploaded on the next frame; leave the old
+          // source available to LiquidGL throughout the handoff.
+          visualizerNeedsBlackFrame = false;
+          scheduleVisualizerFrame(0);
+        };
+        image.onerror = ()=>{
+          if(nonce !== visualizerArtFieldNonce) return;
+          visualizerArtField.loading = false;
+          visualizerArtField.source = "unavailable";
+          scheduleVisualizerArtRetry(rid, rp, opts.retryAttempt || 0);
+        };
+        image.src = visualizerArtUrlWithCacheBust(field.url, field);
+      })
+      .catch(()=>{
+        if(nonce !== visualizerArtFieldNonce) return;
+        visualizerArtField.loading = false;
+        visualizerArtField.source = "unavailable";
+        scheduleVisualizerArtRetry(rid, rp, opts.retryAttempt || 0);
+      });
+  }catch(e){ resetVisualizerArtField("art error"); }
 }
 
 function resetVisualizerAnalysis(reason){
   visualizerAnalysisNonce += 1;
   try{ if(visualizerAnalysisRetryTimer) clearTimeout(visualizerAnalysisRetryTimer); }catch(e){}
   visualizerAnalysisRetryTimer = 0;
-  visualizerVideoPaletteFrame = -1;
-  visualizerVideoPaletteKey = "";
-  visualizerAnalysisState = {
-    key: "",
-    loaded: false,
-    loading: false,
-    stale: false,
-    rate: 30,
-    stride: 9,
-    bandCount: 7,
-    frameCount: 0,
-    bytes: null,
-    rootId: "",
-    rel: "",
-    source: String(reason || ""),
-    mediaKind: "",
-    videoPaletteFrames: null,
-    videoPalettePending: false
-  };
-}
-
-function currentVisualizerMediaKind(){
-  try{
-    return state && state.now && state.now.media ? String(state.now.media || "").toLowerCase() : "";
-  }catch(e){
-    return "";
-  }
-}
-
-function scheduleVisualizerAnalysisRetry(rootId, rel, mediaKind, attempt){
-  try{
-    if(String(mediaKind || "").toLowerCase() !== "video") return;
-    if(visualizerAnalysisRetryTimer) return;
-    const nextAttempt = Math.max(1, Number(attempt || 0) + 1);
-    if(nextAttempt > 12) return;
-    visualizerAnalysisRetryTimer = setTimeout(()=>{
-      visualizerAnalysisRetryTimer = 0;
-      loadVisualizerAnalysisForTrack(rootId, rel, mediaKind, {retryAttempt: nextAttempt});
-    }, Math.min(15000, 1800 + nextAttempt * 900));
-  }catch(e){}
+  visualizerAnalysisState = {key:"", loaded:false, loading:false, stale:false, rate:30, stride:11, bandCount:9, frameCount:0, bytes:null, rootId:"", rel:"", source:String(reason || "idle"), mediaKind:"", activeBands:visualizerActiveBands};
+  if(String(reason || "").indexOf("idle") >= 0 || String(reason || "").indexOf("error") >= 0) resetVisualizerArtField(reason);
 }
 
 function bytesFromBase64(value){
   try{
-    const text = String(value || "");
+    var text = String(value || "");
     if(!text) return null;
-    const raw = atob(text);
-    const out = new Uint8Array(raw.length);
-    for(let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i) & 255;
-    return out;
-  }catch(e){
-    return null;
-  }
+    var raw = atob(text);
+    var bytes = new Uint8Array(raw.length);
+    for(var index = 0; index < raw.length; index++) bytes[index] = raw.charCodeAt(index) & 255;
+    return bytes;
+  }catch(e){ return null; }
+}
+
+function scheduleVisualizerAnalysisRetry(rootId, rel, mediaKind, attempt){
+  try{
+    if(visualizerAnalysisRetryTimer) return;
+    var nextAttempt = Math.max(1, Number(attempt || 0) + 1);
+    if(nextAttempt > 12) return;
+    visualizerAnalysisRetryTimer = setTimeout(()=>{
+      visualizerAnalysisRetryTimer = 0;
+      loadVisualizerAnalysisForTrack(rootId, rel, mediaKind, {retryAttempt:nextAttempt});
+    }, Math.min(15000, 1800 + nextAttempt * 900));
+  }catch(e){}
 }
 
 function applyVisualizerAnalysis(rootId, rel, analysis, nonce){
   try{
     if(nonce !== visualizerAnalysisNonce) return;
-    if(!analysis || typeof analysis !== "object"){
-      visualizerAnalysisState.loading = false;
-      visualizerAnalysisState.loaded = false;
-      visualizerAnalysisState.stale = true;
-      return;
-    }
-    const bytes = bytesFromBase64(analysis.feature_blob_b64 || "");
-    const metadata = analysis.metadata && typeof analysis.metadata === "object" ? analysis.metadata : {};
-    const bandCount = Math.max(1, Math.min(7, Number(analysis.band_count || 7)));
-    const stride = Math.max(bandCount + 2, Number(metadata.frame_stride || (bandCount + 2)));
-    const frameCount = Math.max(0, Number(analysis.frame_count || Math.floor((bytes ? bytes.length : 0) / stride)));
+    var bytes = analysis && bytesFromBase64(analysis.feature_blob_b64 || "");
+    var metadata = analysis && analysis.metadata && typeof analysis.metadata === "object" ? analysis.metadata : {};
+    var bandCount = Math.max(1, Math.min(9, Number(analysis && analysis.band_count || 9)));
+    var stride = Math.max(bandCount + 2, Number(metadata.frame_stride || (bandCount + 2)));
+    var frameCount = Math.max(0, Number(analysis && analysis.frame_count || Math.floor((bytes ? bytes.length : 0) / stride)));
     if(!bytes || !frameCount || bytes.length < stride){
       visualizerAnalysisState.loading = false;
       visualizerAnalysisState.loaded = false;
       visualizerAnalysisState.stale = true;
       return;
     }
-    visualizerAnalysisState = {
-      key: String(analysis.analysis_key || (rootId + ":" + rel)),
-      loaded: true,
-      loading: false,
-      stale: false,
-      rate: Math.max(1, Number(analysis.analysis_rate_hz || 30)),
-      stride: stride,
-      bandCount: bandCount,
-      frameCount: Math.min(frameCount, Math.floor(bytes.length / stride)),
-      bytes: bytes,
-      rootId: String(rootId || ""),
-      rel: String(rel || ""),
-      source: "sqlite",
-      mediaKind: String(metadata.media_kind || ""),
-      videoPaletteFrames: Array.isArray(metadata.video_palette_frames) ? metadata.video_palette_frames : null,
-      videoPalettePending: !!metadata.video_palette_pending
-    };
+    var activeBands = normalizeActiveBands(metadata.active_bands, bandCount);
+    applyVisualizerBandLumaMap(activeBands);
+    visualizerAnalysisState = {key:String(analysis.analysis_key || (rootId + ":" + rel)), loaded:true, loading:false, stale:false, rate:Math.max(1, Number(analysis.analysis_rate_hz || 30)), stride:stride, bandCount:bandCount, frameCount:Math.min(frameCount, Math.floor(bytes.length / stride)), bytes:bytes, rootId:String(rootId || ""), rel:String(rel || ""), source:"sqlite", mediaKind:String(metadata.media_kind || ""), activeBands:activeBands};
     try{ if(visualizerAnalysisRetryTimer) clearTimeout(visualizerAnalysisRetryTimer); }catch(e){}
     visualizerAnalysisRetryTimer = 0;
-    visualizerVideoPaletteFrame = -1;
-    visualizerVideoPaletteKey = "";
-    resetVisualizerTempo();
     scheduleVisualizerFrame(0);
-    if(visualizerAnalysisState.mediaKind === "video" && visualizerAnalysisState.videoPalettePending){
-      scheduleVisualizerAnalysisRetry(rootId, rel, "video", 0);
-    }
   }catch(e){
     visualizerAnalysisState.loading = false;
     visualizerAnalysisState.loaded = false;
@@ -348,144 +491,90 @@ function applyVisualizerAnalysis(rootId, rel, analysis, nonce){
 
 function loadVisualizerAnalysisForTrack(rootId, rel, mediaKind, options){
   try{
-    const opts = options || {};
-    try{ if(visualizerAnalysisRetryTimer && !opts.retryAttempt) clearTimeout(visualizerAnalysisRetryTimer); }catch(e){}
-    if(!opts.retryAttempt) visualizerAnalysisRetryTimer = 0;
-    const media = String(mediaKind || "audio").toLowerCase();
-    const rid = String(rootId || "");
-    const rp = String(rel || "");
+    var opts = options || {};
+    var media = String(mediaKind || "audio").toLowerCase();
+    var rid = String(rootId || "");
+    var rp = String(rel || "");
     if(opts.streamed || !rid || !rp || typeof apiGet !== "function"){
       resetVisualizerAnalysis(opts.streamed ? "streamed idle" : "uncached idle");
       visualizerAnalysisState.mediaKind = media;
       return;
     }
-    const key = rid + "\n" + rp;
-    if(visualizerAnalysisState.key === key && (visualizerAnalysisState.loaded || visualizerAnalysisState.loading) && !(opts.retryAttempt && visualizerAnalysisState.videoPalettePending)) return;
-    const nonce = ++visualizerAnalysisNonce;
-    visualizerAnalysisState = Object.assign({}, visualizerAnalysisState, {
-      key: key,
-      rootId: rid,
-      rel: rp,
-      loaded: false,
-      loading: true,
-      stale: false,
-      source: "loading"
-    });
+    loadVisualizerArtFieldForTrack(rid, rp, opts);
+    var key = rid + "\n" + rp;
+    if(visualizerAnalysisState.key === key && (visualizerAnalysisState.loaded || visualizerAnalysisState.loading) && !opts.retryAttempt) return;
+    var nonce = ++visualizerAnalysisNonce;
+    visualizerAnalysisState = Object.assign({}, visualizerAnalysisState, {key:key, rootId:rid, rel:rp, loaded:false, loading:true, stale:false, source:"loading", mediaKind:media});
     apiGet("/api/library/analysis?root_id=" + encodeURIComponent(rid) + "&rel=" + encodeURIComponent(rp), {networkOnly:true, cache:"no-store", abortKey:"visualizer-analysis"})
       .then((res)=>{
-        try{
-          if(nonce !== visualizerAnalysisNonce) return;
-          if(!res || !res.analysis){
-            visualizerAnalysisState.loading = false;
-            visualizerAnalysisState.loaded = false;
-            visualizerAnalysisState.stale = true;
-            visualizerAnalysisState.source = media === "video" ? "idle" : "live";
-            visualizerAnalysisState.mediaKind = media;
-            scheduleVisualizerAnalysisRetry(rid, rp, media, opts.retryAttempt || 0);
-            return;
-          }
-          applyVisualizerAnalysis(rid, rp, res.analysis, nonce);
-        }catch(e){}
+        if(nonce !== visualizerAnalysisNonce) return;
+        if(!res || !res.analysis){
+          visualizerAnalysisState.loading = false;
+          visualizerAnalysisState.loaded = false;
+          visualizerAnalysisState.stale = true;
+          visualizerAnalysisState.source = "live";
+          scheduleVisualizerAnalysisRetry(rid, rp, media, opts.retryAttempt || 0);
+          return;
+        }
+        applyVisualizerAnalysis(rid, rp, res.analysis, nonce);
       })
       .catch(()=>{
         if(nonce !== visualizerAnalysisNonce) return;
         visualizerAnalysisState.loading = false;
         visualizerAnalysisState.loaded = false;
         visualizerAnalysisState.stale = true;
-        visualizerAnalysisState.source = media === "video" ? "idle" : "live";
-        visualizerAnalysisState.mediaKind = media;
+        visualizerAnalysisState.source = "live";
         scheduleVisualizerAnalysisRetry(rid, rp, media, opts.retryAttempt || 0);
       });
-  }catch(e){
-    resetVisualizerAnalysis("analysis error");
-  }
+  }catch(e){ resetVisualizerAnalysis("analysis error"); }
 }
 
-function applyCachedVideoPaletteForFrame(analysis, frameIndex){
+function sampleCachedVisualizerAnalysis(media){
   try{
-    const frames = analysis && Array.isArray(analysis.videoPaletteFrames) ? analysis.videoPaletteFrames : null;
-    if(!frames || !frames.length) return;
-    const idx = Math.max(0, Math.floor(Number(frameIndex || 0)));
-    const key = String(analysis.key || "") + ":" + idx;
-    if(key === visualizerVideoPaletteKey) return;
-    let lo = 0;
-    let hi = frames.length - 1;
-    let best = frames[0];
-    while(lo <= hi){
-      const mid = (lo + hi) >> 1;
-      const row = frames[mid] || [];
-      const fi = Number(row[0] || 0);
-      if(fi <= idx){
-        best = row;
-        lo = mid + 1;
-      }else{
-        hi = mid - 1;
-      }
-    }
-    const bestFrame = Number(best && best[0]);
-    if(bestFrame === visualizerVideoPaletteFrame) return;
-    const hexColors = best && Array.isArray(best[1]) ? best[1] : [];
-    const colors = hexColors.map(c=>rgbFromHex(c, null)).filter(Boolean);
-    if(!colors.length) return;
-    visualizerVideoPaletteFrame = bestFrame;
-    visualizerVideoPaletteKey = key;
-    setVisualizerPalette(colors);
-    visualizerPalette = visualizerTargetPalette.map(c=>({r:c.r, g:c.g, b:c.b}));
-  }catch(e){}
+    var analysis = visualizerAnalysisState;
+    if(!analysis.loaded || !analysis.bytes || !analysis.frameCount || !media) return null;
+    var gapless = typeof gaplessPlaybackSnapshot === "function" ? gaplessPlaybackSnapshot() : null;
+    var mediaTime = gapless && gapless.duration > 0 ? Number(gapless.position || 0) : Number(media.currentTime || 0);
+    var position = Math.max(0, Math.min(analysis.frameCount - 1, mediaTime * analysis.rate));
+    var firstFrame = Math.floor(position);
+    var secondFrame = Math.min(analysis.frameCount - 1, firstFrame + 1);
+    var fraction = position - firstFrame;
+    var firstOffset = firstFrame * analysis.stride;
+    var secondOffset = secondFrame * analysis.stride;
+    var rawBands = Array.from({length:9}, (_unused, index)=>{
+      if(index >= analysis.bandCount) return 0;
+      var first = Number(analysis.bytes[firstOffset + index] || 0) / 255;
+      var second = Number(analysis.bytes[secondOffset + index] || 0) / 255;
+      return first + (second - first) * fraction;
+    });
+    var energyIndex = analysis.bandCount;
+    var beatIndex = analysis.bandCount + 1;
+    var firstEnergy = Number(analysis.bytes[firstOffset + energyIndex] || 0) / 255;
+    var secondEnergy = Number(analysis.bytes[secondOffset + energyIndex] || 0) / 255;
+    var firstBeat = Number(analysis.bytes[firstOffset + beatIndex] || 0) / 255;
+    var secondBeat = Number(analysis.bytes[secondOffset + beatIndex] || 0) / 255;
+    return {bands:rawBands, energy:clamp01(firstEnergy + (secondEnergy - firstEnergy) * fraction), beat:clamp01(firstBeat + (secondBeat - firstBeat) * fraction), activeBands:analysis.activeBands};
+  }catch(e){ return null; }
 }
 
-function sampleCachedVisualizerAnalysis(el){
+function liveVisualizerFeatures(media){
   try{
-    const analysis = visualizerAnalysisState;
-    if(!analysis || !analysis.loaded || !analysis.bytes || !analysis.frameCount || !el) return null;
-    const rate = Math.max(1, Number(analysis.rate || 30));
-    const stride = Math.max(1, Number(analysis.stride || 9));
-    const count = Math.max(1, Number(analysis.frameCount || 0));
-    const time = Math.max(0, Number(el.currentTime || 0));
-    const pos = Math.max(0, Math.min(count - 1, time * rate));
-    const i0 = Math.floor(pos);
-    const i1 = Math.min(count - 1, i0 + 1);
-    const frac = pos - i0;
-    const off0 = i0 * stride;
-    const off1 = i1 * stride;
-    const bytes = analysis.bytes;
-    const bands = [];
-    for(let i = 0; i < 7; i++){
-      const a = Number(bytes[off0 + i] || 0) / 255;
-      const b = Number(bytes[off1 + i] || 0) / 255;
-      bands.push(a + (b - a) * frac);
-    }
-    const energyIdx = Math.min(stride - 2, 7);
-    const beatIdx = Math.min(stride - 1, 8);
-    const e0 = Number(bytes[off0 + energyIdx] || 0) / 255;
-    const e1 = Number(bytes[off1 + energyIdx] || 0) / 255;
-    const p0 = Number(bytes[off0 + beatIdx] || 0) / 255;
-    const p1 = Number(bytes[off1 + beatIdx] || 0) / 255;
-    const energy = e0 + (e1 - e0) * frac;
-    const beat = p0 + (p1 - p0) * frac;
-    if(String(analysis.mediaKind || "").toLowerCase() === "video"){
-      applyCachedVideoPaletteForFrame(analysis, i0);
-    }
-    return {
-      bands: bands,
-      bass: clamp01((bands[0] + bands[1]) * 0.5),
-      mid: clamp01((bands[2] + bands[3] + bands[4]) / 3),
-      treble: clamp01((bands[5] + bands[6]) * 0.5),
-      energy: clamp01(energy),
-      beat: clamp01(beat)
-    };
-  }catch(e){
-    return null;
-  }
-}
-
-function rgbForPaletteIndex(i){
-  var palette = visualizerPalette && visualizerPalette.length ? visualizerPalette : defaultVisualizerPalette;
-  return palette[i % palette.length] || defaultVisualizerPalette[i % defaultVisualizerPalette.length];
+    var graph = window.DebriPod && window.DebriPod.mediaAudioGraph;
+    var frequency = graph && graph.getFrequencyData ? graph.getFrequencyData(media) : null;
+    if(!frequency || !frequency.length) return null;
+    var bands = Array.from({length:9}, (_unused, index)=>{
+      var start = Math.floor(frequency.length * index / 9);
+      var end = Math.max(start + 1, Math.floor(frequency.length * (index + 1) / 9));
+      var total = 0;
+      for(var cursor = start; cursor < end; cursor++) total += Number(frequency[cursor] || 0) / 255;
+      return clamp01(total / Math.max(1, end - start));
+    });
+    return {bands:bands, energy:clamp01(bands.reduce((sum, value)=>sum + value, 0) / bands.length), beat:0, activeBands:[true,true,true,true,true,true,true,true,true]};
+  }catch(e){ return null; }
 }
 
 function compileVisualizerShader(gl, type, source){
-  const shader = gl.createShader(type);
+  var shader = gl.createShader(type);
   gl.shaderSource(shader, source);
   gl.compileShader(shader);
   if(!gl.getShaderParameter(shader, gl.COMPILE_STATUS)){
@@ -496,828 +585,332 @@ function compileVisualizerShader(gl, type, source){
   return shader;
 }
 
-function linkVisualizerProgram(gl, vsSource, fsSource){
-  const vs = compileVisualizerShader(gl, gl.VERTEX_SHADER, vsSource);
-  const fs = compileVisualizerShader(gl, gl.FRAGMENT_SHADER, fsSource);
-  if(!vs || !fs) return null;
-  const program = gl.createProgram();
-  gl.attachShader(program, vs);
-  gl.attachShader(program, fs);
+function linkVisualizerProgram(gl, vertexSource, fragmentSource){
+  var vertex = compileVisualizerShader(gl, gl.VERTEX_SHADER, vertexSource);
+  var fragment = compileVisualizerShader(gl, gl.FRAGMENT_SHADER, fragmentSource);
+  if(!vertex || !fragment) return null;
+  var program = gl.createProgram();
+  gl.attachShader(program, vertex);
+  gl.attachShader(program, fragment);
   gl.linkProgram(program);
-  if(!gl.getProgramParameter(program, gl.LINK_STATUS)){
-    try{ console.warn("[DebriPod visualizer] shader link failed", gl.getProgramInfoLog(program) || ""); }catch(e){}
-    try{ gl.deleteProgram(program); }catch(e){}
-    return null;
-  }
+  if(!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
   return program;
-}
-
-function cacheVisualizerUniforms(gl, program, copyProgram){
-  visualizerUniforms = {
-    canvasSize: gl.getUniformLocation(program, "canvasSize"),
-    time: gl.getUniformLocation(program, "time"),
-    playbackTime: gl.getUniformLocation(program, "playbackTime"),
-    presetIndex: gl.getUniformLocation(program, "presetIndex"),
-    energy: gl.getUniformLocation(program, "energy"),
-    bass: gl.getUniformLocation(program, "bass"),
-    mid: gl.getUniformLocation(program, "mid"),
-    treble: gl.getUniformLocation(program, "treble"),
-    beat: gl.getUniformLocation(program, "beat"),
-    activeAmount: gl.getUniformLocation(program, "activeAmount"),
-    idleAmount: gl.getUniformLocation(program, "idleAmount"),
-    alphaScale: gl.getUniformLocation(program, "alphaScale"),
-    brightScale: gl.getUniformLocation(program, "brightScale"),
-    coverage: gl.getUniformLocation(program, "coverage"),
-    densityScale: gl.getUniformLocation(program, "densityScale"),
-    anchor: gl.getUniformLocation(program, "anchor"),
-    bands: gl.getUniformLocation(program, "bands[0]"),
-    palette: gl.getUniformLocation(program, "palette[0]"),
-    paletteCount: gl.getUniformLocation(program, "paletteCount"),
-    copyTex: gl.getUniformLocation(copyProgram, "tex")
-  };
 }
 
 function ensureVisualizerWebGL(){
   if(visualizerWebglUnavailable) return false;
   try{
     if(!visualizerBg || !visualizerBg.getContext) return false;
-    if(visualizerGl && visualizerProgram && visualizerCopyProgram && visualizerTexture && visualizerFramebuffer) return true;
-    const attrs = {alpha:true, premultipliedAlpha:true, preserveDrawingBuffer:true, antialias:false, depth:false, stencil:false};
+    if(visualizerGl && visualizerProgram && visualizerArtTexture && visualizerPreviousArtTexture) return true;
+    var attrs = {alpha:true, premultipliedAlpha:true, preserveDrawingBuffer:false, antialias:false, depth:false, stencil:false};
     visualizerGl = visualizerBg.getContext("webgl", attrs) || visualizerBg.getContext("experimental-webgl", attrs);
-    if(!visualizerGl){
-      visualizerWebglUnavailable = true;
-      return false;
-    }
-    const vsSource = "attribute vec2 p; varying vec2 uv; void main(){ uv=(p+1.0)*0.5; gl_Position=vec4(p,0.0,1.0); }";
-    let fsSource = [
-      "precision mediump float;",
-      "varying vec2 uv;",
-      "uniform vec2 canvasSize;",
-      "uniform float time;",
-      "uniform float playbackTime;",
-      "uniform float presetIndex;",
-      "uniform float energy;",
-      "uniform float bass;",
-      "uniform float mid;",
-      "uniform float treble;",
-      "uniform float beat;",
-      "uniform float activeAmount;",
-      "uniform float idleAmount;",
-      "uniform float alphaScale;",
-      "uniform float brightScale;",
-      "uniform float coverage;",
-      "uniform float densityScale;",
-      "uniform vec4 anchor;",
-      "uniform float bands[7];",
-      "uniform vec3 palette[16];",
-      "uniform float paletteCount;",
-      "vec3 pal(float i){",
-      "  float n = max(1.0, paletteCount);",
-      "  float x = mod(i, n);",
-      "  if(x < 0.5) return palette[0];",
-      "  if(x < 1.5) return palette[1];",
-      "  if(x < 2.5) return palette[2];",
-      "  if(x < 3.5) return palette[3];",
-      "  if(x < 4.5) return palette[4];",
-      "  if(x < 5.5) return palette[5];",
-      "  if(x < 6.5) return palette[6];",
-      "  if(x < 7.5) return palette[7];",
-      "  if(x < 8.5) return palette[8];",
-      "  if(x < 9.5) return palette[9];",
-      "  if(x < 10.5) return palette[10];",
-      "  if(x < 11.5) return palette[11];",
-      "  if(x < 12.5) return palette[12];",
-      "  if(x < 13.5) return palette[13];",
-      "  if(x < 14.5) return palette[14];",
-      "  return palette[15];",
-      "}",
-      "float band(float i){",
-      "  if(i < 0.5) return bands[0];",
-      "  if(i < 1.5) return bands[1];",
-      "  if(i < 2.5) return bands[2];",
-      "  if(i < 3.5) return bands[3];",
-      "  if(i < 4.5) return bands[4];",
-      "  if(i < 5.5) return bands[5];",
-      "  return bands[6];",
-      "}",
-      "float field(vec2 p, vec2 c, float r){",
-      "  vec2 d = p - c;",
-      "  float rr = max(0.0008, r * r);",
-      "  return exp(-dot(d,d) / rr);",
-      "}",
-      "vec2 blobMotion(float idx, float level, float t, float style){",
-      "  float a = idx * 2.399963 + t * (0.22 + idx * 0.011 + treble * 0.12);",
-      "  float r = 0.34 + fract(idx * 0.381) * 0.78 + bass * 0.08 + beat * 0.10;",
-      "  vec2 o = vec2(cos(a), sin(a)) * r;",
-      "  if(style > 0.5 && style < 1.5){",
-      "    float curtain = sin(t * (0.16 + mid * 0.16) + idx * 0.83);",
-      "    o = vec2(sin(idx * 1.27 + t * (0.10 + treble * 0.10)) * (0.92 + level * 0.28), curtain * (0.38 + mid * 0.22) + (fract(idx * 0.17) - 0.5) * 0.56);",
-      "  }else if(style > 1.5 && style < 2.5){",
-      "    float rise = fract(idx * 0.137 + t * (0.055 + mid * 0.035));",
-      "    o = vec2(sin(idx * 1.91 + t * 0.20) * (0.24 + treble * 0.22), -0.90 + rise * 1.92 + bass * 0.16);",
-      "  }else if(style > 2.5 && style < 3.5){",
-      "    float drift = t * (0.19 + treble * 0.18);",
-      "    o = vec2(sin(idx * 1.11 + drift) * (0.58 + level * 0.44), cos(idx * 1.47 - drift * 0.73) * (0.42 + mid * 0.24));",
-      "  }else if(style > 3.5 && style < 4.5){",
-      "    float pulse = sin(t * (0.42 + bass * 0.30) - idx * 0.31) * 0.5 + 0.5;",
-      "    o = vec2(cos(a + pulse * 0.9), sin(a * 0.74 - pulse)) * (0.18 + pulse * 0.92 + beat * 0.18);",
-      "  }else if(style > 4.5 && style < 5.5){",
-      "    float fall = fract(idx * 0.119 + t * (0.065 + mid * 0.055));",
-      "    o = vec2((fract(idx * 0.271) - 0.5) * 1.85 + sin(t * 0.13 + idx) * 0.16, 1.05 - fall * 2.10 + treble * 0.08);",
-      "  }else if(style > 5.5 && style < 6.5){",
-      "    float bloom = 0.22 + energy * 0.52 + beat * 0.48;",
-      "    o = vec2(cos(a * 1.13 + sin(t * 0.21 + idx)), sin(a * 0.91)) * (bloom + fract(idx * 0.23) * 0.62);",
-      "  }else if(style > 6.5){",
-      "    float weave = sin(t * 0.18 + idx * 0.77);",
-      "    o = vec2(sin(idx * 0.97 + weave) * (0.74 + mid * 0.22), cos(idx * 1.33 - weave) * (0.54 + treble * 0.18));",
-      "  }",
-      "  return o;",
-      "}",
-      "void main(){",
-      "  vec2 p = uv;",
-      "  p.y = 1.0 - p.y;",
-      "  vec2 aspect = vec2(canvasSize.x / max(1.0, canvasSize.y), 1.0);",
-      "  vec2 center = anchor.xy;",
-      "  vec2 scale = max(anchor.zw, vec2(0.24));",
-      "  float style = presetIndex;",
-      "  float t = time + playbackTime * 0.08;",
-      "  vec3 color = vec3(0.0);",
-      "  for(int i=0; i<40; i++){",
-      "    float fi = float(i);",
-      "    float bi = mod(fi, 7.0);",
-      "    float level = band(bi);",
-      "    float layer = step(20.0, fi);",
-      "    float extra = mix(1.0, densityScale, layer);",
-      "    vec2 o = blobMotion(fi, level, t, style);",
-      "    vec2 c = center + vec2(o.x * scale.x / aspect.x, o.y * scale.y);",
-      "    float lowTone = 1.0 - clamp(bi / 6.0, 0.0, 1.0);",
-      "    float highTone = clamp(bi / 6.0, 0.0, 1.0);",
-      "    float radius = (0.09 + lowTone * 0.15 + highTone * 0.055 + level * 0.10 + beat * 0.055) * coverage * mix(1.05, 0.55, layer);",
-      "    float f = field(p * aspect, c * aspect, radius);",
-      "    float shimmer = 0.82 + highTone * treble * 0.42 + lowTone * bass * 0.24;",
-      "    float a = (0.022 + level * 0.105 + energy * 0.035 + beat * (0.018 + lowTone * 0.035)) * alphaScale * extra;",
-      "    float br = (0.50 + highTone * 0.38 + level * 0.18) * brightScale * shimmer;",
-      "    float colorWalk = fi + bi * 2.0 + t * (0.42 + treble * 0.70) + style * 1.7;",
-      "    color += pal(colorWalk) * br * f * a;",
-      "  }",
-      "  vec2 dirA = vec2(cos(style * 0.79 + 0.4), sin(style * 0.61 + 1.1));",
-      "  vec2 dirB = vec2(cos(style * 1.13 + 2.2), sin(style * 0.97 + 0.2));",
-      "  float softA = 0.5 + 0.5 * sin(dot((p - center) * aspect, dirA) * (2.1 + style * 0.18) + t * (0.34 + bass * 0.30));",
-      "  float softB = 0.5 + 0.5 * sin(dot((p - center) * aspect, dirB) * (3.0 + style * 0.14) - t * (0.28 + treble * 0.36));",
-      "  float reach = smoothstep(1.28, 0.05, length(vec2((p.x - center.x) * aspect.x / max(scale.x, 0.001), (p.y - center.y) / max(scale.y, 0.001))));",
-      "  vec3 sweepA = mix(pal(style * 2.0 + t * 0.32), pal(style * 2.0 + 8.0 + t * 0.27), softA);",
-      "  vec3 sweepB = mix(pal(style * 3.0 + 4.0 - t * 0.19), pal(style * 3.0 + 12.0 + t * 0.23), softB);",
-      "  color += mix(sweepA, sweepB, 0.45 + 0.35 * mid) * reach * alphaScale * brightScale * (0.012 + energy * 0.018 + beat * 0.010);",
-      "  float v = smoothstep(0.92, 0.18, distance(p, vec2(0.5)));",
-      "  vec3 outColor = color * mix(0.38, 0.90, v);",
-      "  outColor = mix(vec3(0.0), outColor, max(activeAmount, idleAmount));",
-      "  gl_FragColor = vec4(outColor, 1.0);",
-      "}"
+    if(!visualizerGl){ visualizerWebglUnavailable = true; return false; }
+    var vertex = "attribute vec2 p; varying vec2 uv; void main(){uv=(p+1.0)*0.5;gl_Position=vec4(p,0.0,1.0);}";
+    // The brightness limit scales red, green and blue together. Limiting each one
+    // separately makes them equal, which turns light covers gray.
+    var fragment = [
+      "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif", "varying vec2 uv;", "uniform sampler2D artTex;", "uniform sampler2D previousArtTex;", "uniform float artMix;", "uniform vec2 canvasSize;", "uniform float previousAngle;", "uniform float incomingAngle;", "uniform float angle;", "uniform float lumaLow;", "uniform float lumaHigh;", "uniform float fade;", "uniform float brightnessCap;", "uniform float energy;", "uniform float beat;", "uniform float bands[9];", "uniform float bandCenters[9];", "uniform float bandWidths[9];", "uniform vec4 frequencyResponse;", "uniform vec4 energyResponse;", "uniform vec4 beatResponse;",
+      "float bandWeight(float l,float center,float width){return max(0.0,1.0-abs(l-center)/max(0.0001,width));}",
+      "vec2 projectedUv(vec2 source,float radians){vec2 centered=(source-0.5)*canvasSize;float c=cos(radians);float s=sin(radians);vec2 rotated=vec2(c*centered.x+s*centered.y,-s*centered.x+c*centered.y);float overscan=1.08;return clamp(rotated/max(1.0,length(canvasSize))*overscan+0.5,0.0,1.0);}",
+      "void main(){", "vec2 previousUv=projectedUv(uv,previousAngle);", "vec2 incomingUv=projectedUv(uv,incomingAngle);", "vec3 incoming=texture2D(artTex,incomingUv).rgb;", "vec3 outgoing=texture2D(previousArtTex,previousUv).rgb;", "vec3 rgb=mix(outgoing,incoming,clamp(artMix,0.0,1.0));", "float luma=dot(rgb,vec3(0.2126,0.7152,0.0722));", "float useful=clamp((luma-lumaLow)/max(0.08,lumaHigh-lumaLow),0.0,1.0);", "float darkEnd=min(0.10,max(0.005,lumaLow));float lightStart=max(0.90,min(0.995,lumaHigh));float bandEligible=smoothstep(darkEnd*0.4,darkEnd,luma)*(1.0-smoothstep(lightStart,1.0-(1.0-lightStart)*0.4,luma));",
+      "float w0=bandWeight(useful,bandCenters[0],bandWidths[0]);float w1=bandWeight(useful,bandCenters[1],bandWidths[1]);float w2=bandWeight(useful,bandCenters[2],bandWidths[2]);", "float w3=bandWeight(useful,bandCenters[3],bandWidths[3]);float w4=bandWeight(useful,bandCenters[4],bandWidths[4]);float w5=bandWeight(useful,bandCenters[5],bandWidths[5]);", "float w6=bandWeight(useful,bandCenters[6],bandWidths[6]);float w7=bandWeight(useful,bandCenters[7],bandWidths[7]);float w8=bandWeight(useful,bandCenters[8],bandWidths[8]);", "float total=max(0.0001,w0+w1+w2+w3+w4+w5+w6+w7+w8);", "float frequency=bandEligible*(w0*bands[0]+w1*bands[1]+w2*bands[2]+w3*bands[3]+w4*bands[4]+w5*bands[5]+w6*bands[6]+w7*bands[7]+w8*bands[8])/total;",
+      "float brightness=clamp(1.0+frequency*frequencyResponse.x+energy*energyResponse.x+beat*beatResponse.x,0.0,4.0);", "float opacity=clamp(1.0+frequency*frequencyResponse.y+energy*energyResponse.y+beat*beatResponse.y,0.0,1.0);", "float saturation=clamp(1.0+frequency*frequencyResponse.z+energy*energyResponse.z+beat*beatResponse.z,0.0,3.0);", "float contrast=clamp(1.0+frequency*frequencyResponse.w+energy*energyResponse.w+beat*beatResponse.w,0.0,3.0);", "rgb=mix(vec3(luma),rgb,saturation);rgb=(rgb-0.5)*contrast+0.5;rgb=mix(vec3(dot(rgb,vec3(0.2126,0.7152,0.0722))),rgb,1.4);rgb=max(rgb,vec3(0.0))*brightness;float peak=max(rgb.r,max(rgb.g,rgb.b));rgb*=min(1.0,min(1.0,brightnessCap)/max(peak,0.0001));", "float alpha=opacity*fade;gl_FragColor=vec4(rgb*alpha,alpha);", "}"
     ].join("\n");
-    const copyFs = [
-      "precision mediump float;",
-      "varying vec2 uv;",
-      "uniform sampler2D tex;",
-      "void main(){ gl_FragColor = texture2D(tex, uv); }"
-    ].join("\n");
-    visualizerProgram = linkVisualizerProgram(visualizerGl, vsSource, fsSource);
-    visualizerCopyProgram = linkVisualizerProgram(visualizerGl, vsSource, copyFs);
-    if(!visualizerProgram || !visualizerCopyProgram){
-      visualizerWebglUnavailable = true;
-      return false;
-    }
-    cacheVisualizerUniforms(visualizerGl, visualizerProgram, visualizerCopyProgram);
+    visualizerProgram = linkVisualizerProgram(visualizerGl, vertex, fragment);
+    if(!visualizerProgram){ visualizerWebglUnavailable = true; return false; }
     visualizerBuffer = visualizerGl.createBuffer();
     visualizerGl.bindBuffer(visualizerGl.ARRAY_BUFFER, visualizerBuffer);
-    visualizerGl.bufferData(visualizerGl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), visualizerGl.STATIC_DRAW);
-    visualizerTexture = visualizerGl.createTexture();
-    visualizerFramebuffer = visualizerGl.createFramebuffer();
+    visualizerGl.bufferData(visualizerGl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]), visualizerGl.STATIC_DRAW);
+    visualizerArtTexture = visualizerGl.createTexture();
+    visualizerGl.bindTexture(visualizerGl.TEXTURE_2D, visualizerArtTexture);
+    visualizerGl.texParameteri(visualizerGl.TEXTURE_2D, visualizerGl.TEXTURE_WRAP_S, visualizerGl.CLAMP_TO_EDGE);
+    visualizerGl.texParameteri(visualizerGl.TEXTURE_2D, visualizerGl.TEXTURE_WRAP_T, visualizerGl.CLAMP_TO_EDGE);
+    visualizerGl.texParameteri(visualizerGl.TEXTURE_2D, visualizerGl.TEXTURE_MIN_FILTER, visualizerGl.LINEAR);
+    visualizerGl.texParameteri(visualizerGl.TEXTURE_2D, visualizerGl.TEXTURE_MAG_FILTER, visualizerGl.LINEAR);
+    visualizerGl.texImage2D(visualizerGl.TEXTURE_2D, 0, visualizerGl.RGBA, 1, 1, 0, visualizerGl.RGBA, visualizerGl.UNSIGNED_BYTE, new Uint8Array([0,0,0,255]));
+    visualizerPreviousArtTexture = visualizerGl.createTexture();
+    visualizerGl.bindTexture(visualizerGl.TEXTURE_2D, visualizerPreviousArtTexture);
+    visualizerGl.texParameteri(visualizerGl.TEXTURE_2D, visualizerGl.TEXTURE_WRAP_S, visualizerGl.CLAMP_TO_EDGE);
+    visualizerGl.texParameteri(visualizerGl.TEXTURE_2D, visualizerGl.TEXTURE_WRAP_T, visualizerGl.CLAMP_TO_EDGE);
+    visualizerGl.texParameteri(visualizerGl.TEXTURE_2D, visualizerGl.TEXTURE_MIN_FILTER, visualizerGl.LINEAR);
+    visualizerGl.texParameteri(visualizerGl.TEXTURE_2D, visualizerGl.TEXTURE_MAG_FILTER, visualizerGl.LINEAR);
+    visualizerGl.texImage2D(visualizerGl.TEXTURE_2D, 0, visualizerGl.RGBA, 1, 1, 0, visualizerGl.RGBA, visualizerGl.UNSIGNED_BYTE, new Uint8Array([0,0,0,255]));
+    var uniform = name=>visualizerGl.getUniformLocation(visualizerProgram, name);
+    visualizerUniforms = {canvasSize:uniform("canvasSize"), artTex:uniform("artTex"), previousArtTex:uniform("previousArtTex"), artMix:uniform("artMix"), previousAngle:uniform("previousAngle"), incomingAngle:uniform("incomingAngle"), angle:uniform("angle"), lumaLow:uniform("lumaLow"), lumaHigh:uniform("lumaHigh"), fade:uniform("fade"), brightnessCap:uniform("brightnessCap"), energy:uniform("energy"), beat:uniform("beat"), bands:uniform("bands[0]"), bandCenters:uniform("bandCenters[0]"), bandWidths:uniform("bandWidths[0]"), frequencyResponse:uniform("frequencyResponse"), energyResponse:uniform("energyResponse"), beatResponse:uniform("beatResponse")};
     visualizerGl.disable(visualizerGl.DEPTH_TEST);
     visualizerGl.disable(visualizerGl.STENCIL_TEST);
-    return !!(visualizerBuffer && visualizerTexture && visualizerFramebuffer);
-  }catch(e){
-    visualizerWebglUnavailable = true;
-    return false;
-  }
+    return true;
+  }catch(e){ visualizerWebglUnavailable = true; return false; }
 }
 
-function resizeVisualizerSurface(cfg){
+function resizeVisualizerSurface(){
   try{
     if(!ensureVisualizerWebGL()) return false;
-    const dpr = Math.max(0.45, Math.min(Number(cfg && cfg.dpr) || 1, window.devicePixelRatio || 1));
-    const w = Math.max(1, Math.round(window.innerWidth * dpr));
-    const h = Math.max(1, Math.round(window.innerHeight * dpr));
-    if(w === visualizerCanvasW && h === visualizerCanvasH && dpr === visualizerCanvasDpr) return true;
-    visualizerBg.width = w;
-    visualizerBg.height = h;
-    visualizerCanvasW = w;
-    visualizerCanvasH = h;
-    visualizerCanvasDpr = dpr;
-    const gl = visualizerGl;
-    gl.bindTexture(gl.TEXTURE_2D, visualizerTexture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, visualizerFramebuffer);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, visualizerTexture, 0);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    var backing = visualizerBackingSize(window.innerWidth || 1, window.innerHeight || 1, window.devicePixelRatio || 1);
+    if(backing.width === visualizerCanvasW && backing.height === visualizerCanvasH && backing.cssWidth === visualizerCanvasCssW && backing.cssHeight === visualizerCanvasCssH) return true;
+    visualizerCanvasW = backing.width;
+    visualizerCanvasH = backing.height;
+    visualizerCanvasCssW = backing.cssWidth;
+    visualizerCanvasCssH = backing.cssHeight;
+    visualizerCanvasDpr = backing.dpr;
+    visualizerBg.width = backing.width;
+    visualizerBg.height = backing.height;
+    visualizerGl.viewport(0, 0, backing.width, backing.height);
     return true;
-  }catch(e){
-    return false;
-  }
+  }catch(e){ return false; }
 }
 
-function visualizerPresetIndex(){
+function uploadVisualizerArtTexture(){
   try{
-    const order = Object.keys(VISUALIZER_PRESETS || {});
-    const idx = order.indexOf(normalizeVisualizerPreset(visualizerPresetName));
-    return idx >= 0 ? idx : 0;
-  }catch(e){
-    return 0;
-  }
-}
-
-function currentVisualizerPlaybackTime(){
-  try{
-    const el = currentVisualizerMediaElement();
-    return el && Number.isFinite(Number(el.currentTime)) ? Number(el.currentTime) : 0;
-  }catch(e){
-    return 0;
-  }
-}
-
-function visualizerAnchorForSurface(){
-  const vw = Math.max(1, window.innerWidth || 1);
-  const vh = Math.max(1, window.innerHeight || 1);
-  const portrait = vh > vw;
-  return portrait
-    ? {cx:0.5, cy:0.43, rx:0.58, ry:0.48}
-    : {cx:0.5, cy:0.50, rx:0.46, ry:0.62};
-}
-
-function setVisualizerAttribute(program){
-  const gl = visualizerGl;
-  const loc = gl.getAttribLocation(program, "p");
-  gl.bindBuffer(gl.ARRAY_BUFFER, visualizerBuffer);
-  gl.enableVertexAttribArray(loc);
-  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-}
-
-function setPaletteUniforms(program){
-  try{
-    const gl = visualizerGl;
-    const count = Math.max(1, Math.min(MAX_VISUALIZER_PALETTE_COLORS, visualizerPalette.length || 0));
-    for(let i = 0; i < MAX_VISUALIZER_PALETTE_COLORS; i++){
-      const rgb = visualizerPalette[i % visualizerPalette.length] || defaultVisualizerPalette[i % defaultVisualizerPalette.length];
-      const off = i * 3;
-      visualizerPaletteUniformData[off] = clampByte(rgb.r) / 255;
-      visualizerPaletteUniformData[off + 1] = clampByte(rgb.g) / 255;
-      visualizerPaletteUniformData[off + 2] = clampByte(rgb.b) / 255;
+    if(!visualizerArtField.loaded || !visualizerArtField.image || !visualizerArtField.artIdentity) return false;
+    var key = visualizerArtField.artIdentity + ":" + visualizerArtField.algorithmVersion;
+    if(key === visualizerUploadedArtKey) return true;
+    var gl = visualizerGl;
+    gl.bindTexture(gl.TEXTURE_2D, visualizerArtTexture);
+    // Image sources use a top-left origin; flip once at upload so the
+    // renderer's initial PI angle is a real 180-degree turn from the cover.
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, visualizerArtField.image);
+    if(visualizerTextureUsesMipmaps(visualizerArtField.image.naturalWidth, visualizerArtField.image.naturalHeight) && gl.generateMipmap && gl.LINEAR_MIPMAP_LINEAR != null){
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    }else{
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     }
-    if(visualizerUniforms && visualizerUniforms.palette) gl.uniform3fv(visualizerUniforms.palette, visualizerPaletteUniformData);
-    if(visualizerUniforms && visualizerUniforms.paletteCount) gl.uniform1f(visualizerUniforms.paletteCount, count);
-  }catch(e){}
+    visualizerUploadedArtKey = key;
+    visualizerArtUploadCount += 1;
+    return true;
+  }catch(e){ return false; }
 }
 
-function blendVisualizerPalette(){
+function uploadVisualizerPreviousArtTexture(){
   try{
-    const target = visualizerTargetPalette && visualizerTargetPalette.length ? visualizerTargetPalette : defaultVisualizerPalette;
-    const maxLen = Math.max(8, target.length);
-    while(visualizerPalette.length < maxLen) visualizerPalette.push(target[visualizerPalette.length % target.length]);
-    for(let i = 0; i < maxLen; i++){
-      const cur = visualizerPalette[i] || target[i % target.length];
-      const nxt = target[i % target.length] || cur;
-      visualizerPalette[i] = {
-        r: cur.r + (nxt.r - cur.r) * 0.08,
-        g: cur.g + (nxt.g - cur.g) * 0.08,
-        b: cur.b + (nxt.b - cur.b) * 0.08
-      };
-    }
-    visualizerPalette.length = maxLen;
-  }catch(e){}
+    var transition = visualizerArtTransition;
+    if(!transition.active || !transition.fromImage || !transition.fromKey) return false;
+    if(transition.fromKey === visualizerUploadedPreviousArtKey) return true;
+    var gl = visualizerGl;
+    gl.bindTexture(gl.TEXTURE_2D, visualizerPreviousArtTexture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, transition.fromImage);
+    if(visualizerTextureUsesMipmaps(transition.fromImage.naturalWidth, transition.fromImage.naturalHeight) && gl.generateMipmap && gl.LINEAR_MIPMAP_LINEAR != null){
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    }else gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    visualizerUploadedPreviousArtKey = transition.fromKey;
+    return true;
+  }catch(e){ return false; }
 }
 
-function renderVisualizerWebGL(ts){
+function renderVisualizerWebGL(){
   try{
-    if(!visualizerBg) return false;
-    const cfg = currentVisualizerRenderConfig(ts);
-    if(!resizeVisualizerSurface(cfg)) return false;
-    const gl = visualizerGl;
-    const nowTs = Number(ts || performance.now() || 0);
-    const drawActive = visualizerActive || visualizerResidualVisible(nowTs);
-    const activeAmount = drawActive ? 1 : 0;
-    const idleAmount = visualizerEnabled && !drawActive ? 1 : 0;
-    const anchor = visualizerAnchorForSurface();
-    blendVisualizerPalette();
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, visualizerFramebuffer);
+    if(!resizeVisualizerSurface()) return false;
+    var gl = visualizerGl;
+    var hasArt = uploadVisualizerArtTexture();
+    var hasPreviousArt = uploadVisualizerPreviousArtTexture();
+    var u = visualizerUniforms;
     gl.viewport(0, 0, visualizerCanvasW, visualizerCanvasH);
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
+    if(!hasArt || visualizerFade <= 0.002) return true;
     gl.useProgram(visualizerProgram);
-    setVisualizerAttribute(visualizerProgram);
-    setPaletteUniforms(visualizerProgram);
-    const u = visualizerUniforms || {};
-    gl.uniform2f(u.canvasSize, visualizerCanvasW, visualizerCanvasH);
-    gl.uniform1f(u.time, visualizerMotionTime(nowTs) * Number(cfg.speed || 1));
-    gl.uniform1f(u.playbackTime, currentVisualizerPlaybackTime());
-    gl.uniform1f(u.presetIndex, visualizerPresetIndex());
-    gl.uniform1f(u.energy, activeAmount ? clamp01(visualizerEnergy) : 0);
-    gl.uniform1f(u.bass, activeAmount ? clamp01(visualizerBass) : 0);
-    gl.uniform1f(u.mid, activeAmount ? clamp01(visualizerMid) : 0);
-    gl.uniform1f(u.treble, activeAmount ? clamp01(visualizerTreble) : 0);
-    gl.uniform1f(u.beat, activeAmount ? clamp01(visualizerBeatPulse) : 0);
-    gl.uniform1f(u.activeAmount, activeAmount);
-    gl.uniform1f(u.idleAmount, idleAmount);
-    gl.uniform1f(u.alphaScale, Number(cfg.alpha || 0.68));
-    gl.uniform1f(u.brightScale, Number(cfg.bright || 1) * currentVisualizerBrightnessScale());
-    gl.uniform1f(u.coverage, Number(cfg.coverage || 1));
-    gl.uniform1f(u.densityScale, Number(cfg.density || 0));
-    gl.uniform4f(u.anchor, anchor.cx, anchor.cy, anchor.rx, anchor.ry);
-    for(let i = 0; i < 7; i++) visualizerBandUniformData[i] = activeAmount ? clamp01((visualizerBands || [])[i] || 0) : 0;
-    gl.uniform1fv(u.bands, visualizerBandUniformData);
-    gl.drawArrays(gl.TRIANGLES, 0, 6);
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, visualizerCanvasW, visualizerCanvasH);
-    gl.clearColor(0, 0, 0, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.useProgram(visualizerCopyProgram);
-    setVisualizerAttribute(visualizerCopyProgram);
+    gl.bindBuffer(gl.ARRAY_BUFFER, visualizerBuffer);
+    var position = gl.getAttribLocation(visualizerProgram, "p");
+    gl.enableVertexAttribArray(position);
+    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, visualizerTexture);
-    gl.uniform1i((visualizerUniforms || {}).copyTex, 0);
+    gl.bindTexture(gl.TEXTURE_2D, visualizerArtTexture);
+    gl.uniform1i(u.artTex, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, visualizerPreviousArtTexture);
+    gl.uniform1i(u.previousArtTex, 1);
+    gl.uniform1f(u.artMix, hasPreviousArt && visualizerArtTransition.active ? visualizerArtTransition.progress : 1);
+    gl.uniform1f(u.previousAngle, visualizerArtTransition.active ? visualizerArtTransition.fromAngle : currentVisualizerAngle());
+    gl.uniform1f(u.incomingAngle, visualizerArtTransition.active ? visualizerArtTransition.toAngle : currentVisualizerAngle());
+    gl.uniform2f(u.canvasSize, visualizerCanvasCssW || visualizerCanvasW, visualizerCanvasCssH || visualizerCanvasH);
+    gl.uniform1f(u.angle, currentVisualizerAngle());
+    gl.uniform1f(u.lumaLow, visualizerArtField.usefulLumaLow);
+    gl.uniform1f(u.lumaHigh, visualizerArtField.usefulLumaHigh);
+    gl.uniform1f(u.fade, visualizerFade);
+    gl.uniform1f(u.brightnessCap, currentVisualizerBrightnessCap());
+    gl.uniform1f(u.energy, visualizerEnergy);
+    gl.uniform1f(u.beat, visualizerBeatPulse);
+    gl.uniform1fv(u.bands, visualizerBands);
+    gl.uniform1fv(u.bandCenters, visualizerBandCenters);
+    gl.uniform1fv(u.bandWidths, visualizerBandWidths);
+    var responses = currentVisualizerResponseSettings();
+    var values = kind=>["brightness","opacity","saturation","contrast"].map(channel=>Number((responses[kind] || {})[channel] || 0));
+    gl.uniform4fv(u.frequencyResponse, new Float32Array(values("frequency")));
+    gl.uniform4fv(u.energyResponse, new Float32Array(values("energy")));
+    gl.uniform4fv(u.beatResponse, new Float32Array(values("beat")));
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     return true;
-  }catch(e){
-    return false;
-  }
+  }catch(e){ return false; }
 }
 
 function visualizerSourceForLiquidGL(){
-  return {
-    canvas: visualizerBg,
-    gl: visualizerGl,
-    texture: visualizerTexture,
-    width: visualizerCanvasW,
-    height: visualizerCanvasH,
-    sourceRect: {left:0, top:0, width: window.innerWidth || 1, height: window.innerHeight || 1},
-    ready: !!(visualizerGl && visualizerTexture && visualizerCanvasW && visualizerCanvasH)
-  };
+  var wallpaper = window.DebriPod && window.DebriPod.wallpaper;
+  if(wallpaper && wallpaper.active()) return wallpaper.source();
+  return {image:visualizerArtField.image, artKey:visualizerArtField.artIdentity + ":" + visualizerArtField.algorithmVersion, width:visualizerArtField.image && visualizerArtField.image.naturalWidth || 0, height:visualizerArtField.image && visualizerArtField.image.naturalHeight || 0, sourceRect:{left:0, top:0, width:window.innerWidth || 1, height:window.innerHeight || 1}, ready:!!(visualizerArtField.loaded && visualizerArtField.image && visualizerArtField.artIdentity)};
 }
 
-try{
-  const rootForVisualizer = window.DebriPod = window.DebriPod || {};
-  rootForVisualizer.visualizerRenderer = Object.assign(rootForVisualizer.visualizerRenderer || {}, {
-    sourceForLiquidGL: visualizerSourceForLiquidGL,
-    render: renderVisualizerWebGL,
-    available: function(){ return !!(visualizerGl && !visualizerWebglUnavailable); }
-  });
-}catch(e){}
+function updateVisualizerArtTransition(now){
+  if(!visualizerArtTransition.active) return;
+  visualizerArtTransition.progress = clamp01((Number(now || 0) - Number(visualizerArtTransition.startedAt || now || 0)) / 220);
+  if(visualizerArtTransition.progress >= 1){
+    visualizerArtTransition.active = false;
+    visualizerArtTransition.fromImage = null;
+  }
+}
 
 function currentVisualizerFrameState(ts){
-  return {
-    timestamp: Number(ts || performance.now() || 0),
-    active: !!visualizerActive,
-    brightnessScale: currentVisualizerBrightnessScale(),
-    energy: visualizerEnergy,
-    bass: visualizerBass,
-    mid: visualizerMid,
-    treble: visualizerTreble,
-    bands: visualizerBands,
-    bandLabels: VISUALIZER_BAND_LABELS,
-    bpm: visualizerBpm,
-    palette: visualizerPalette,
-    paletteRoles: currentVisualizerPalette,
-    roleWeights: roleWeightsForSelectedText(),
-    selectedTextContrastMix: selectedTextContrastMix,
-    analysisSource: visualizerAnalysisState && visualizerAnalysisState.loaded ? "sqlite" : (visualizerAnalysisState && visualizerAnalysisState.source ? visualizerAnalysisState.source : "live"),
-    videoPaletteFrames: visualizerAnalysisState && visualizerAnalysisState.videoPaletteFrames ? visualizerAnalysisState.videoPaletteFrames : null
-  };
+  var progress = visualizerProgress01(currentVisualizerMediaElement());
+  var angle = currentVisualizerAngle();
+  return {kind:"audio", timestamp:Number(ts || performance.now() || 0), active:!!visualizerActive, fade:visualizerFade, brightnessCap:currentVisualizerBrightnessCap(), energy:visualizerEnergy, beat:visualizerBeatPulse, bass:visualizerBass, mid:visualizerMid, treble:visualizerTreble, bands:visualizerBands, bandCenters:visualizerBandCenters, bandWidths:visualizerBandWidths, activeBands:visualizerActiveBands, parallax:{x:0, y:0}, artImage:visualizerArtField.image, artKey:visualizerArtField.artIdentity + ":" + visualizerArtField.algorithmVersion, lumaLow:visualizerArtField.usefulLumaLow, lumaHigh:visualizerArtField.usefulLumaHigh, progress01:progress, angleRadians:angle, responseSettings:currentVisualizerResponseSettings(), sourceRevision:visualizerArtUploadCount, artworkField:{loaded:!!visualizerArtField.loaded, artIdentity:visualizerArtField.artIdentity, normalizedLumaLow:0, normalizedLumaHigh:1, rotationOverscan:visualizerArtRotationOverscan(window.innerWidth || 1, window.innerHeight || 1)}, trackTransition:Object.assign({}, visualizerTrackTransition), artTransition:Object.assign({}, visualizerArtTransition, {fromAngle:Number(visualizerArtTransition.fromAngle || angle), toAngle:Number(visualizerArtTransition.toAngle || angle)}), analysisSource:visualizerAnalysisState.loaded ? "sqlite" : visualizerAnalysisState.source};
 }
 
-function roundedVisualizerPaletteSignature(){
+function applySelectedTextContrast(){
   try{
-    return (visualizerPalette || []).map((c)=> [
-      Math.round(c && c.r || 0),
-      Math.round(c && c.g || 0),
-      Math.round(c && c.b || 0)
-    ].join(",")).join(";");
-  }catch(e){
-    return "";
-  }
+    var root = document.documentElement;
+    var selected = "#ffffff";
+    var edge = "rgba(255,255,255,.65)";
+    root.style.setProperty("--lib-selected-contrast", selected);
+    root.style.setProperty("--lib-selected-pill-contrast", selected);
+    root.style.setProperty("--lib-selected-render-contrast", selected);
+    root.style.setProperty("--lib-selected-pill-render-contrast", selected);
+    root.style.setProperty("--lib-selected-pill-edge", edge);
+    return true;
+  }catch(e){ return false; }
 }
 
-function visualizerPaletteRolesSignature(){
+function visualizerShouldShow(){
   try{
-    const obj = currentVisualizerPalette || {};
-    const colors = Array.isArray(obj.colors) ? obj.colors.join(",") : roundedVisualizerPaletteSignature();
-    const roles = obj.roles || {};
-    const roleBits = Object.keys(roles).sort().map((key)=>{
-      const role = roles[key] || {};
-      return key + ":" + String(role.color || "") + "/" + String(role.contrast || "");
-    }).join("|");
-    const ui = obj.ui || {};
-    const uiBits = ["selectedFallbackText", "selectedFallbackPillText", "selectedPillEdge", "wheelText"]
-      .map((key)=> key + ":" + String(ui[key] || ""))
-      .join("|");
-    return [visualizerPaletteRevision, colors, roleBits, uiBits].join("||");
-  }catch(e){
-    return String(visualizerPaletteRevision || 0);
-  }
-}
-
-function visibleVisualizerRendererKeys(){
-  try{
-    if(typeof visibleLiquidGlassVisualizerRendererKeys === "function") return visibleLiquidGlassVisualizerRendererKeys();
-  }catch(e){}
-  return [];
-}
-
-function selectedRowGeometrySignature(){
-  try{
-    const row = libList ? libList.querySelector(".ipodItem.sel") : null;
-    if(!row) return "";
-    const rect = row.getBoundingClientRect();
-    return [
-      row.dataset ? String(row.dataset.index || "") : "",
-      Math.round(rect.top || 0),
-      Math.round(rect.height || 0),
-      Math.round(rect.width || 0)
-    ].join("|");
-  }catch(e){
-    return "";
-  }
-}
-
-function visualizerTextureSignature(ts, sourceMotionActive){
-  try{
-    const motionBucket = sourceMotionActive ? Math.floor(Number(ts || 0) / 16) : 0;
-    const bands = (visualizerBands || []).map((v)=> Math.round(Number(v || 0) * 100)).join(",");
-    return [
-      visualizerCanvasW || 0,
-      visualizerCanvasH || 0,
-      normalizeVisualizerPreset(visualizerPresetName),
-      normalizeVisualizerMaxBrightnessPct(uiSettings.visualizerMaxBrightnessPct),
-      normalizeVisualizerFpsLock(visualizerFpsLock),
-      visualizerPaletteRevision,
-      sourceMotionActive ? 1 : 0,
-      motionBucket,
-      sourceMotionActive ? Math.round(visualizerEnergy * 100) : 0,
-      sourceMotionActive ? Math.round(visualizerBass * 100) : 0,
-      sourceMotionActive ? Math.round(visualizerMid * 100) : 0,
-      sourceMotionActive ? Math.round(visualizerTreble * 100) : 0,
-      sourceMotionActive ? bands : "",
-      roundedVisualizerPaletteSignature()
-    ].join("|");
-  }catch(e){
-    return String(Date.now());
-  }
-}
-
-function handleVisualizerLiquidGlassChanges(frameState, changes){
-  try{
-    const keys = changes && Array.isArray(changes.visibleKeys) ? changes.visibleKeys : [];
-    const needsSource = !!(changes && (changes.textureChanged || changes.visibleKeysChanged));
-    const needsRender = !!(changes && (changes.textureChanged || changes.visibleKeysChanged || changes.paletteRolesChanged || changes.selectedContrastChanged));
-    if(needsSource && keys.length && typeof refreshLiquidGlassVisualizerSources === "function"){
-      refreshLiquidGlassVisualizerSources("visualizer texture changed", {keys:keys});
+    var media = currentVisualizerMediaElement();
+    if(!visualizerEnabled || currentVisualizerMediaKind() === "video") return false;
+    if(visualizerTrackTransition.active) return !!(visualizerArtField.loaded && visualizerArtField.image);
+    var transport = window.DebriPod && DebriPod.playbackTransport;
+    if(transport && media && typeof transport.visualizerLevel === "function" && transport.visualizerLevel(media) != null){
+      return !!(visualizerArtField.loaded && visualizerArtField.image);
     }
-    if((changes && changes.paletteRolesChanged) && typeof updateGlassTextUnderColors === "function"){
-      updateGlassTextUnderColors({reason:"visualizer palette", force:true});
-    }
-    if(needsRender && keys.length && typeof renderLiquidGlassVisualizerSourceNow === "function"){
-      renderLiquidGlassVisualizerSourceNow(frameState, {keys:keys, activeAnimating:!!(changes && changes.textureChanged)});
-    }
-  }catch(e){}
+    var gapless = typeof gaplessPlaybackSnapshot === "function" ? gaplessPlaybackSnapshot() : null;
+    return gapless ? !!gapless.playing : !!(media && !media.paused && !media.ended);
+  }catch(e){ return false; }
 }
 
 function scheduleVisualizerFrame(delayMs){
   try{
     if(visualizerFrameHandle || visualizerFrameTimer) return;
-    const delay = Math.max(0, Number(delayMs || 0));
-    const queueFrame = ()=>{
-      const scheduler = window.DebriPod && DebriPod.frameScheduler ? DebriPod.frameScheduler : null;
+    var delay = Math.max(0, Number(delayMs || 0));
+    var queue = ()=>{
+      var scheduler = window.DebriPod && DebriPod.frameScheduler;
       if(scheduler && scheduler.request){
         visualizerFrameHandle = -1;
-        scheduler.request("visualizer-frame", (frameState)=> visualizerFrame(frameState && frameState.timestamp ? frameState.timestamp : performance.now()));
+        scheduler.request("visualizer-frame", frame=>visualizerFrame(frame && frame.timestamp ? frame.timestamp : performance.now()));
         scheduler.mark({keepAlive:true});
-      }else{
-        visualizerFrameHandle = requestAnimationFrame(visualizerFrame);
-      }
+      }else visualizerFrameHandle = requestAnimationFrame(visualizerFrame);
     };
-    if(delay > 34){
-      visualizerFrameTimer = setTimeout(()=>{
-        visualizerFrameTimer = 0;
-        queueFrame();
-      }, delay);
-      return;
-    }
-    queueFrame();
+    if(delay > 34) visualizerFrameTimer = setTimeout(()=>{ visualizerFrameTimer = 0; queue(); }, delay);
+    else queue();
   }catch(e){}
+}
+
+function updateVisualizerSignal(features){
+  var source = features || {bands:Array(9).fill(0), energy:0, beat:0, activeBands:visualizerActiveBands};
+  var bands = Array.from({length:9}, (_unused, index)=>clamp01(source.bands && source.bands[index]));
+  var up = 0.42;
+  var down = 0.18;
+  for(var index = 0; index < 9; index++){
+    var previous = visualizerBands[index] || 0;
+    var next = bands[index];
+    visualizerBands[index] = previous + (next - previous) * (next > previous ? up : down);
+  }
+  var mix = (previous, next)=>previous + (next - previous) * (next > previous ? up : down);
+  visualizerEnergy = mix(visualizerEnergy, clamp01(source.energy));
+  visualizerBeatPulse = mix(visualizerBeatPulse, clamp01(source.beat));
+  visualizerBass = (visualizerBands[0] + visualizerBands[1] + visualizerBands[2]) / 3;
+  visualizerMid = (visualizerBands[3] + visualizerBands[4] + visualizerBands[5]) / 3;
+  visualizerTreble = (visualizerBands[6] + visualizerBands[7] + visualizerBands[8]) / 3;
+  if(source.activeBands) applyVisualizerBandLumaMap(source.activeBands);
 }
 
 function visualizerFrame(ts){
   visualizerFrameHandle = 0;
   try{
-    const nowTs = Number(ts || performance.now() || 0);
-    const cfg = currentVisualizerRenderConfig(ts);
-    const residual = visualizerResidualVisible(nowTs);
-    const pathNeedsFrame = visualizerEnabled && (visualizerActive || residual) && isPathPillVisible();
-    const hasResidualEnergy = visualizerEnabled && (visualizerEnergy > 0.003 || visualizerBass > 0.003 || visualizerMid > 0.003 || visualizerTreble > 0.003);
-    const glassNeedsFrame = visualizerEnabled || visualizerActive || residual || hasResidualEnergy || pathNeedsFrame;
-    const fpsInterval = 1000 / normalizeVisualizerFpsLock(visualizerFpsLock);
-    const interval = glassNeedsFrame ? Math.max(cfg.interval, fpsInterval) : 180;
-    if(visualizerLastFrameTs && (nowTs - visualizerLastFrameTs) < interval){
-      scheduleVisualizerFrame(interval - (nowTs - visualizerLastFrameTs));
+    var now = Number(ts || performance.now() || 0);
+    var interval = 1000 / normalizeVisualizerFpsLock(visualizerFpsLock);
+    if(visualizerLastFrameTs && now - visualizerLastFrameTs < interval){
+      scheduleVisualizerFrame(interval - (now - visualizerLastFrameTs));
       return;
     }
-    visualizerLastFrameTs = nowTs;
-    const el = currentVisualizerMediaElement();
-    const cachedFeatures = visualizerEnabled && visualizerActive && !document.hidden ? sampleCachedVisualizerAnalysis(el) : null;
-    const mediaKind = currentVisualizerMediaKind();
-    const canAnalyze = !!(mediaKind !== "video" && !cachedFeatures && visualizerEnabled && visualizerActive && !document.hidden && el && ensureVisualizerAudioGraphFor(el) && visualizerAnalyser && visualizerData);
-    let nextBass = 0;
-    let nextMid = 0;
-    let nextTreble = 0;
-    let nextEnergy = 0;
-    let nextBands = [0, 0, 0, 0, 0, 0, 0];
-    if(cachedFeatures){
-      nextBass = cachedFeatures.bass;
-      nextMid = cachedFeatures.mid;
-      nextTreble = cachedFeatures.treble;
-      nextEnergy = cachedFeatures.energy;
-      nextBands = cachedFeatures.bands;
-    }else if(canAnalyze){
-      try{ visualizerAnalyser.getByteFrequencyData(visualizerData); }catch(e){}
-      const n = visualizerData.length || 0;
-      if(n > 0){
-        const bassEnd = Math.max(1, Math.floor(n * 0.16));
-        const midEnd = Math.max(bassEnd + 1, Math.floor(n * 0.50));
-        let bassSum = 0, midSum = 0, trebleSum = 0, allSum = 0;
-        const bandCuts = [0, 0.055, 0.12, 0.24, 0.42, 0.60, 0.78, 1.0].map(x=>Math.max(0, Math.min(n, Math.round(n * x))));
-        const bandSums = [0, 0, 0, 0, 0, 0, 0];
-        const bandCounts = [0, 0, 0, 0, 0, 0, 0];
-        for(let i = 0; i < n; i++){
-          const v = Number(visualizerData[i] || 0) / 255;
-          allSum += v;
-          if(i < bassEnd) bassSum += v;
-          else if(i < midEnd) midSum += v;
-          else trebleSum += v;
-          for(let bi = 0; bi < 7; bi++){
-            if(i >= bandCuts[bi] && i < Math.max(bandCuts[bi] + 1, bandCuts[bi + 1])){
-              bandSums[bi] += v;
-              bandCounts[bi] += 1;
-              break;
-            }
-          }
-        }
-        nextBass = bassSum / Math.max(1, bassEnd);
-        nextMid = midSum / Math.max(1, midEnd - bassEnd);
-        nextTreble = trebleSum / Math.max(1, n - midEnd);
-        nextEnergy = allSum / n;
-        const bassPeak = Math.min(1, Math.max(0, (nextBass - 0.08) * 1.90));
-        const midPeak = Math.min(1, Math.max(0, (nextMid - 0.06) * 1.62));
-        const treblePeak = Math.min(1, Math.max(0, (nextTreble - 0.05) * 1.72));
-        const energyPeak = Math.min(1, Math.max(0, (nextEnergy - 0.05) * 1.85));
-        nextBass = Math.min(1, (nextBass * 0.55) + (bassPeak * 0.95));
-        nextMid = Math.min(1, (nextMid * 0.62) + (midPeak * 0.88));
-        nextTreble = Math.min(1, (nextTreble * 0.58) + (treblePeak * 0.92));
-        nextEnergy = Math.min(1, (nextEnergy * 0.45) + (energyPeak * 1.05) + (bassPeak * 0.12));
-        nextBands = bandSums.map((sum, idx)=>{
-          const raw = sum / Math.max(1, bandCounts[idx]);
-          const lift = idx < 2 ? 1.95 : (idx < 5 ? 1.72 : 1.88);
-          const floor = idx < 2 ? 0.07 : (idx < 5 ? 0.055 : 0.045);
-          return Math.min(1, raw * 0.58 + Math.max(0, raw - floor) * lift);
-        });
+    var elapsed = visualizerLastFrameTs ? Math.max(1, now - visualizerLastFrameTs) : interval;
+    visualizerLastFrameTs = now;
+    updateVisualizerArtTransition(now);
+    updateVisualizerTrackTransition(now);
+    visualizerActive = visualizerShouldShow();
+    visualizerFadeTarget = visualizerActive && visualizerArtField.loaded ? 1 : 0;
+    var fadeWasVisible = visualizerFade > 0.002;
+    var transport = window.DebriPod && window.DebriPod.playbackTransport;
+    var transportLevel = transport && transport.visualizerLevel(currentVisualizerMediaElement());
+    var fadeStep = Math.min(1, elapsed / 260);
+    if(transportLevel != null && visualizerEnabled && visualizerArtField.loaded && currentVisualizerMediaKind() !== "video"){
+      visualizerFade = clamp01(transportLevel);
+      visualizerFadeTarget = transport.isPaused(currentVisualizerMediaElement()) ? 0 : 1;
+    }else if(visualizerTransportWasActive && visualizerFadeTarget === 1){
+      visualizerFade = 1;
+    }else visualizerFade += (visualizerFadeTarget - visualizerFade) * fadeStep;
+    visualizerTransportWasActive = transportLevel != null;
+    if(Math.abs(visualizerFadeTarget - visualizerFade) < 0.002) visualizerFade = visualizerFadeTarget;
+    if(fadeWasVisible && visualizerFadeTarget === 0 && visualizerFade === 0) visualizerNeedsBlackFrame = true;
+    var media = currentVisualizerMediaElement();
+    var features = visualizerActive && media && !document.hidden ? (sampleCachedVisualizerAnalysis(media) || liveVisualizerFeatures(media)) : null;
+    updateVisualizerSignal(features);
+    var contrastState = visualizerFade > 0.002 ? "active" : "paused";
+    if(contrastState !== visualizerContrastState){
+      visualizerContrastState = contrastState;
+      applySelectedTextContrast();
+    }
+    var needsBlackGlassFrame = visualizerNeedsBlackFrame;
+    if(visualizerFade > 0.002 || visualizerNeedsBlackFrame){
+      renderVisualizerWebGL();
+      visualizerNeedsBlackFrame = false;
+    }
+    if(visualizerBg){
+      var showing = visualizerFade > 0.002;
+      visualizerBg.classList.toggle("active", showing);
+      visualizerBg.classList.toggle("off", !showing);
+      if(showing){
+        visualizerBg.style.removeProperty("opacity");
+        visualizerBg.style.removeProperty("transition");
+      }else{
+        visualizerBg.style.setProperty("transition", "none");
+        visualizerBg.style.setProperty("opacity", "0");
       }
-    }else if(visualizerEnabled && !document.hidden){
-      const idle = nowTs * 0.001;
-      nextBass = 0.10 + Math.sin(idle * 0.71) * 0.035;
-      nextMid = 0.08 + Math.sin(idle * 0.53 + 1.6) * 0.025;
-      nextTreble = 0.06 + Math.sin(idle * 0.91 + 2.4) * 0.020;
-      nextEnergy = 0.08 + Math.sin(idle * 0.43) * 0.025;
-      nextBands = [nextBass, nextBass * .82, nextMid * .86, nextMid, nextMid * .78, nextTreble * .86, nextTreble];
     }
-    const easeUp = 0.42;
-    const easeDown = 0.18;
-    const mixVal = (prev, nxt)=> prev + (nxt - prev) * (nxt > prev ? easeUp : easeDown);
-    visualizerBass = mixVal(visualizerBass, nextBass);
-    visualizerMid = mixVal(visualizerMid, nextMid);
-    visualizerTreble = mixVal(visualizerTreble, nextTreble);
-    visualizerEnergy = mixVal(visualizerEnergy, nextEnergy);
-    visualizerBands = visualizerBands.map((prev, idx)=> mixVal(prev || 0, nextBands[idx] || 0));
-    if(cachedFeatures){
-      visualizerBeatPulse = visualizerBeatPulse + (cachedFeatures.beat - visualizerBeatPulse) * (cachedFeatures.beat > visualizerBeatPulse ? 0.54 : 0.22);
-    }else{
-      updateVisualizerTempo(nowTs, nextBands[0] || nextBass, nextEnergy);
-    }
-    try{ if(state) state.visualizerBpm = Math.round(visualizerBpm); }catch(e){}
-    const visibleKeys = visibleVisualizerRendererKeys();
-    const visibleSignature = visibleKeys.join(",");
-    const visibleKeysChanged = visibleSignature !== visualizerLastVisibleRendererSignature;
-    visualizerLastVisibleRendererSignature = visibleSignature;
-    const paletteRolesSignature = visualizerPaletteRolesSignature();
-    const paletteRolesChanged = paletteRolesSignature !== visualizerLastPaletteRolesSignature;
-    visualizerLastPaletteRolesSignature = paletteRolesSignature;
-    const rowSignature = selectedRowGeometrySignature();
-    const selectedRowChanged = rowSignature !== visualizerLastSelectedRowSignature;
-    visualizerLastSelectedRowSignature = rowSignature;
-    const sourceMotionActive = !!(visualizerActive || residual);
-    const renderedVisualizer = renderVisualizerWebGL(nowTs);
-    const textureSignature = visualizerTextureSignature(nowTs, sourceMotionActive);
-    const textureChanged = !!(renderedVisualizer && textureSignature !== visualizerLastTextureSignature && (sourceMotionActive || paletteRolesChanged || visibleKeysChanged));
-    visualizerLastTextureSignature = textureSignature;
-    const selectedContrastChanged = (paletteRolesChanged || sourceMotionActive || selectedRowChanged || visibleKeysChanged)
-      ? applySelectedTextContrast({force:paletteRolesChanged || selectedRowChanged || visibleKeysChanged})
-      : false;
-    handleVisualizerLiquidGlassChanges(currentVisualizerFrameState(nowTs), {
-      visibleKeys: visibleKeys,
-      visibleKeysChanged: visibleKeysChanged,
-      paletteRolesChanged: paletteRolesChanged,
-      selectedContrastChanged: selectedContrastChanged,
-      textureChanged: textureChanged
-    });
-  }catch(e){}
-  try{
-    const residualNow = visualizerResidualVisible(performance.now());
-    const hasEnergyNow = visualizerEnabled && (visualizerEnergy > 0.003 || visualizerBass > 0.003 || visualizerMid > 0.003 || visualizerTreble > 0.003);
-    if(!visualizerActive && !residualNow && !hasEnergyNow && visualizerBg){
-      visualizerBg.classList.remove("active");
-      visualizerBg.classList.add("off");
-    }
-    scheduleVisualizerFrame((visualizerEnabled || visualizerActive || residualNow || hasEnergyNow || (visualizerEnabled && residualNow && isPathPillVisible())) ? 0 : 160);
-  }catch(e){
-    scheduleVisualizerFrame(160);
-  }
-}
-
-function ensureVisualizerFrameLoop(){
-  try{
-    scheduleVisualizerFrame(0);
-  }catch(e){}
-}
-if(npArt){
-  var npArtPinToggleTs = 0;
-  npArt.addEventListener("pointerup", (ev)=>{
     try{
-      ev.preventDefault();
-      ev.stopPropagation();
-      if(ev.stopImmediatePropagation) ev.stopImmediatePropagation();
-      npArtPinToggleTs = performance.now();
+      if(typeof refreshLiquidGlassVisualizerSources === "function" && visualizerFade > 0.002) refreshLiquidGlassVisualizerSources("reactive artwork visualizer");
+      if(typeof renderLiquidGlassVisualizerSourceNow === "function" && visualizerFade > 0.002) renderLiquidGlassVisualizerSourceNow(currentVisualizerFrameState(now), {activeAnimating:true});
+      if(typeof renderLiquidGlassVisualizerSourceNow === "function" && visualizerFade <= 0.002 && (fadeWasVisible || needsBlackGlassFrame)) renderLiquidGlassVisualizerSourceNow(currentVisualizerFrameState(now), {activeAnimating:false});
     }catch(e){}
-    togglePlaybackPillsFromArt();
-  }, {passive:false});
-  npArt.addEventListener("click", (ev)=>{
-    try{
-      ev.preventDefault();
-      ev.stopPropagation();
-      if(ev.stopImmediatePropagation) ev.stopImmediatePropagation();
-      if(performance.now() - npArtPinToggleTs < 500) return;
-    }catch(e){}
-    togglePlaybackPillsFromArt();
-  });
-}
-if(nowPlaying){
-  nowPlaying.addEventListener("click", (ev)=>{
-    try{
-      const tgt = ev.target;
-      if(tgt && tgt.closest && tgt.closest(".infoPill, .npVideoOverlay, input, button, select, textarea")) return;
-      togglePlaybackPillsFromArt();
-    }catch(e){}
-  });
-}
-
-
-function clampByte(n){
-  var v = Math.round(Number(n || 0));
-  if(!isFinite(v)) return 0;
-  return Math.max(0, Math.min(255, v));
-}
-
-function relativeLuminanceRgb(rgb){
-  const r = clampByte(rgb.r) / 255;
-  const g = clampByte(rgb.g) / 255;
-  const b = clampByte(rgb.b) / 255;
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-function updateVisualizerAlbumBrightnessFromPalette(colors){
-  try{
-    const list = (colors || []).filter(Boolean);
-    if(!list.length){
-      visualizerAlbumBrightness = 0.5;
-      return;
-    }
-    let maxLum = 0;
-    list.forEach(c=>{ maxLum = Math.max(maxLum, relativeLuminanceRgb(c)); });
-    visualizerAlbumBrightness = Math.max(0.05, Math.min(1, maxLum || 0.5));
-  }catch(e){
-    visualizerAlbumBrightness = 0.5;
-  }
-}
-
-function currentVisualizerBrightnessScale(){
-  const pct = normalizeVisualizerMaxBrightnessPct(uiSettings.visualizerMaxBrightnessPct);
-  if(pct <= 0) return 0;
-  const remappedPct = pct * (230 / 60);
-  return Math.max(0.18, Math.max(0, remappedPct / 100) * visualizerAlbumBrightness);
-}
-
-function rgbaFrom(rgb, a){
-  return "rgba(" + clampByte(rgb.r) + "," + clampByte(rgb.g) + "," + clampByte(rgb.b) + "," + Number(a).toFixed(3).replace(/0+$/,'').replace(/\.$/,'') + ")";
-}
-
-function mixRgb(a, b, t){
-  var p = Math.max(0, Math.min(1, Number(t || 0)));
-  return {
-    r: Math.round((a.r || 0) + ((b.r || 0) - (a.r || 0)) * p),
-    g: Math.round((a.g || 0) + ((b.g || 0) - (a.g || 0)) * p),
-    b: Math.round((a.b || 0) + ((b.b || 0) - (a.b || 0)) * p)
-  };
-}
-
-function themeFromBase(base){
-  var white = {r:255,g:255,b:255};
-  var black = {r:0,g:0,b:0};
-  var a = mixRgb(base, white, .16);
-  var b = mixRgb(base, {r:94,g:92,b:230}, .32);
-  var c = mixRgb(base, {r:255,g:69,b:58}, .22);
-  return {
-    accent: rgbaFrom(a, .88),
-    accentStrong: rgbaFrom(mixRgb(base, white, .12), 1),
-    accentSoft: rgbaFrom(mixRgb(base, black, .06), .20),
-    accentOutline: rgbaFrom(mixRgb(base, white, .10), .46),
-    accentBar: rgbaFrom(mixRgb(base, white, .10), .94),
-    accentGlow: rgbaFrom(base, .34),
-    visualizerA: rgbaFrom(a, .46),
-    visualizerB: rgbaFrom(b, .34),
-    visualizerC: rgbaFrom(c, .22)
-  };
-}
-
-function applyThemeVars(theme){
-  var t = theme || defaultTheme;
-  var root = document.documentElement;
-  try{
-    root.style.setProperty("--theme-accent", t.accent || defaultTheme.accent);
-    root.style.setProperty("--theme-accent-strong", t.accentStrong || defaultTheme.accentStrong);
-    root.style.setProperty("--theme-accent-soft", t.accentSoft || defaultTheme.accentSoft);
-    root.style.setProperty("--theme-accent-outline", t.accentOutline || defaultTheme.accentOutline);
-    root.style.setProperty("--theme-accent-bar", t.accentBar || defaultTheme.accentBar);
-    root.style.setProperty("--theme-accent-glow", t.accentGlow || defaultTheme.accentGlow);
-    root.style.setProperty("--theme-visualizer-a", t.visualizerA || defaultTheme.visualizerA);
-    root.style.setProperty("--theme-visualizer-b", t.visualizerB || defaultTheme.visualizerB);
-    root.style.setProperty("--theme-visualizer-c", t.visualizerC || defaultTheme.visualizerC);
   }catch(e){}
+  if(visualizerShouldSchedule(visualizerFade, visualizerFadeTarget, visualizerNeedsBlackFrame)) scheduleVisualizerFrame(0);
 }
 
-function visualizerShouldShow(){
-  try{
-    const media = currentVisualizerMediaElement();
-    return !!(visualizerEnabled && media && !media.paused && !media.ended);
-  }catch(e){
-    return false;
-  }
-}
-
-var visualizerResidualUntil = 0;
-function visualizerResidualVisible(ts){
-  try{
-    return !!(visualizerEnabled && Number(ts || performance.now()) < visualizerResidualUntil);
-  }catch(e){
-    return false;
-  }
-}
+function ensureVisualizerFrameLoop(){ scheduleVisualizerFrame(0); }
 
 function setVisualizerActive(on){
-  var wasActive = !!visualizerActive;
-  if(on && !ensureVisualizerWebGL()) on = false;
   visualizerActive = !!on;
-  if(wasActive && !visualizerActive) visualizerResidualUntil = performance.now() + 2200;
-  try{
-    if(!visualizerBg) return;
-    visualizerBg.classList.toggle("active", !!on);
-    visualizerBg.classList.toggle("off", !on);
-    renderVisualizerWebGL(performance.now());
-    try{ if(typeof renderNowPlayingArtTexture === "function") renderNowPlayingArtTexture(performance.now()); }catch(e){}
-    if(on && visualizerFrameTimer){
-      clearTimeout(visualizerFrameTimer);
-      visualizerFrameTimer = 0;
-    }
-    scheduleVisualizerFrame(0);
-  }catch(e){}
+  visualizerFadeTarget = visualizerActive && visualizerArtField.loaded ? 1 : 0;
+  if(!visualizerActive) visualizerNeedsBlackFrame = true;
+  scheduleVisualizerFrame(0);
 }
 
 function updateVisualizerState(){
-  ensureVisualizerFrameLoop();
   setVisualizerActive(visualizerShouldShow());
+  ensureVisualizerFrameLoop();
 }
 
 function setVisualizerEnabled(on){
   visualizerEnabled = !!on;
+  if(visualizerEnabled && window.DebriPod && window.DebriPod.wallpaper) window.DebriPod.wallpaper.clear();
   uiSettings.visualizer = visualizerEnabled;
   saveUiSettings();
   updateVisualizerState();
@@ -1326,7 +919,6 @@ function setVisualizerEnabled(on){
 function setVisualizerMaxBrightnessPct(value){
   uiSettings.visualizerMaxBrightnessPct = normalizeVisualizerMaxBrightnessPct(value);
   saveUiSettings();
-  renderVisualizerWebGL(performance.now());
   scheduleVisualizerFrame(0);
 }
 
@@ -1338,578 +930,31 @@ function setVisualizerFpsLock(value){
   scheduleVisualizerFrame(0);
 }
 
+function setVisualizerRotationsPerTrack(value){
+  var normalized = normalizeVisualizerRotationsPerTrack(value);
+  uiSettings.visualizerRotationsPerTrack = normalized;
+  try{ saveUiSettings(); }catch(e){}
+  scheduleVisualizerFrame(0);
+}
+
 function cycleVisualizerFpsLock(){
-  var order = [30, 60, 120];
-  var idx = order.indexOf(normalizeVisualizerFpsLock(visualizerFpsLock));
-  setVisualizerFpsLock(order[(idx + 1) % order.length]);
-}
-
-function rgbDistance(a, b){
-  var dr = (a.r || 0) - (b.r || 0);
-  var dg = (a.g || 0) - (b.g || 0);
-  var db = (a.b || 0) - (b.b || 0);
-  return Math.sqrt(dr * dr + dg * dg + db * db);
-}
-
-function rgbSaturation(rgb){
-  var mx = Math.max(rgb.r || 0, rgb.g || 0, rgb.b || 0);
-  var mn = Math.min(rgb.r || 0, rgb.g || 0, rgb.b || 0);
-  return mx ? (mx - mn) / mx : 0;
-}
-
-function rgbLuma(rgb){
-  return ((rgb.r || 0) * .299 + (rgb.g || 0) * .587 + (rgb.b || 0) * .114) / 255;
-}
-
-function rgbToHex(rgb){
-  return "#" + [rgb.r, rgb.g, rgb.b].map(v=>clampByte(v).toString(16).padStart(2, "0")).join("");
-}
-
-function cssColorToRgb(value){
-  var s = String(value || "").trim();
-  var m = s.match(/^rgba?\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)(?:\s*,\s*([+-]?\d*(?:\.\d+)?))?\s*\)$/i);
-  if(m){
-    return {
-      r: clampByte(m[1]),
-      g: clampByte(m[2]),
-      b: clampByte(m[3]),
-      a: Math.max(0, Math.min(1, m[4] == null || m[4] === "" ? 1 : Number(m[4])))
-    };
-  }
-  var hex = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
-  if(hex){
-    var rgb = rgbFromHex(hex[0], null);
-    if(rgb) rgb.a = 1;
-    return rgb;
-  }
-  return null;
-}
-
-function srgbChannelToLinear(value){
-  var v = Math.max(0, Math.min(1, Number(value || 0) / 255));
-  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-}
-
-function relativeLuminance(rgb){
-  return srgbChannelToLinear(rgb.r) * 0.2126 + srgbChannelToLinear(rgb.g) * 0.7152 + srgbChannelToLinear(rgb.b) * 0.0722;
-}
-
-function contrastRatio(a, b){
-  var la = relativeLuminance(a);
-  var lb = relativeLuminance(b);
-  var hi = Math.max(la, lb);
-  var lo = Math.min(la, lb);
-  return (hi + 0.05) / (lo + 0.05);
-}
-
-function brightenRgb(rgb, amount){
-  var p = Math.max(0, Math.min(1, Number(amount || 0)));
-  return {
-    r: (rgb.r || 0) + (255 - (rgb.r || 0)) * p,
-    g: (rgb.g || 0) + (255 - (rgb.g || 0)) * p,
-    b: (rgb.b || 0) + (255 - (rgb.b || 0)) * p
-  };
-}
-
-function darkenRgb(rgb, amount){
-  var p = 1 - Math.max(0, Math.min(1, Number(amount || 0)));
-  return {r:(rgb.r || 0) * p, g:(rgb.g || 0) * p, b:(rgb.b || 0) * p};
-}
-
-function visibleRgbLuma(rgb){
-  var alpha = rgb && rgb.a == null ? 1 : Number(rgb && rgb.a);
-  return rgbLuma(rgb || {}) * Math.max(0, Math.min(1, Number.isFinite(alpha) ? alpha : 1));
-}
-
-function minBrightenToLuma(rgb, targetLuma){
-  var base = rgbLuma(rgb || {});
-  var target = Math.max(0, Math.min(1, Number(targetLuma || 0)));
-  if(base >= target) return 0;
-  return Math.max(0, Math.min(1, (target - base) / Math.max(0.001, 1 - base)));
-}
-
-function selectedTextRenderRgb(rgb, list){
-  try{
-    var listStyle = window.getComputedStyle ? window.getComputedStyle(list || document.documentElement) : null;
-    var rootStyle = window.getComputedStyle ? window.getComputedStyle(document.documentElement) : null;
-    var rowText = cssColorToRgb(
-      (listStyle && String(listStyle.getPropertyValue("--dp-text-rows") || "").trim()) ||
-      (rootStyle && String(rootStyle.getPropertyValue("--dp-text-rows") || "").trim())
-    );
-    if(!rowText) return rgb;
-    var boost = minBrightenToLuma(rgb, Math.min(1, visibleRgbLuma(rowText) + 0.015));
-    return boost > 0 ? brightenRgb(rgb, boost) : rgb;
-  }catch(e){}
-  return rgb;
-}
-
-function bestContrastCandidate(bg, palette){
-  var candidates = [];
-  (palette || []).forEach((c)=>{
-    candidates.push(c, brightenRgb(c, .42), brightenRgb(c, .72), darkenRgb(c, .44), darkenRgb(c, .72));
-  });
-  candidates.push({r:255,g:255,b:255}, {r:0,g:0,b:0});
-  var best = candidates[0] || {r:255,g:255,b:255};
-  var bestScore = -1;
-  candidates.forEach((c)=>{
-    var ratio = contrastRatio(bg, c);
-    var paletteAffinity = (palette || []).some(p=> rgbDistance(p, c) < 2) ? 0.18 : 0;
-    var score = ratio + paletteAffinity;
-    if(score > bestScore){
-      bestScore = score;
-      best = c;
-    }
-  });
-  return {rgb:{r:clampByte(best.r), g:clampByte(best.g), b:clampByte(best.b)}, contrast:bestScore};
-}
-
-function paletteContainsRgb(palette, rgb){
-  try{
-    return (palette || []).some((c)=> rgbDistance(c, rgb) < 1.5);
-  }catch(e){
-    return false;
-  }
-}
-
-function bestPaletteContrastCandidate(bg, palette){
-  var colors = (palette || []).filter(Boolean);
-  var best = null;
-  var bestRatio = -1;
-  colors.forEach((color)=>{
-    if(rgbDistance(bg, color) < 1.5) return;
-    var ratio = contrastRatio(bg, color);
-    if(ratio > bestRatio){
-      best = color;
-      bestRatio = ratio;
-    }
-  });
-  if(best && bestRatio >= 3){
-    return {rgb:{r:clampByte(best.r), g:clampByte(best.g), b:clampByte(best.b)}, contrast:bestRatio, fallback:false};
-  }
-  var fallbacks = [{r:255,g:255,b:255}, {r:0,g:0,b:0}];
-  var fallbackBest = best || fallbacks[0];
-  var fallbackRatio = Math.max(0, bestRatio);
-  fallbacks.forEach((color)=>{
-    var ratio = contrastRatio(bg, color);
-    var inPalette = paletteContainsRgb(colors, color);
-    if(inPalette && ratio > fallbackRatio){
-      fallbackBest = color;
-      fallbackRatio = ratio;
-      best = color;
-    }else if(bestRatio < 3 && !inPalette && ratio > fallbackRatio){
-      fallbackBest = color;
-      fallbackRatio = ratio;
-    }
-  });
-  return {
-    rgb:{r:clampByte(fallbackBest.r), g:clampByte(fallbackBest.g), b:clampByte(fallbackBest.b)},
-    contrast:fallbackRatio,
-    fallback:!paletteContainsRgb(colors, fallbackBest)
-  };
-}
-
-function paletteContrastPairs(palette){
-  return (palette || []).map((color)=>{
-    var best = bestPaletteContrastCandidate(color, palette);
-    return {
-      color: rgbToHex(color),
-      contrast: rgbToHex(best.rgb),
-      contrastRatio: Number(best.contrast || 0),
-      fallback: best.fallback === true
-    };
-  });
-}
-
-function buildVisualizerPaletteObject(colors){
-  var palette = (Array.isArray(colors) && colors.length ? colors : defaultVisualizerPalette)
-    .map(c=>({r:clampByte(c.r), g:clampByte(c.g), b:clampByte(c.b)}));
-  palette = palette.slice(0, MAX_VISUALIZER_PALETTE_COLORS);
-  var contrastPairs = paletteContrastPairs(palette);
-  var contrastMap = {};
-  contrastPairs.forEach((pair)=>{ contrastMap[pair.color] = pair; });
-  var roleNames = ["low", "lowHigh", "lowMid", "mid", "upperMid", "highLow", "high"];
-  var roles = {};
-  roleNames.forEach((name, idx)=>{
-    var bg = palette[idx % palette.length] || defaultVisualizerPalette[idx % defaultVisualizerPalette.length];
-    var best = contrastPairs[idx % contrastPairs.length] || {};
-    roles[name] = {
-      color: rgbToHex(bg),
-      contrast: best.contrast || rgbToHex(bestPaletteContrastCandidate(bg, palette).rgb),
-      contrastRatio: Number(best.contrastRatio || 0)
-    };
-  });
-  var darkText = bestContrastCandidate({r:18,g:18,b:22}, palette).rgb;
-  var lightText = bestContrastCandidate({r:236,g:238,b:242}, palette).rgb;
-  var selectedFallback = bestPaletteContrastCandidate(palette[0] || defaultVisualizerPalette[0], palette).rgb;
-  return {
-    version: 1,
-    colors: palette.map(rgbToHex),
-    contrastPairs: contrastPairs,
-    contrastMap: contrastMap,
-    metadata: {
-      paletteColorCount: palette.length,
-      contrastSource: "palette"
-    },
-    roles: roles,
-    ui: {
-      darkText: rgbToHex(darkText),
-      lightText: rgbToHex(lightText),
-      clearEngraveA: roles.low.contrast,
-      clearEngraveB: roles.high.contrast,
-      selectedFallbackText: rgbToHex(selectedFallback),
-      selectedFallbackPillText: rgbToHex(selectedFallback),
-      selectedPillEdge: roles.mid.contrast,
-      wheelText: rgbToHex(selectedFallback)
-    }
-  };
-}
-
-function rgbFromHex(hex, fallback){
-  var s = String(hex || "").trim().replace(/^#/, "");
-  if(s.length === 3) s = s.split("").map(ch=>ch + ch).join("");
-  if(s.length !== 6) return fallback || {r:255,g:255,b:255};
-  var n = parseInt(s, 16);
-  if(!Number.isFinite(n)) return fallback || {r:255,g:255,b:255};
-  return {r:(n >> 16) & 255, g:(n >> 8) & 255, b:n & 255};
-}
-
-function colorsFromPaletteObject(paletteObj){
-  try{
-    const colors = paletteObj && Array.isArray(paletteObj.colors) ? paletteObj.colors : [];
-    const out = colors.map(c=>rgbFromHex(c, null)).filter(Boolean);
-    return out.length ? out : null;
-  }catch(e){
-    return null;
-  }
-}
-
-function normalizeVisualizerPaletteObject(paletteObj, colors){
-  try{
-    const normalized = buildVisualizerPaletteObject(colors || colorsFromPaletteObject(paletteObj) || defaultVisualizerPalette);
-    if(!paletteObj || typeof paletteObj !== "object") return normalized;
-    const out = Object.assign({}, paletteObj, {
-      version: paletteObj.version || normalized.version,
-      colors: normalized.colors,
-      roles: normalized.roles,
-      ui: Object.assign({}, normalized.ui, paletteObj.ui || {}),
-      contrastPairs: Array.isArray(paletteObj.contrastPairs) && paletteObj.contrastPairs.length >= normalized.colors.length
-        ? paletteObj.contrastPairs
-        : normalized.contrastPairs,
-      contrastMap: paletteObj.contrastMap && typeof paletteObj.contrastMap === "object"
-        ? paletteObj.contrastMap
-        : normalized.contrastMap,
-      metadata: Object.assign({}, normalized.metadata, paletteObj.metadata || {})
-    });
-    out.metadata.paletteColorCount = normalized.colors.length;
-    if(!out.metadata.contrastSource) out.metadata.contrastSource = "palette";
-    return out;
-  }catch(e){
-    return buildVisualizerPaletteObject(defaultVisualizerPalette);
-  }
-}
-
-function roleWeightsForSelectedText(){
-  try{
-    var bands = visualizerBands && visualizerBands.length ? visualizerBands : [visualizerBass, visualizerBass, visualizerMid, visualizerMid, visualizerMid, visualizerTreble, visualizerTreble];
-    var low = clamp01(((bands[0] || 0) + (bands[1] || 0)) * .5 + visualizerBass * .45 + visualizerBeatPulse * .18);
-    var mid = clamp01(((bands[2] || 0) + (bands[3] || 0) + (bands[4] || 0)) / 3 + visualizerMid * .42);
-    var high = clamp01(((bands[5] || 0) + (bands[6] || 0)) * .5 + visualizerTreble * .48);
-    var rowBias = .5;
-    const row = libList ? libList.querySelector(".ipodItem.sel") : null;
-    if(row){
-      const rect = row.getBoundingClientRect();
-      rowBias = clamp01((rect.top + rect.height * .5) / Math.max(1, window.innerHeight || 1));
-    }
-    low *= 0.82 + rowBias * 0.34;
-    high *= 1.16 - rowBias * 0.32;
-    var total = low + mid + high;
-    if(total < 0.001) return {low:0.18, mid:0.42, high:0.40};
-    return {low:low / total, mid:mid / total, high:high / total};
-  }catch(e){
-    return {low:0.18, mid:0.42, high:0.40};
-  }
-}
-
-function blendRoleContrast(roles, mix){
-  var low = rgbFromHex(roles.low && roles.low.contrast);
-  var mid = rgbFromHex(roles.mid && roles.mid.contrast);
-  var high = rgbFromHex(roles.high && roles.high.contrast);
-  return {
-    r: low.r * mix.low + mid.r * mix.mid + high.r * mix.high,
-    g: low.g * mix.low + mid.g * mix.mid + high.g * mix.high,
-    b: low.b * mix.low + mid.b * mix.mid + high.b * mix.high
-  };
-}
-
-function applySelectedTextContrast(options){
-  try{
-    const opts = options || {};
-    const list = libList || document.getElementById("libList");
-    if(!list) return false;
-    const paletteObj = currentVisualizerPalette || buildVisualizerPaletteObject(defaultVisualizerPalette);
-    const nextMix = roleWeightsForSelectedText();
-    selectedTextContrastMix = {
-      low: selectedTextContrastMix.low + (nextMix.low - selectedTextContrastMix.low) * 0.16,
-      mid: selectedTextContrastMix.mid + (nextMix.mid - selectedTextContrastMix.mid) * 0.16,
-      high: selectedTextContrastMix.high + (nextMix.high - selectedTextContrastMix.high) * 0.16
-    };
-    var next = blendRoleContrast(paletteObj.roles || {}, selectedTextContrastMix);
-    selectedContrastRgb = {
-      r: selectedContrastRgb.r + (next.r - selectedContrastRgb.r) * 0.22,
-      g: selectedContrastRgb.g + (next.g - selectedContrastRgb.g) * 0.22,
-      b: selectedContrastRgb.b + (next.b - selectedContrastRgb.b) * 0.22
-    };
-    selectedPillContrastRgb = {
-      r: selectedPillContrastRgb.r + (next.r - selectedPillContrastRgb.r) * 0.20,
-      g: selectedPillContrastRgb.g + (next.g - selectedPillContrastRgb.g) * 0.20,
-      b: selectedPillContrastRgb.b + (next.b - selectedPillContrastRgb.b) * 0.20
-    };
-    const rootEl = document.documentElement;
-    const renderContrastRgb = selectedTextRenderRgb(selectedContrastRgb, list);
-    const renderPillContrastRgb = selectedTextRenderRgb(selectedPillContrastRgb, list);
-    const contrast = rgbToHex(selectedContrastRgb);
-    const pillContrast = rgbToHex(selectedPillContrastRgb);
-    const renderContrast = rgbToHex(renderContrastRgb);
-    const renderPillContrast = rgbToHex(renderPillContrastRgb);
-    const pillEdge = paletteObj.ui && paletteObj.ui.selectedPillEdge ? paletteObj.ui.selectedPillEdge : rgbToHex(selectedPillContrastRgb);
-    const changed = !!(opts.force ||
-      !selectedContrastAppliedRgb ||
-      !selectedPillContrastAppliedRgb ||
-      !selectedRenderContrastAppliedRgb ||
-      !selectedPillRenderContrastAppliedRgb ||
-      rgbDistance(selectedContrastRgb, selectedContrastAppliedRgb) > 4 ||
-      rgbDistance(selectedPillContrastRgb, selectedPillContrastAppliedRgb) > 4 ||
-      rgbDistance(renderContrastRgb, selectedRenderContrastAppliedRgb) > 4 ||
-      rgbDistance(renderPillContrastRgb, selectedPillRenderContrastAppliedRgb) > 4 ||
-      selectedPillEdgeApplied !== pillEdge);
-    if(!changed) return false;
-    rootEl.style.setProperty("--lib-selected-contrast", contrast);
-    rootEl.style.setProperty("--lib-selected-pill-contrast", pillContrast);
-    rootEl.style.setProperty("--lib-selected-render-contrast", renderContrast);
-    rootEl.style.setProperty("--lib-selected-pill-render-contrast", renderPillContrast);
-    rootEl.style.setProperty("--lib-selected-pill-edge", pillEdge);
-    list.style.setProperty("--lib-selected-contrast", contrast);
-    list.style.setProperty("--lib-selected-pill-contrast", pillContrast);
-    list.style.setProperty("--lib-selected-render-contrast", renderContrast);
-    list.style.setProperty("--lib-selected-pill-render-contrast", renderPillContrast);
-    list.style.setProperty("--lib-selected-pill-edge", pillEdge);
-    selectedContrastAppliedRgb = {r:selectedContrastRgb.r, g:selectedContrastRgb.g, b:selectedContrastRgb.b};
-    selectedPillContrastAppliedRgb = {r:selectedPillContrastRgb.r, g:selectedPillContrastRgb.g, b:selectedPillContrastRgb.b};
-    selectedRenderContrastAppliedRgb = {r:renderContrastRgb.r, g:renderContrastRgb.g, b:renderContrastRgb.b};
-    selectedPillRenderContrastAppliedRgb = {r:renderPillContrastRgb.r, g:renderPillContrastRgb.g, b:renderPillContrastRgb.b};
-    selectedPillEdgeApplied = pillEdge;
-    return true;
-  }catch(e){}
-  return false;
-}
-
-function setVisualizerPalette(palette){
-  var paletteObj = (palette && typeof palette === "object" && !Array.isArray(palette)) ? palette : null;
-  var sourceColors = paletteObj ? colorsFromPaletteObject(paletteObj) : palette;
-  var colors = (Array.isArray(sourceColors) && sourceColors.length ? sourceColors : defaultVisualizerPalette)
-    .map(c=>({r:clampByte(c.r), g:clampByte(c.g), b:clampByte(c.b)}))
-    .slice(0, MAX_VISUALIZER_PALETTE_COLORS);
-  visualizerTargetPalette = colors.length ? colors : defaultVisualizerPalette.slice();
-  updateVisualizerAlbumBrightnessFromPalette(visualizerTargetPalette);
-  currentVisualizerPalette = normalizeVisualizerPaletteObject(paletteObj, visualizerTargetPalette);
-  visualizerPaletteRevision += 1;
-  var rootTheme = themeFromBase(visualizerTargetPalette[0] || defaultVisualizerPalette[0]);
-  if(visualizerTargetPalette.length >= 3){
-    rootTheme.visualizerA = rgbaFrom(visualizerTargetPalette[0], .46);
-    rootTheme.visualizerB = rgbaFrom(visualizerTargetPalette[1], .34);
-    rootTheme.visualizerC = rgbaFrom(visualizerTargetPalette[2], .24);
-  }
-  applyThemeVars(rootTheme);
-  applySelectedTextContrast({force:true});
-  try{ if(typeof updateGlassTextUnderColors === "function") updateGlassTextUnderColors({reason:"visualizer palette", force:true}); }catch(e){}
-}
-
-function applyVisualizerPresetPalette(){
-  if(visualizerTrackKey && visualizerPaletteCache.has(visualizerTrackKey)){
-    setVisualizerPalette(visualizerPaletteCache.get(visualizerTrackKey));
-  }else{
-    setVisualizerPalette(defaultVisualizerPalette);
-  }
-}
-
-function setVisualizerPreset(value){
-  visualizerPresetName = normalizeVisualizerPreset(value);
-  uiSettings.visualizerPreset = visualizerPresetName;
-  saveUiSettings();
-  try{ if(state) state.visualizerPreset = visualizerPresetName; }catch(e){}
-  resetVisualizerTempo();
-  applyVisualizerPresetPalette();
-  renderVisualizerWebGL(performance.now());
-  scheduleLiquidGlassSnapshot("visualizer preset", true);
-}
-
-function cycleVisualizerPreset(){
-  var order = Object.keys(VISUALIZER_PRESETS);
-  var idx = order.indexOf(normalizeVisualizerPreset(visualizerPresetName));
-  setVisualizerPreset(order[(idx + 1) % order.length] || "album");
-}
-
-function cacheVisualizerPalette(key, palette, paletteObj){
-  try{
-    const colors = paletteObj ? colorsFromPaletteObject(paletteObj) : palette;
-    visualizerPaletteCache.set(key, colors || palette || defaultVisualizerPalette);
-    if(paletteObj && typeof paletteObj === "object") currentVisualizerPalette = paletteObj;
-    if(key && currentVisualizerPalette) saveVisualizerPaletteLocal(key, currentVisualizerPalette);
-    while(visualizerPaletteCache.size > 48){
-      const first = visualizerPaletteCache.keys().next().value;
-      visualizerPaletteCache.delete(first);
-    }
-  }catch(e){}
-}
-
-function openVisualizerPaletteDb(){
-  try{
-    if(!("indexedDB" in window)) return Promise.resolve(null);
-    if(visualizerPaletteDbPromise) return visualizerPaletteDbPromise;
-    visualizerPaletteDbPromise = new Promise((resolve)=>{
-      const req = indexedDB.open("debripod-visualizer-cache", 1);
-      req.onupgradeneeded = ()=>{
-        try{
-          const db = req.result;
-          if(!db.objectStoreNames.contains("palettes")){
-            db.createObjectStore("palettes", {keyPath:"key"});
-          }
-        }catch(e){}
-      };
-      req.onsuccess = ()=>resolve(req.result || null);
-      req.onerror = ()=>resolve(null);
-      req.onblocked = ()=>resolve(null);
-    });
-    return visualizerPaletteDbPromise;
-  }catch(e){
-    return Promise.resolve(null);
-  }
-}
-
-function saveVisualizerPaletteLocal(key, paletteObj){
-  try{
-    if(!key || !paletteObj) return;
-    openVisualizerPaletteDb().then((db)=>{
-      try{
-        if(!db) return;
-        const tx = db.transaction("palettes", "readwrite");
-        tx.objectStore("palettes").put({key:String(key), savedAt:Date.now(), palette:paletteObj});
-      }catch(e){}
-    });
-  }catch(e){}
-}
-
-function loadVisualizerPaletteLocal(key, nonce){
-  try{
-    if(!key) return false;
-    openVisualizerPaletteDb().then((db)=>{
-      try{
-        if(!db || nonce !== visualizerSampleNonce) return;
-        const tx = db.transaction("palettes", "readonly");
-        const req = tx.objectStore("palettes").get(String(key));
-        req.onsuccess = ()=>{
-          try{
-            if(nonce !== visualizerSampleNonce) return;
-            const paletteObj = req.result && req.result.palette;
-            const colors = colorsFromPaletteObject(paletteObj);
-            if(!colors || !paletteObj) return;
-            cacheVisualizerPalette(key, colors, paletteObj);
-            setVisualizerPalette(paletteObj);
-            updateVisualizerState();
-          }catch(e){}
-        };
-      }catch(e){}
-    });
-    return true;
-  }catch(e){
-    return false;
-  }
-}
-
-function persistVisualizerPalette(key, sourceIdentity){
-  try{
-    if(!key || !currentVisualizerPalette) return;
-    saveVisualizerPaletteLocal(key, currentVisualizerPalette);
-  }catch(e){}
-}
-
-function loadPersistedVisualizerPalette(key, sourceIdentity, nonce){
-  try{
-    if(!key || typeof apiGet !== "function") return false;
-    apiGet("/api/library/palette?key=" + encodeURIComponent(key))
-      .then((res)=>{
-        try{
-          if(nonce !== visualizerSampleNonce) return;
-          const paletteObj = res && res.palette;
-          const colors = colorsFromPaletteObject(paletteObj);
-          if(!colors || !paletteObj){
-            if(!visualizerPaletteCache.has(key)) setVisualizerPalette(defaultVisualizerPalette);
-            updateVisualizerState();
-            return;
-          }
-          cacheVisualizerPalette(key, colors, paletteObj);
-          setVisualizerPalette(paletteObj);
-          updateVisualizerState();
-        }catch(e){}
-      })
-      .catch(()=>{
-        try{
-          if(nonce === visualizerSampleNonce && !visualizerPaletteCache.has(key)){
-            setVisualizerPalette(defaultVisualizerPalette);
-            updateVisualizerState();
-          }
-        }catch(e){}
-      });
-    return true;
-  }catch(e){
-    return false;
-  }
+  var values = [30,60,120];
+  var current = values.indexOf(normalizeVisualizerFpsLock(visualizerFpsLock));
+  setVisualizerFpsLock(values[(current + 1) % values.length]);
 }
 
 function sampleThemeFromArt(src){
-  var art = nowPlayingArtSrcValue(src);
-  var key = nowPlayingArtCompareKey(art);
-  if(key && key !== visualizerTrackKey) resetVisualizerTempo();
-  if(!key || !art){
-    visualizerTrackKey = "";
-    setVisualizerPalette(defaultVisualizerPalette);
-    updateVisualizerState();
-    return;
-  }
-  visualizerTrackKey = key;
-  if(visualizerPaletteCache.has(key)){
-    setVisualizerPalette(visualizerPaletteCache.get(key));
-    updateVisualizerState();
-    return;
-  }
-  var myNonce = ++visualizerSampleNonce;
-  const loadedLocal = loadVisualizerPaletteLocal(key, myNonce);
-  const requested = loadPersistedVisualizerPalette(key, art, myNonce);
-  if(!loadedLocal && !requested){
-    setVisualizerPalette(defaultVisualizerPalette);
-    updateVisualizerState();
-  }
+  var value = String(src || "").trim();
+  visualizerTrackKey = value;
+  if(!value && !visualizerArtField.loaded) resetVisualizerArtField("no artwork");
+  updateVisualizerState();
 }
 
-function nowPlayingArtSrcValue(src){
-  return String(src || "").trim();
-}
+try{
+  var rootForVisualizer = window.DebriPod = window.DebriPod || {};
+  rootForVisualizer.visualizerRenderer = Object.assign(rootForVisualizer.visualizerRenderer || {}, {sourceForLiquidGL:visualizerSourceForLiquidGL, render:renderVisualizerWebGL, available:()=>!!(visualizerGl && !visualizerWebglUnavailable)});
+  rootForVisualizer.visualizerArt = {normalizeLuma:normalizeVisualizerArtLuma, rotationOverscan:visualizerArtRotationOverscan, rotatedUv:rotatedVisualizerArtUv, bandMap:buildVisualizerBandLumaMap, bandLumaEligibility:visualizerBandLumaEligibility, reactiveSourcePixel:visualizerReactiveSourcePixel, field:()=>visualizerArtField, uploadCount:()=>visualizerArtUploadCount, transition:()=>Object.assign({}, visualizerArtTransition), trackTransition:()=>Object.assign({}, visualizerTrackTransition)};
+}catch(e){}
 
-function nowPlayingArtCompareKey(src){
-  var v = nowPlayingArtSrcValue(src);
-  if(!v) return "";
-  try{
-    const u = new URL(v, window.location.href);
-    return (u.pathname || "") + "|" + (u.searchParams.get("v") || "");
-  }catch(e){
-    const q = v.split("?");
-    let ver = "";
-    try{
-      const sp = new URLSearchParams(q[1] || "");
-      ver = sp.get("v") || "";
-    }catch(err){}
-    return (q[0] || "") + "|" + ver;
-  }
-}
-
-applyVisualizerPresetPalette();
+applyVisualizerBandLumaMap(visualizerActiveBands);
+applySelectedTextContrast();

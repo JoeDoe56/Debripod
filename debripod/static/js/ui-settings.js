@@ -3,160 +3,87 @@
 
   // GLASS_DEFAULTS_BEGIN
   const DEFAULT_LIQUID_GLASS_ELEMENT_SETTINGS = {
-    "libraryList": {
-      "label": "Library list",
-      "mode": "clear",
-      "glassTint": 1.0,
-      "resolution": 0.25,
-      "refraction": 0.045,
-      "bevelDepth": 0.02,
-      "bevelWidth": 0.1,
-      "frost": 3.0,
-      "refractionFill": 0.0,
-      "magnify": 1.0,
-      "specular": false,
-      "shadow": true
-    },
-    "wheel": {
-      "label": "Wheel",
-      "mode": "clear",
-      "glassTint": 1.0,
-      "resolution": 0.25,
-      "refraction": 0.047,
-      "bevelDepth": 0.136,
-      "bevelWidth": 0.076,
-      "frost": 2.0,
-      "refractionFill": 0.0,
-      "magnify": 1.0,
-      "specular": false,
-      "shadow": false
-    },
-    "pathPill": {
-      "label": "Path pill",
-      "mode": "clear",
-      "glassTint": 1.0,
-      "resolution": 0.25,
-      "refraction": 0.047,
-      "bevelDepth": 0.136,
-      "bevelWidth": 0.076,
-      "frost": 2.0,
-      "refractionFill": 0.0,
-      "magnify": 1.0,
-      "specular": false,
-      "shadow": true
-    },
-    "infoPill": {
-      "label": "Info pill",
-      "mode": "clear",
-      "glassTint": 1.0,
-      "resolution": 0.25,
-      "refraction": 0.047,
-      "bevelDepth": 0.136,
-      "bevelWidth": 0.076,
-      "frost": 2.0,
-      "refractionFill": 0.0,
-      "magnify": 1.0,
-      "specular": false,
-      "shadow": true
-    },
-    "listPills": {
-      "label": "List pills",
-      "mode": "clear",
-      "glassTint": 1.0,
-      "resolution": 0.25,
-      "refraction": 0.047,
-      "bevelDepth": 0.136,
-      "bevelWidth": 0.076,
-      "frost": 2.0,
-      "refractionFill": 0.0,
-      "magnify": 1.0,
-      "specular": false,
-      "shadow": true
-    },
-    "selectedRow": {
-      "label": "Selected row",
-      "mode": "clear",
-      "glassTint": 1.0,
-      "resolution": 0.25,
-      "refraction": 0.25,
-      "bevelDepth": 0.01,
-      "bevelWidth": 0.07,
-      "frost": 4.0,
-      "refractionFill": 0.3,
-      "magnify": 1.0,
-      "specular": false,
-      "shadow": true
-    }
+    "libraryList": {"label": "Library list", "material": -0.20},
+    "wheel": {"label": "Wheel", "material": -0.20},
+    "pathPill": {"label": "Path pill", "material": -0.20},
+    "infoPill": {"label": "Info pill", "material": -0.20},
+    "selectedRow": {"label": "Selected row", "material": -0.50}
   };
   // GLASS_DEFAULTS_END
-  const GLASS_ELEMENT_KEYS = ["libraryList", "wheel", "pathPill", "infoPill", "listPills", "selectedRow"];
-  const UI_SETTINGS_KEY = "debripod_ui_settings";
+  const GLASS_ELEMENT_KEYS = ["libraryList", "wheel", "pathPill", "infoPill", "selectedRow"];
+  const UI_SETTINGS_KEY = "debripod_device_ui_settings:v3";
+  // sfgl quality tiers, best first; "auto" lets the engine choose and adapt.
+  const GLASS_QUALITY_LEVELS = ["auto", "superfluid", "glass", "lite", "frost", "static"];
   const DEFAULT_TEXT_MODES = {
     wheelLabels: "transparent",
     pathPill: "transparent",
     infoPill: "transparent",
     rows: "transparent",
-    rowPills: "transparent",
-    selectedRow: "contrast",
-    selectedRowPills: "contrast"
+    selectedRow: "white"
   };
   const DEFAULT_ANIMATION_FPS = {
     selectedRow: 60,
     wheelTilt: 60,
     libraryList: 60,
     infoPill: 60,
-    albumArtTransition: 60,
-    pageTransition: 60,
-    pathPill: 60
+    pathPill: 60,
+    rowInsertion: 60
   };
-  const VISUALIZER_PRESETS = {
-    album: {label: "Orbit", style: "orbit", motion: 1.0, layers: 5, flow: 0.88, bassResponse: 1.18, midResponse: 0.72, trebleResponse: 0.92, beatResponse: 1.12},
-    aurora: {label: "Aurora", style: "aurora", motion: 0.82, layers: 7, flow: 1.12, bassResponse: 0.52, midResponse: 1.14, trebleResponse: 0.84, beatResponse: 0.62},
-    ember: {label: "Ember", style: "ember", motion: 0.72, layers: 6, flow: 0.68, bassResponse: 1.26, midResponse: 0.68, trebleResponse: 1.08, beatResponse: 1.34},
-    prism: {label: "Prism", style: "prism", motion: 1.18, layers: 8, flow: 0.94, bassResponse: 0.64, midResponse: 0.92, trebleResponse: 1.42, beatResponse: 0.84},
-    sonar: {label: "Sonar", style: "sonar", motion: 0.94, layers: 6, flow: 0.76, bassResponse: 1.42, midResponse: 0.62, trebleResponse: 0.96, beatResponse: 1.48},
-    cascade: {label: "Cascade", style: "cascade", motion: 0.76, layers: 9, flow: 1.22, bassResponse: 0.88, midResponse: 1.2, trebleResponse: 1.04, beatResponse: 0.72},
-    nova: {label: "Nova", style: "nova", motion: 1.08, layers: 6, flow: 0.86, bassResponse: 1.34, midResponse: 0.74, trebleResponse: 0.9, beatResponse: 1.58},
-    lattice: {label: "Lattice", style: "lattice", motion: 0.88, layers: 10, flow: 0.72, bassResponse: 0.82, midResponse: 1.02, trebleResponse: 1.18, beatResponse: 0.74}
-  };
-  const VISUALIZER_BAND_LABELS = ["low low", "low high", "low mids", "mids", "upper mids", "high low", "high high"];
-  let serverAdvancedUiDefaults = {};
+  const BOOTSTRAP_UI_DEFAULTS = (window.DEBRIPOD_UI_DEFAULTS && typeof window.DEBRIPOD_UI_DEFAULTS === "object") ? window.DEBRIPOD_UI_DEFAULTS : {};
+  if(BOOTSTRAP_UI_DEFAULTS.liquidGlassElements && typeof BOOTSTRAP_UI_DEFAULTS.liquidGlassElements === "object") Object.assign(DEFAULT_LIQUID_GLASS_ELEMENT_SETTINGS, BOOTSTRAP_UI_DEFAULTS.liquidGlassElements);
+  if(BOOTSTRAP_UI_DEFAULTS.textModes && typeof BOOTSTRAP_UI_DEFAULTS.textModes === "object") Object.assign(DEFAULT_TEXT_MODES, BOOTSTRAP_UI_DEFAULTS.textModes);
+  if(BOOTSTRAP_UI_DEFAULTS.animationFps && typeof BOOTSTRAP_UI_DEFAULTS.animationFps === "object") Object.assign(DEFAULT_ANIMATION_FPS, BOOTSTRAP_UI_DEFAULTS.animationFps);
+  const VISUALIZER_BAND_LABELS = ["low-low", "mid-low", "high-low", "low-mid", "mid-mid", "high-mid", "low-high", "mid-high", "high-high"];
+  let deviceSettingsUserId = String(window.DEBRIPOD_DEVICE_SETTINGS_USER_ID || "").trim();
   const DEFAULT_UI_SETTINGS = {
       "visualizer": true,
       "visualizerMaxBrightnessPct": 60,
-      "visualizerPreset": "album",
       "visualizerFpsLock": 30,
+      "visualizerRotationsPerTrack": 3,
+      "visualizerFrequencyResponse": {"brightness": 1.0, "opacity": 0.0, "saturation": 0.15, "contrast": 0.10},
+      "visualizerEnergyResponse": {"brightness": 0.12, "opacity": 0.0, "saturation": 0.05, "contrast": 0.05},
+      "visualizerBeatResponse": {"brightness": 0.10, "opacity": 0.0, "saturation": 0.0, "contrast": 0.05},
+      "videoAmbient": {"enabled": true, "sampleFps": 8, "brightness": 1.0, "saturation": 1.0, "audioEnergyBrightness": 0.12, "smoothing": 0.82},
       "textModes": {
           "wheelLabels": "transparent",
           "pathPill": "transparent",
           "infoPill": "transparent",
           "rows": "transparent",
-          "rowPills": "transparent",
-          "selectedRow": "contrast",
-          "selectedRowPills": "contrast"
+          "selectedRow": "white"
       },
-      "textTransparency": 0.68,
+      // Text opacity is the single base foreground value. textTransparency is
+      // retained as a read/write migration alias for older saved devices.
+      "textOpacity": 0.4,
+      "textTransparency": 0.4,
+      "textOpacityVersion": 1,
       "animationFps": {
           "selectedRow": 60,
           "wheelTilt": 60,
           "libraryList": 60,
           "infoPill": 60,
-          "albumArtTransition": 60,
-          "pageTransition": 60,
           "pathPill": 60
       },
-      "performanceOverlayButton": true,
       "performanceOverlayText": false,
       "liquidGlassElements": cloneGlassElementSettings(DEFAULT_LIQUID_GLASS_ELEMENT_SETTINGS),
+      "glassQuality": "auto",
+      "glassRenderScale": 1.5,
+      "glassRenderScaleVersion": 1,
+      "glassFrostSamples": 8,
+      "glassIdleFps": 30,
+      "glassInteractionFps": 60,
+      "glassMotionEffectMultiplier": 1.0,
       "centerBounceAmount": 0.075,
       "centerBounceDuration": 240.0,
       "centerBounceOvershoot": 0.9,
       "wheelClickTiltAmount": 0.5,
       "wheelTiltRampDuration": 90.0,
-      "wheelTiltReleaseDuration": 360.0,
-      "infoPillDarkMultiplier": 1.0,
-      "infoPillLightMultiplier": 1.0
+      "wheelTiltReleaseDuration": 360.0
   };
+  Object.assign(DEFAULT_UI_SETTINGS, BOOTSTRAP_UI_DEFAULTS);
+  if(BOOTSTRAP_UI_DEFAULTS.textOpacity == null && BOOTSTRAP_UI_DEFAULTS.textTransparency != null) DEFAULT_UI_SETTINGS.textOpacity = Number(BOOTSTRAP_UI_DEFAULTS.textTransparency);
+  DEFAULT_UI_SETTINGS.textModes = cloneTextModes(DEFAULT_UI_SETTINGS.textModes);
+  DEFAULT_UI_SETTINGS.animationFps = cloneAnimationFps(DEFAULT_UI_SETTINGS.animationFps);
+  DEFAULT_UI_SETTINGS.liquidGlassElements = cloneGlassElementSettings(DEFAULT_UI_SETTINGS.liquidGlassElements);
 
   function clampNumber(value, fallback, min, max){
     const n = Number(value);
@@ -164,25 +91,8 @@
     return Math.max(min, Math.min(max, n));
   }
 
-  function normalizeVisualizerStrength(value){
-    const k = String(value || "medium").trim().toLowerCase();
-    return (k === "low" || k === "medium" || k === "high") ? k : "medium";
-  }
-
   function normalizeVisualizerMaxBrightnessPct(value){
     return clampNumber(value, 60, 0, 200);
-  }
-
-  function legacyVisualizerBrightnessPct(value){
-    const k = normalizeVisualizerStrength(value);
-    if(k === "low") return 35;
-    if(k === "medium") return 50;
-    return 60;
-  }
-
-  function normalizeVisualizerPreset(value){
-    const k = String(value || "album").trim().toLowerCase();
-    return VISUALIZER_PRESETS[k] ? k : "album";
   }
 
   function normalizeVisualizerFpsLock(value){
@@ -191,13 +101,28 @@
     return 60;
   }
 
-  function normalizeTextMode(value){
+  function normalizeVisualizerRotationsPerTrack(value){
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.max(1, Math.min(12, Math.round(n))) : 3;
+  }
+
+  function normalizeTextMode(value, fallback){
     const k = String(value || "transparent").trim().toLowerCase();
-    return (k === "black" || k === "white" || k === "engraved" || k === "contrast" || k === "transparent") ? k : "transparent";
+    if(k === "black" || k === "contrast" || k === "engraved") return "white";
+    if(k === "white" || k === "transparent") return k;
+    return fallback === "white" ? "white" : "transparent";
   }
 
   function normalizeTextTransparency(value){
-    return clampNumber(value, DEFAULT_UI_SETTINGS && DEFAULT_UI_SETTINGS.textTransparency != null ? DEFAULT_UI_SETTINGS.textTransparency : 0.68, 0, 1);
+    return clampNumber(value, DEFAULT_UI_SETTINGS && DEFAULT_UI_SETTINGS.textOpacity != null ? DEFAULT_UI_SETTINGS.textOpacity : 0.4, 0, 1);
+  }
+
+  function normalizeTextOpacity(value){
+    return clampNumber(value, DEFAULT_UI_SETTINGS && DEFAULT_UI_SETTINGS.textOpacity != null ? DEFAULT_UI_SETTINGS.textOpacity : 0.4, 0, 1);
+  }
+
+  function strongerForegroundOpacity(value){
+    return Math.min(1, normalizeTextOpacity(value) * 2);
   }
 
   function cloneTextModes(value){
@@ -205,7 +130,7 @@
     const out = {};
     Object.keys(DEFAULT_TEXT_MODES).forEach((key)=>{
       const inherit = key === "infoPill" && src.infoPill == null && src.pathPill != null ? src.pathPill : null;
-      out[key] = normalizeTextMode(inherit || src[key] || DEFAULT_TEXT_MODES[key]);
+      out[key] = normalizeTextMode(inherit || src[key] || DEFAULT_TEXT_MODES[key], DEFAULT_TEXT_MODES[key]);
     });
     return out;
   }
@@ -226,52 +151,23 @@
     return out;
   }
 
-  function normalizeLiquidGlassMode(name){
-    const key = String(name || "clear").trim().toLowerCase();
-    return (key === "dark" || key === "light" || key === "clear") ? key : "clear";
+  function normalizeLiquidGlassMaterial(value, fallback){
+    return clampNumber(value, fallback == null ? 0 : fallback, -1, 1);
   }
 
-  function liquidGlassModeToTint(modeName){
-    const mode = normalizeLiquidGlassMode(modeName);
-    if(mode === "dark") return 0;
-    if(mode === "light") return 2;
-    return 1;
-  }
-
-  function normalizeLiquidGlassTint(value, fallback){
-    return clampNumber(value, fallback == null ? 1 : fallback, 0, 2);
-  }
-
-  function liquidGlassTintMode(value){
-    const tint = normalizeLiquidGlassTint(value, 1);
-    if(tint < 0.995) return "dark";
-    if(tint > 1.005) return "light";
-    return "clear";
+  function normalizeGlassMotionEffectMultiplier(value){
+    return clampNumber(value, 1, 0, 2);
   }
 
   function cloneGlassElementSettings(value){
     const out = {};
     const input = value && typeof value === "object" ? Object.assign({}, value) : {};
-    if(!input.infoPill && input.pathPill) input.infoPill = input.pathPill;
-    else if(!input.infoPill && input.nowPlayingPill) input.infoPill = input.nowPlayingPill;
     GLASS_ELEMENT_KEYS.forEach((key)=>{
       const def = DEFAULT_LIQUID_GLASS_ELEMENT_SETTINGS[key];
       const src = input[key] && typeof input[key] === "object" ? input[key] : {};
-      const tintFallback = def.glassTint == null ? liquidGlassModeToTint(def.mode) : def.glassTint;
-      const srcTint = src.glassTint == null ? liquidGlassModeToTint(src.mode || def.mode) : src.glassTint;
       out[key] = {
         label: def.label,
-        mode: normalizeLiquidGlassMode(src.mode || liquidGlassTintMode(srcTint)),
-        glassTint: normalizeLiquidGlassTint(srcTint, tintFallback),
-        resolution: clampNumber(src.resolution, def.resolution, 0.25, 3),
-        refraction: clampNumber(src.refraction, def.refraction, 0, 0.25),
-        bevelDepth: clampNumber(src.bevelDepth, def.bevelDepth, 0, 0.35),
-        bevelWidth: clampNumber(src.bevelWidth, def.bevelWidth, 0, 0.5),
-        frost: clampNumber(src.frost, def.frost, 0, 5),
-        magnify: clampNumber(src.magnify, def.magnify == null ? 1 : def.magnify, 0.001, 3),
-        specular: src.specular === undefined ? !!def.specular : !!src.specular,
-        shadow: src.shadow === undefined ? !!def.shadow : !!src.shadow,
-        refractionFill: clampNumber(src.refractionFill, def.refractionFill, 0, 1)
+        material: normalizeLiquidGlassMaterial(src.material, normalizeLiquidGlassMaterial(def.material, 0))
       };
     });
     return out;
@@ -281,119 +177,173 @@
     if(!out || !saved || typeof saved !== "object") return out;
     if(Object.prototype.hasOwnProperty.call(saved, "visualizer")) out.visualizer = !!saved.visualizer;
     if(saved.visualizerMaxBrightnessPct != null) out.visualizerMaxBrightnessPct = normalizeVisualizerMaxBrightnessPct(saved.visualizerMaxBrightnessPct);
-    else if(saved.visualizerStrength != null) out.visualizerMaxBrightnessPct = legacyVisualizerBrightnessPct(saved.visualizerStrength);
-    if(saved.visualizerPreset != null) out.visualizerPreset = normalizeVisualizerPreset(saved.visualizerPreset);
     if(saved.visualizerFpsLock != null) out.visualizerFpsLock = normalizeVisualizerFpsLock(saved.visualizerFpsLock);
+    if(saved.visualizerRotationsPerTrack != null) out.visualizerRotationsPerTrack = normalizeVisualizerRotationsPerTrack(saved.visualizerRotationsPerTrack);
+    if(saved.visualizerFrequencyResponse != null) out.visualizerFrequencyResponse = cloneVisualizerResponse(saved.visualizerFrequencyResponse, out.visualizerFrequencyResponse);
+    if(saved.visualizerEnergyResponse != null) out.visualizerEnergyResponse = cloneVisualizerResponse(saved.visualizerEnergyResponse, out.visualizerEnergyResponse);
+    if(saved.visualizerBeatResponse != null) out.visualizerBeatResponse = cloneVisualizerResponse(saved.visualizerBeatResponse, out.visualizerBeatResponse);
+    if(saved.videoAmbient != null) out.videoAmbient = cloneVideoAmbientSettings(saved.videoAmbient);
     if(saved.textModes != null) out.textModes = cloneTextModes(saved.textModes);
-    if(saved.textTransparency != null) out.textTransparency = normalizeTextTransparency(saved.textTransparency);
+    if(saved.textOpacity != null) out.textOpacity = normalizeTextOpacity(saved.textOpacity);
+    else if(saved.textTransparency != null) out.textOpacity = normalizeTextOpacity(saved.textTransparency);
+    if(saved.textTransparency != null || saved.textOpacity != null) out.textTransparency = normalizeTextOpacity(saved.textOpacity == null ? saved.textTransparency : saved.textOpacity);
+    if(Number(saved.textOpacityVersion || 0) < 1){
+      // Before the redesign, textTransparency was the canonical value. An
+      // injected new default must not take precedence over that preference.
+      const legacy = saved.textTransparency != null ? saved.textTransparency : saved.textOpacity;
+      if(legacy != null){
+        const value = normalizeTextOpacity(legacy);
+        out.textOpacity = out.textTransparency = value === .45 ? .4 : value;
+      }
+    }
+    out.textOpacityVersion = 1;
     if(saved.animationFps != null) out.animationFps = cloneAnimationFps(saved.animationFps);
-    if(saved.performanceOverlayButton != null) out.performanceOverlayButton = !!saved.performanceOverlayButton;
     if(saved.performanceOverlayText != null) out.performanceOverlayText = !!saved.performanceOverlayText;
     if(saved.liquidGlassElements != null) out.liquidGlassElements = cloneGlassElementSettings(saved.liquidGlassElements);
+    if(saved.glassQuality != null) out.glassQuality = String(saved.glassQuality);
+    if(saved.glassRenderScale != null) out.glassRenderScale = Number(saved.glassRenderScaleVersion || 0) < 1 ? 1.5 : clampNumber(saved.glassRenderScale, out.glassRenderScale, 0.5, 2);
+    out.glassRenderScaleVersion = 1;
+    if(saved.glassFrostSamples != null) out.glassFrostSamples = Math.round(clampNumber(saved.glassFrostSamples, out.glassFrostSamples, 0, 16));
+    if(saved.glassIdleFps != null) out.glassIdleFps = normalizeAnimationFps(saved.glassIdleFps);
+    if(saved.glassInteractionFps != null) out.glassInteractionFps = normalizeAnimationFps(saved.glassInteractionFps);
+    if(saved.glassMotionEffectMultiplier != null) out.glassMotionEffectMultiplier = normalizeGlassMotionEffectMultiplier(saved.glassMotionEffectMultiplier);
     if(saved.centerBounceAmount != null) out.centerBounceAmount = clampNumber(saved.centerBounceAmount, out.centerBounceAmount, 0, 0.3);
     if(saved.centerBounceDuration != null) out.centerBounceDuration = clampNumber(saved.centerBounceDuration, out.centerBounceDuration, 0, 1000);
     if(saved.centerBounceOvershoot != null) out.centerBounceOvershoot = clampNumber(saved.centerBounceOvershoot, out.centerBounceOvershoot, 0, 1.4);
     if(saved.wheelClickTiltAmount != null) out.wheelClickTiltAmount = clampNumber(saved.wheelClickTiltAmount, out.wheelClickTiltAmount, 0, 1);
     if(saved.wheelTiltRampDuration != null) out.wheelTiltRampDuration = clampNumber(saved.wheelTiltRampDuration, out.wheelTiltRampDuration, 0, 1000);
     if(saved.wheelTiltReleaseDuration != null) out.wheelTiltReleaseDuration = clampNumber(saved.wheelTiltReleaseDuration, out.wheelTiltReleaseDuration, 0, 1200);
-    if(saved.infoPillDarkMultiplier != null) out.infoPillDarkMultiplier = clampNumber(saved.infoPillDarkMultiplier, out.infoPillDarkMultiplier, 0, 4);
-    if(saved.infoPillLightMultiplier != null) out.infoPillLightMultiplier = clampNumber(saved.infoPillLightMultiplier, out.infoPillLightMultiplier, 0, 4);
     return out;
+  }
+
+  function deviceSettingsKey(userId){
+    const id = String(userId == null ? deviceSettingsUserId : userId).trim();
+    return id ? (UI_SETTINGS_KEY + ":" + id) : "";
+  }
+
+  function normalizeUiSettings(out){
+    out.textModes = cloneTextModes(out.textModes);
+    out.textOpacity = normalizeTextOpacity(out.textOpacity == null ? out.textTransparency : out.textOpacity);
+    out.textTransparency = out.textOpacity;
+    out.textOpacityVersion = 1;
+    out.animationFps = cloneAnimationFps(out.animationFps);
+    out.visualizerMaxBrightnessPct = normalizeVisualizerMaxBrightnessPct(out.visualizerMaxBrightnessPct);
+    out.visualizerRotationsPerTrack = normalizeVisualizerRotationsPerTrack(out.visualizerRotationsPerTrack);
+    out.visualizerFrequencyResponse = cloneVisualizerResponse(out.visualizerFrequencyResponse, DEFAULT_UI_SETTINGS.visualizerFrequencyResponse);
+    out.visualizerEnergyResponse = cloneVisualizerResponse(out.visualizerEnergyResponse, DEFAULT_UI_SETTINGS.visualizerEnergyResponse);
+    out.visualizerBeatResponse = cloneVisualizerResponse(out.visualizerBeatResponse, DEFAULT_UI_SETTINGS.visualizerBeatResponse);
+    out.videoAmbient = cloneVideoAmbientSettings(out.videoAmbient);
+    out.performanceOverlayText = !!out.performanceOverlayText;
+    out.liquidGlassElements = cloneGlassElementSettings(out.liquidGlassElements);
+    out.glassQuality = GLASS_QUALITY_LEVELS.indexOf(out.glassQuality) >= 0 ? out.glassQuality : "auto";
+    out.glassRenderScale = clampNumber(out.glassRenderScale, 1.5, 0.5, 2);
+    out.glassFrostSamples = Math.round(clampNumber(out.glassFrostSamples, 8, 0, 16));
+    out.glassIdleFps = normalizeAnimationFps(out.glassIdleFps);
+    out.glassInteractionFps = normalizeAnimationFps(out.glassInteractionFps);
+    out.glassMotionEffectMultiplier = normalizeGlassMotionEffectMultiplier(out.glassMotionEffectMultiplier);
+    return out;
+  }
+
+  function setDeviceSettingsUserId(userId){
+    const next = String(userId || "").trim();
+    if(!next) return root.uiSettings ? root.uiSettings.settings : loadUiSettings();
+    if(next === deviceSettingsUserId && root.uiSettings){
+      // Keep the legacy alias live for older modules that still mutate it
+      // directly; the settings screen writes both fields together.
+      const current = root.uiSettings.settings;
+      if(current && current.textTransparency !== current.textOpacity) current.textOpacity = normalizeTextOpacity(current.textTransparency);
+      return current;
+    }
+    deviceSettingsUserId = next;
+    const loaded = loadUiSettings();
+    if(root.uiSettings) root.uiSettings.settings = loaded;
+    return loaded;
   }
 
   function loadUiSettings(){
     const out = Object.assign({}, DEFAULT_UI_SETTINGS);
-    applyUiSettingsObject(out, serverAdvancedUiDefaults);
-    try{
-      const raw = localStorage.getItem(UI_SETTINGS_KEY) || "";
+    const key = deviceSettingsKey();
+    if(key) try{
+      const raw = localStorage.getItem(key) || "";
       if(raw){
         const saved = JSON.parse(raw);
-        if(saved && typeof saved === "object"){
-          applyUiSettingsObject(out, saved);
-          return out;
-        }
+        if(saved && typeof saved === "object") applyUiSettingsObject(out, saved);
       }
     }catch(e){}
-    try{
-      const legacyVisualizer = localStorage.getItem("debripod_visualizer");
-      if(legacyVisualizer !== null) out.visualizer = legacyVisualizer === "1";
-    }catch(e){}
-    try{
-      const legacyStrength = localStorage.getItem("debripod_visualizer_strength");
-      if(legacyStrength !== null) out.visualizerMaxBrightnessPct = legacyVisualizerBrightnessPct(legacyStrength);
-      out.visualizerMaxBrightnessPct = normalizeVisualizerMaxBrightnessPct(out.visualizerMaxBrightnessPct);
-    }catch(e){}
-    try{ out.visualizerPreset = normalizeVisualizerPreset(localStorage.getItem("debripod_visualizer_preset") || out.visualizerPreset); }catch(e){}
-    try{ out.visualizerFpsLock = normalizeVisualizerFpsLock(localStorage.getItem("debripod_visualizer_fps_lock") || out.visualizerFpsLock); }catch(e){}
-    out.textModes = cloneTextModes(out.textModes);
-    out.textTransparency = normalizeTextTransparency(out.textTransparency);
-    out.animationFps = cloneAnimationFps(out.animationFps);
-    try{
-      const mode = normalizeLiquidGlassMode(localStorage.getItem("debripod_liquid_gl_mode") || "");
-      if(mode) {
-        out.liquidGlassElements = cloneGlassElementSettings(out.liquidGlassElements);
-        GLASS_ELEMENT_KEYS.forEach((key)=>{
-          out.liquidGlassElements[key].mode = mode;
-          out.liquidGlassElements[key].glassTint = liquidGlassModeToTint(mode);
-        });
-      }
-    }catch(e){}
-    return out;
+    return normalizeUiSettings(out);
   }
 
   function saveUiSettings(settings){
-    const uiSettings = settings || root.uiSettings.settings || DEFAULT_UI_SETTINGS;
-    try{ localStorage.setItem(UI_SETTINGS_KEY, JSON.stringify(uiSettings)); }catch(e){}
-    try{ localStorage.setItem("debripod_visualizer", uiSettings.visualizer ? "1" : "0"); }catch(e){}
-    try{ localStorage.setItem("debripod_visualizer_preset", uiSettings.visualizerPreset); }catch(e){}
-    try{ localStorage.setItem("debripod_visualizer_fps_lock", String(normalizeVisualizerFpsLock(uiSettings.visualizerFpsLock))); }catch(e){}
-    try{ uiSettings.textModes = cloneTextModes(uiSettings.textModes); }catch(e){}
-    try{ uiSettings.textTransparency = normalizeTextTransparency(uiSettings.textTransparency); }catch(e){}
-    try{ uiSettings.animationFps = cloneAnimationFps(uiSettings.animationFps); }catch(e){}
-    try{ uiSettings.visualizerMaxBrightnessPct = normalizeVisualizerMaxBrightnessPct(uiSettings.visualizerMaxBrightnessPct); }catch(e){}
-    uiSettings.performanceOverlayButton = !!uiSettings.performanceOverlayButton;
-    uiSettings.performanceOverlayText = !!uiSettings.performanceOverlayText;
-    try{ uiSettings.liquidGlassElements = cloneGlassElementSettings(uiSettings.liquidGlassElements); }catch(e){}
+    const saved = normalizeUiSettings(settings || root.uiSettings.settings || Object.assign({}, DEFAULT_UI_SETTINGS));
+    const key = deviceSettingsKey();
+    if(key) try{ localStorage.setItem(key, JSON.stringify(saved)); }catch(e){}
+    if(root.uiSettings) root.uiSettings.settings = saved;
+    return saved;
   }
 
-  function applyServerAdvancedDefaults(defaults){
-    serverAdvancedUiDefaults = defaults && typeof defaults === "object" ? defaults : {};
-    if(root.uiSettings){
-      root.uiSettings.serverAdvancedUiDefaults = serverAdvancedUiDefaults;
-      root.uiSettings.settings = loadUiSettings();
-    }
-    return root.uiSettings ? root.uiSettings.settings : loadUiSettings();
+  async function flushUiSettings(){
+    return saveUiSettings(root.uiSettings && root.uiSettings.settings);
   }
+
+  function cloneVisualizerResponse(value, fallback){
+    const src = value && typeof value === "object" ? value : {};
+    const def = fallback && typeof fallback === "object" ? fallback : {};
+    return {
+      brightness: clampNumber(src.brightness, Number(def.brightness || 0), 0, 2),
+      opacity: clampNumber(src.opacity, Number(def.opacity || 0), 0, 1),
+      saturation: clampNumber(src.saturation, Number(def.saturation || 0), -1, 1),
+      contrast: clampNumber(src.contrast, Number(def.contrast || 0), -1, 1)
+    };
+  }
+
+  function cloneVideoAmbientSettings(value){
+    const src = value && typeof value === "object" ? value : {};
+    const def = (DEFAULT_UI_SETTINGS && DEFAULT_UI_SETTINGS.videoAmbient) || {};
+    return {
+      enabled: src.enabled == null ? !!def.enabled : !!src.enabled,
+      sampleFps: clampNumber(src.sampleFps, Number(def.sampleFps || 8), 1, 30),
+      brightness: clampNumber(src.brightness, Number(def.brightness || 1), 0, 2),
+      saturation: clampNumber(src.saturation, Number(def.saturation || 1), 0, 2),
+      audioEnergyBrightness: clampNumber(src.audioEnergyBrightness, Number(def.audioEnergyBrightness || 0), 0, 2),
+      smoothing: clampNumber(src.smoothing, Number(def.smoothing || 0.82), 0, 0.99)
+    };
+  }
+
+  // Bootstrap already knows the authenticated immutable user ID, so load
+  // that user's settings before the first visual frame is rendered.
+  if(deviceSettingsUserId) setDeviceSettingsUserId(deviceSettingsUserId);
 
   root.uiSettings = {
+    GLASS_QUALITY_LEVELS,
     DEFAULT_UI_SETTINGS,
     DEFAULT_TEXT_MODES,
     DEFAULT_ANIMATION_FPS,
     DEFAULT_LIQUID_GLASS_ELEMENT_SETTINGS,
     GLASS_ELEMENT_KEYS,
     UI_SETTINGS_KEY,
-    VISUALIZER_PRESETS,
     VISUALIZER_BAND_LABELS,
     clampNumber,
-    normalizeVisualizerStrength,
     normalizeVisualizerMaxBrightnessPct,
-    normalizeVisualizerPreset,
     normalizeVisualizerFpsLock,
+    normalizeVisualizerRotationsPerTrack,
     normalizeTextMode,
     normalizeTextTransparency,
+    normalizeTextOpacity,
+    strongerForegroundOpacity,
     cloneTextModes,
     normalizeAnimationFps,
     cloneAnimationFps,
-    normalizeLiquidGlassMode,
-    normalizeLiquidGlassTint,
-    liquidGlassTintMode,
-    liquidGlassModeToTint,
+    normalizeLiquidGlassMaterial,
+    normalizeGlassMotionEffectMultiplier,
     cloneGlassElementSettings,
+    cloneVisualizerResponse,
+    cloneVideoAmbientSettings,
     applyUiSettingsObject,
-    applyServerAdvancedDefaults,
-    serverAdvancedUiDefaults,
+    deviceSettingsKey,
+    setDeviceSettingsUserId,
     loadUiSettings,
     saveUiSettings,
+    flushUiSettings,
     settings: loadUiSettings()
   };
 })();

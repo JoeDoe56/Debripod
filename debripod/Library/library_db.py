@@ -2,310 +2,42 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
 from contextlib import contextmanager
-from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from ..paths import cache_dir
+from ..storage.database import database
+from ..storage.palettes import load_palette as load_packed_palette, save_palette as save_packed_palette
+from ..storage.codec import CodecError, decode as decode_blob, encode as encode_blob
 
-SCHEMA_VERSION = 2
-ANALYSIS_ALGORITHM_VERSION = 2
-PACKAGE_ROOT = Path(__file__).resolve().parents[2]
-
+SCHEMA_VERSION = 5
+ANALYSIS_ALGORITHM_VERSION = 3
+ANALYSIS_BAND_COUNT = 9
+ANALYSIS_DELTA_ENCODING = "delta-zlib-v1"
 _DB_LOCK = threading.RLock()
-
-
-def library_db_path() -> str:
-    root = os.path.join(cache_dir(), "library")
-    try:
-        os.makedirs(root, exist_ok=True)
-    except OSError:
-        pass
-    return os.path.join(root, "library.sqlite3")
-
-
-def auth_db_path() -> str:
-    root = PACKAGE_ROOT / "config"
-    try:
-        root.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        pass
-    return str(root / "auth.sqlite3")
 
 
 @contextmanager
 def library_db() -> Iterator[sqlite3.Connection]:
     with _DB_LOCK:
-        conn = sqlite3.connect(library_db_path(), timeout=30)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
-            conn.execute("PRAGMA foreign_keys=ON")
-            ensure_schema(conn)
+        with database() as conn:
             yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
 
 @contextmanager
 def auth_db() -> Iterator[sqlite3.Connection]:
     with _DB_LOCK:
-        conn = sqlite3.connect(auth_db_path(), timeout=30)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
-            ensure_passkey_schema(conn)
+        with database() as conn:
             yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
 
-def ensure_schema(conn: sqlite3.Connection) -> None:
-    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS library_roots (
-          root_id TEXT PRIMARY KEY,
-          root_abs TEXT NOT NULL,
-          mode TEXT NOT NULL DEFAULT '',
-          version INTEGER NOT NULL DEFAULT 0,
-          last_scan_started_at REAL,
-          last_scan_finished_at REAL
-        );
-
-        CREATE TABLE IF NOT EXISTS library_items (
-          root_id TEXT NOT NULL,
-          rel TEXT NOT NULL,
-          abs_path TEXT NOT NULL,
-          kind TEXT NOT NULL DEFAULT '',
-          ext TEXT NOT NULL DEFAULT '',
-          size INTEGER NOT NULL DEFAULT 0,
-          mtime_ns INTEGER NOT NULL DEFAULT 0,
-          deleted INTEGER NOT NULL DEFAULT 0,
-          changed_at_version INTEGER NOT NULL DEFAULT 0,
-          PRIMARY KEY(root_id, rel)
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_library_items_root_deleted ON library_items(root_id, deleted, kind);
-        CREATE INDEX IF NOT EXISTS idx_library_items_abs_identity ON library_items(abs_path, size, mtime_ns);
-
-        CREATE TABLE IF NOT EXISTS folder_entries (
-          root_id TEXT NOT NULL,
-          rel TEXT NOT NULL DEFAULT '',
-          root_version INTEGER NOT NULL DEFAULT 0,
-          dir_mtime_ns INTEGER NOT NULL DEFAULT 0,
-          saved_at REAL NOT NULL,
-          entries_json TEXT NOT NULL,
-          PRIMARY KEY(root_id, rel)
-        );
-
-        CREATE TABLE IF NOT EXISTS media_files (
-          media_id TEXT PRIMARY KEY,
-          root_id TEXT NOT NULL DEFAULT '',
-          root_abs TEXT NOT NULL DEFAULT '',
-          rel_path TEXT NOT NULL DEFAULT '',
-          abs_path TEXT NOT NULL,
-          media_type TEXT NOT NULL DEFAULT '',
-          size INTEGER NOT NULL DEFAULT 0,
-          mtime_ns INTEGER NOT NULL DEFAULT 0,
-          duration REAL,
-          title TEXT NOT NULL DEFAULT '',
-          artist TEXT NOT NULL DEFAULT '',
-          album_artist TEXT NOT NULL DEFAULT '',
-          album TEXT NOT NULL DEFAULT '',
-          genre TEXT NOT NULL DEFAULT '',
-          track TEXT NOT NULL DEFAULT '',
-          tech TEXT NOT NULL DEFAULT '',
-          folder TEXT NOT NULL DEFAULT '',
-          indexed_at REAL NOT NULL,
-          metadata_json TEXT NOT NULL DEFAULT '{}',
-          UNIQUE(root_id, rel_path)
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_media_files_root_type ON media_files(root_id, media_type);
-        CREATE INDEX IF NOT EXISTS idx_media_files_abs_identity ON media_files(abs_path, size, mtime_ns);
-
-        CREATE TABLE IF NOT EXISTS media_metadata (
-          root_id TEXT NOT NULL,
-          rel TEXT NOT NULL,
-          title TEXT NOT NULL DEFAULT '',
-          artist TEXT NOT NULL DEFAULT '',
-          album_artist TEXT NOT NULL DEFAULT '',
-          album TEXT NOT NULL DEFAULT '',
-          genre TEXT NOT NULL DEFAULT '',
-          track TEXT NOT NULL DEFAULT '',
-          duration REAL,
-          tech TEXT NOT NULL DEFAULT '',
-          codec TEXT NOT NULL DEFAULT '',
-          bit_depth INTEGER,
-          sample_rate INTEGER,
-          bitrate INTEGER,
-          size INTEGER NOT NULL DEFAULT 0,
-          mtime_ns INTEGER NOT NULL DEFAULT 0,
-          saved_at REAL NOT NULL,
-          PRIMARY KEY(root_id, rel)
-        );
-
-        CREATE TABLE IF NOT EXISTS metadata_cache (
-          abs_path TEXT PRIMARY KEY,
-          size INTEGER NOT NULL DEFAULT 0,
-          mtime_ns INTEGER NOT NULL DEFAULT 0,
-          saved_at REAL NOT NULL,
-          meta_json TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS art_palette_cache (
-          cache_key TEXT PRIMARY KEY,
-          root_id TEXT NOT NULL DEFAULT '',
-          rel TEXT NOT NULL DEFAULT '',
-          source_kind TEXT NOT NULL DEFAULT '',
-          source_identity TEXT NOT NULL DEFAULT '',
-          size INTEGER NOT NULL DEFAULT 0,
-          mtime_ns INTEGER NOT NULL DEFAULT 0,
-          version INTEGER NOT NULL DEFAULT 1,
-          saved_at REAL NOT NULL,
-          palette_json TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS visualizer_analysis (
-          analysis_key TEXT PRIMARY KEY,
-          media_id TEXT NOT NULL DEFAULT '',
-          root_id TEXT NOT NULL DEFAULT '',
-          rel TEXT NOT NULL DEFAULT '',
-          abs_path TEXT NOT NULL,
-          size INTEGER NOT NULL DEFAULT 0,
-          mtime_ns INTEGER NOT NULL DEFAULT 0,
-          duration REAL,
-          analysis_rate_hz INTEGER NOT NULL DEFAULT 30,
-          band_count INTEGER NOT NULL DEFAULT 7,
-          compression TEXT NOT NULL DEFAULT 'none',
-          decoder_settings_hash TEXT NOT NULL DEFAULT '',
-          algorithm_version INTEGER NOT NULL DEFAULT 1,
-          saved_at REAL NOT NULL,
-          frame_count INTEGER NOT NULL DEFAULT 0,
-          feature_blob BLOB NOT NULL,
-          metadata_json TEXT NOT NULL DEFAULT '{}'
-        );
-
-        CREATE TABLE IF NOT EXISTS library_facets (
-          root_id TEXT NOT NULL,
-          facet TEXT NOT NULL,
-          root_version INTEGER NOT NULL DEFAULT 0,
-          saved_at REAL NOT NULL,
-          data_json TEXT NOT NULL,
-          PRIMARY KEY(root_id, facet)
-        );
-
-        CREATE TABLE IF NOT EXISTS search_cache (
-          cache_key TEXT PRIMARY KEY,
-          source TEXT NOT NULL DEFAULT '',
-          query TEXT NOT NULL DEFAULT '',
-          extra_json TEXT NOT NULL DEFAULT '{}',
-          saved_at REAL NOT NULL,
-          expires_at REAL,
-          payload_json TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS search_history (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          query TEXT NOT NULL DEFAULT '',
-          engine TEXT NOT NULL DEFAULT '',
-          cache_key TEXT NOT NULL DEFAULT '',
-          ts REAL NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_search_history_recent ON search_history(ts DESC);
-
-        CREATE TABLE IF NOT EXISTS user_passkeys (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          username TEXT NOT NULL,
-          credential_id TEXT NOT NULL UNIQUE,
-          public_key TEXT NOT NULL,
-          sign_count INTEGER NOT NULL DEFAULT 0,
-          transports TEXT NOT NULL DEFAULT '[]',
-          aaguid TEXT NOT NULL DEFAULT '',
-          device_label TEXT NOT NULL DEFAULT '',
-          created_at REAL NOT NULL,
-          last_used_at REAL,
-          revoked_at REAL,
-          user_verified_required INTEGER NOT NULL DEFAULT 0
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_user_passkeys_username ON user_passkeys(username, revoked_at);
-
-        CREATE TABLE IF NOT EXISTS passkey_challenges (
-          id TEXT PRIMARY KEY,
-          username TEXT NOT NULL DEFAULT '',
-          action TEXT NOT NULL,
-          challenge_json TEXT NOT NULL,
-          created_at REAL NOT NULL,
-          expires_at REAL NOT NULL
-        );
-        """
-    )
-    _ensure_column(conn, "search_cache", "extra_json", "TEXT NOT NULL DEFAULT '{}'")
-    _ensure_column(conn, "art_palette_cache", "root_id", "TEXT NOT NULL DEFAULT ''")
-    _ensure_column(conn, "art_palette_cache", "rel", "TEXT NOT NULL DEFAULT ''")
-    _ensure_column(conn, "visualizer_analysis", "root_id", "TEXT NOT NULL DEFAULT ''")
-    _ensure_column(conn, "visualizer_analysis", "rel", "TEXT NOT NULL DEFAULT ''")
-    _ensure_column(conn, "visualizer_analysis", "analysis_rate_hz", "INTEGER NOT NULL DEFAULT 30")
-    _ensure_column(conn, "visualizer_analysis", "band_count", "INTEGER NOT NULL DEFAULT 7")
-    _ensure_column(conn, "visualizer_analysis", "compression", "TEXT NOT NULL DEFAULT 'none'")
-    _ensure_column(conn, "visualizer_analysis", "decoder_settings_hash", "TEXT NOT NULL DEFAULT ''")
 
 
-def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
-    try:
-        cols = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-        if column not in cols:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
-    except sqlite3.Error:
-        pass
 
 
-def ensure_passkey_schema(conn: sqlite3.Connection) -> None:
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS user_passkeys (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          username TEXT NOT NULL,
-          credential_id TEXT NOT NULL UNIQUE,
-          public_key TEXT NOT NULL,
-          sign_count INTEGER NOT NULL DEFAULT 0,
-          transports TEXT NOT NULL DEFAULT '[]',
-          aaguid TEXT NOT NULL DEFAULT '',
-          device_label TEXT NOT NULL DEFAULT '',
-          created_at REAL NOT NULL,
-          last_used_at REAL,
-          revoked_at REAL,
-          user_verified_required INTEGER NOT NULL DEFAULT 0
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_user_passkeys_username ON user_passkeys(username, revoked_at);
-
-        CREATE TABLE IF NOT EXISTS passkey_challenges (
-          id TEXT PRIMARY KEY,
-          username TEXT NOT NULL DEFAULT '',
-          action TEXT NOT NULL,
-          challenge_json TEXT NOT NULL,
-          created_at REAL NOT NULL,
-          expires_at REAL NOT NULL
-        );
-        """
-    )
 
 
 def file_identity(abs_path: str) -> tuple[int, int]:
@@ -354,11 +86,6 @@ def save_metadata(abs_path: str, meta: dict) -> None:
         )
 
 
-def _root_mtime_ns(root_abs: str) -> int:
-    try:
-        return int(os.stat(root_abs).st_mtime_ns)
-    except OSError:
-        return 0
 
 
 def _path_mtime_ns(abs_path: str) -> int:
@@ -380,22 +107,156 @@ def root_versions() -> dict[str, int]:
     return {str(row["root_id"]): int(row["version"] or 0) for row in rows}
 
 
-def _track_sort_tuple(track_s: str) -> tuple[int, str]:
+def user_library_roots(user_id: str) -> list[dict[str, Any]]:
+    """Return only physical roots explicitly associated with one user."""
+    with library_db() as conn:
+        rows = conn.execute(
+            """SELECT association.root_id,association.display_name,association.mode,association.source,association.sort_order,
+                      physical.root_abs,physical.version
+               FROM user_library_roots AS association
+               JOIN library_roots AS physical ON physical.root_id=association.root_id
+               WHERE association.user_id=?
+               ORDER BY association.sort_order,association.root_id""",
+            (str(user_id or ""),),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def associated_library_roots() -> list[dict[str, Any]]:
+    """One row per referenced physical root for shared watchers/indexing."""
+    with library_db() as conn:
+        rows = conn.execute(
+            """SELECT physical.root_id,physical.root_abs,physical.mode,physical.version,
+                      MIN(association.display_name) AS display_name,MIN(association.source) AS source
+               FROM library_roots AS physical
+               JOIN user_library_roots AS association ON association.root_id=physical.root_id
+               GROUP BY physical.root_id,physical.root_abs,physical.mode,physical.version
+               ORDER BY physical.root_id"""
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def user_has_library_root(user_id: str, root_id: str) -> bool:
+    with library_db() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM user_library_roots WHERE user_id=? AND root_id=?",
+            (str(user_id or ""), str(root_id or "")),
+        ).fetchone()
+    return row is not None
+
+
+def replace_user_library_roots(user_id: str, roots: list[dict[str, Any]]) -> list[str]:
+    """Replace one user's root memberships and return newly-unreferenced IDs."""
+    owner = str(user_id or "").strip()
+    if not owner:
+        raise ValueError("A user ID is required")
+    now = time.time()
+    clean: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for order, item in enumerate(roots or []):
+        root_id = str(item.get("root_id") or item.get("id") or "").strip()
+        raw_path = str(item.get("path") or item.get("root_abs") or "").strip()
+        if not root_id or not raw_path or not os.path.isabs(raw_path) or root_id in seen:
+            continue
+        root_abs = os.path.realpath(os.path.abspath(raw_path))
+        seen.add(root_id)
+        clean.append({
+            "root_id": root_id,
+            "root_abs": root_abs,
+            "display_name": str(item.get("name") or item.get("display_name") or os.path.basename(root_abs.rstrip("\\/")) or root_abs),
+            "mode": str(item.get("mode") or "metadata").strip().lower() or "metadata",
+            "source": str(item.get("source") or "library").strip().lower() or "library",
+            "sort_order": order,
+        })
+    with library_db() as conn:
+        existing = {str(row[0]) for row in conn.execute("SELECT root_id FROM user_library_roots WHERE user_id=?", (owner,)).fetchall()}
+        wanted = {row["root_id"] for row in clean}
+        conn.execute("DELETE FROM user_library_roots WHERE user_id=?", (owner,))
+        for row in clean:
+            conn.execute(
+                """INSERT INTO library_roots(root_id,root_abs,mode,version,last_scan_started_at,last_scan_finished_at)
+                   VALUES(?,?,?,?,?,?) ON CONFLICT(root_id) DO UPDATE SET root_abs=excluded.root_abs,mode=excluded.mode""",
+                (row["root_id"], row["root_abs"], row["mode"], 0, None, None),
+            )
+            conn.execute(
+                """INSERT INTO user_library_roots(user_id,root_id,display_name,mode,source,sort_order,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?)""",
+                (owner, row["root_id"], row["display_name"], row["mode"], row["source"], row["sort_order"], now, now),
+            )
+        orphan_rows = conn.execute(
+            """SELECT root_id FROM library_roots WHERE root_id IN ({})
+               AND NOT EXISTS (SELECT 1 FROM user_library_roots WHERE user_library_roots.root_id=library_roots.root_id)""".format(",".join("?" for _ in existing - wanted) if existing - wanted else "''"),
+            tuple(existing - wanted),
+        ).fetchall() if existing - wanted else []
+    return [str(row[0]) for row in orphan_rows]
+
+
+def delete_user_library_roots(user_id: str) -> list[str]:
+    owner = str(user_id or "").strip()
+    with library_db() as conn:
+        previous = [str(row[0]) for row in conn.execute("SELECT root_id FROM user_library_roots WHERE user_id=?", (owner,)).fetchall()]
+        conn.execute("DELETE FROM user_library_roots WHERE user_id=?", (owner,))
+        if not previous:
+            return []
+        placeholders = ",".join("?" for _ in previous)
+        rows = conn.execute(
+            f"""SELECT root_id FROM library_roots WHERE root_id IN ({placeholders})
+                AND NOT EXISTS (SELECT 1 FROM user_library_roots WHERE user_library_roots.root_id=library_roots.root_id)""",
+            previous,
+        ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def load_show_aliases(root_id: str) -> dict[str, str]:
+    with library_db() as conn:
+        rows = conn.execute("SELECT alias_key, show_key FROM show_aliases WHERE root_id = ?", (str(root_id or ""),)).fetchall()
+    return {str(row["alias_key"]): str(row["show_key"]) for row in rows if str(row["alias_key"] or "") and str(row["show_key"] or "")}
+
+
+def save_show_aliases(root_id: str, aliases: dict[str, str]) -> None:
+    clean = {str(alias): str(show) for alias, show in (aliases or {}).items() if str(alias or "") and str(show or "")}
+    if not clean:
+        return
+    with library_db() as conn:
+        conn.executemany(
+            """
+            INSERT INTO show_aliases(root_id, alias_key, show_key, updated_at)
+            VALUES(?, ?, ?, ?)
+            ON CONFLICT(root_id, alias_key) DO UPDATE SET show_key=excluded.show_key, updated_at=excluded.updated_at
+            """,
+            [(str(root_id or ""), alias, show, time.time()) for alias, show in clean.items()],
+        )
+
+
+def track_sort_key(track_s: str) -> tuple[int, str]:
+    """Sort key for track numbers like "03" or "3/12": leading number first, then the text."""
     s = (track_s or "").strip()
     if not s:
         return (10**9, "")
-    digits = []
-    for ch in s:
-        if ch.isdigit():
-            digits.append(ch)
-        else:
-            break
-    if not digits:
+    m = re.match(r"(\d+)", s)
+    if not m:
         return (10**9, s)
-    try:
-        return (int("".join(digits)), s)
-    except Exception:
-        return (10**9, s)
+    return (int(m.group(1)), s)
+
+
+_DISC_FOLDER_RE = re.compile(r"(?i)(?:^|[\s._-])(?:cd|disc|disk)[\s._-]*(\d{1,2})(?!\d)")
+
+
+def disc_from_folder(folder):
+    """Disc number from a folder name such as "CD1", "Disc 2" or "Disk_02"; None when there is none."""
+    for part in reversed(str(folder or "").replace("\\", "/").split("/")):
+        m = _DISC_FOLDER_RE.search(part)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _disc_of(track: dict[str, Any]) -> int:
+    """Disc tag like "2" or "2/3" first; else a disc folder name; else disc 1."""
+    m = re.match(r"\s*(\d+)", str(track.get("disc") or ""))
+    if m:
+        return int(m.group(1))
+    return disc_from_folder(track.get("folder")) or 1
 
 
 def _track_item(track: dict[str, Any]) -> dict[str, Any]:
@@ -404,6 +265,7 @@ def _track_item(track: dict[str, Any]) -> dict[str, Any]:
         "label": str(track.get("title") or track.get("name") or "Track"),
         "rel": track.get("rel"),
         "badge": str(track.get("track") or ""),
+        "disc": _disc_of(track),
     }
 
 
@@ -422,6 +284,11 @@ def _album_value(*, artist: str = "", album: str = "", genre: str = "", liked: b
 
 def _track_key(*, artist: str = "", album: str = "", genre: str = "") -> str:
     return json.dumps({"artist": artist, "album": album, "genre": genre}, ensure_ascii=False, sort_keys=True)
+
+
+# Bump when the stored facet shape changes so older snapshots are rebuilt
+# (2: Songs and Videos are no longer cut at 3,000 rows).
+METADATA_FACETS_FORMAT = 2
 
 
 def _build_metadata_facets(data: dict) -> dict[str, Any]:
@@ -487,20 +354,23 @@ def _build_metadata_facets(data: dict) -> dict[str, Any]:
             ] + items
 
     for key, items in tracks_by_key.items():
-        items.sort(key=lambda x: _track_sort_tuple(str(x.get("badge") or "")) + (str(x.get("label") or ""),))
+        items.sort(key=lambda x: (int(x.get("disc") or 1),) + track_sort_key(str(x.get("badge") or "")) + (str(x.get("label") or ""),))
 
     return {
+        "format": METADATA_FACETS_FORMAT,
         "artists": [{"kind": "artist", "label": a, "value": a} for a in artists],
         "albums": albums_all,
         "albums_by_artist": albums_by_artist,
-        "songs": [{"kind": "track", "label": str(t.get("title") or t.get("name") or "Track"), "rel": t.get("rel")} for t in songs[:3000]],
+        "songs": [{"kind": "track", "label": str(t.get("title") or t.get("name") or "Track"), "rel": t.get("rel")} for t in songs],
         "genres": [{"kind": "genre", "label": g, "value": g} for g in genres],
         "genre_albums": genre_albums,
         "tracks_by_key": tracks_by_key,
         "videos": [
             {"kind": "file", "label": v.get("name") or v.get("title") or "Video", "rel": v.get("rel"), "media": "video", "badge": "video"}
-            for v in sorted(videos, key=lambda x: str(x.get("title") or x.get("name") or "").lower())[:3000]
+            for v in sorted(videos, key=lambda x: str(x.get("title") or x.get("name") or "").lower())
         ],
+        "movies": list(data.get("movies") or []),
+        "shows": list(data.get("shows") or []),
     }
 
 
@@ -535,6 +405,10 @@ def load_index_snapshot(root_id: str, root_abs: str) -> Optional[dict]:
         if not isinstance(payload, dict):
             payload = {}
         if str(item["media_type"] or "") == "video":
+            # Video parser changes are not backward-compatible with old
+            # snapshots; rebuild instead of presenting stale release names.
+            if int(payload.get("parse_version") or 0) != 2:
+                return None
             videos.append(payload)
         else:
             tracks.append(payload)
@@ -559,7 +433,8 @@ def save_index_snapshot(root_id: str, root_abs: str, data: dict, *, mode: str = 
         ).fetchall()
         old = {str(row["rel"]): (int(row["size"] or 0), int(row["mtime_ns"] or 0), int(row["deleted"] or 0)) for row in existing}
         next_items: dict[str, tuple[str, str, int, int]] = {}
-        for media_type, items in (("audio", payload_data.get("tracks") or []), ("video", payload_data.get("videos") or [])):
+        persisted_videos = payload_data.get("video_records") or payload_data.get("videos") or []
+        for media_type, items in (("audio", payload_data.get("tracks") or []), ("video", persisted_videos)):
             for item in items:
                 if not isinstance(item, dict):
                     continue
@@ -603,11 +478,13 @@ def save_index_snapshot(root_id: str, root_abs: str, data: dict, *, mode: str = 
                     "UPDATE library_items SET deleted = 1, changed_at_version = ? WHERE root_id = ? AND rel = ?",
                     (version, root_id, rel),
                 )
+        item_rows = []
         for rel, (abs_path, media_type, size, mtime_ns) in next_items.items():
             ext = os.path.splitext(rel)[1].lower()
             changed_at = version if changed else old_version
-            conn.execute(
-                """
+            item_rows.append((root_id, rel, abs_path, media_type, ext, size, mtime_ns, changed_at))
+        conn.executemany(
+            """
                 INSERT INTO library_items(root_id, rel, abs_path, kind, ext, size, mtime_ns, deleted, changed_at_version)
                 VALUES(?, ?, ?, ?, ?, ?, ?, 0, ?)
                 ON CONFLICT(root_id, rel) DO UPDATE SET
@@ -623,18 +500,39 @@ def save_index_snapshot(root_id: str, root_abs: str, data: dict, *, mode: str = 
                     ELSE library_items.changed_at_version
                   END
                 """,
-                (root_id, rel, abs_path, media_type, ext, size, mtime_ns, changed_at),
-            )
-        for media_type, items in (("audio", payload_data.get("tracks") or []), ("video", payload_data.get("videos") or [])):
+            item_rows,
+        )
+        media_rows = []
+        metadata_rows = []
+        for media_type, items in (("audio", payload_data.get("tracks") or []), ("video", persisted_videos)):
             for item in items:
                 if not isinstance(item, dict):
                     continue
                 rel = str(item.get("rel") or "")
-                abs_path = os.path.abspath(os.path.join(root_abs_norm, rel.replace("/", os.sep)))
-                size, mtime_ns = file_identity(abs_path)
+                known = next_items.get(rel)
+                if known is not None:
+                    # Reuse the size/mtime read in the first pass instead of a second os.stat.
+                    abs_path, _kind, size, mtime_ns = known
+                else:
+                    abs_path = os.path.abspath(os.path.join(root_abs_norm, rel.replace("/", os.sep)))
+                    size, mtime_ns = file_identity(abs_path)
                 media_id = f"{root_id}:{rel}"
-                conn.execute(
-                    """
+                media_rows.append((
+                    media_id, root_id, root_abs_norm, rel, abs_path, media_type, size, mtime_ns,
+                    item.get("duration"), str(item.get("title") or ""), str(item.get("artist") or ""),
+                    str(item.get("album_artist") or ""), str(item.get("album") or ""), str(item.get("genre") or ""),
+                    str(item.get("track") or ""), str(item.get("tech") or ""), str(item.get("folder") or ""),
+                    now, json.dumps(item, ensure_ascii=False, sort_keys=True),
+                ))
+                metadata_rows.append((
+                    root_id, rel, str(item.get("title") or ""), str(item.get("artist") or ""),
+                    str(item.get("album_artist") or ""), str(item.get("album") or ""), str(item.get("genre") or ""),
+                    str(item.get("track") or ""), item.get("duration"), str(item.get("tech") or ""),
+                    str(item.get("codec") or ""), item.get("bit_depth"), item.get("sample_rate"), item.get("bitrate"),
+                    size, mtime_ns, now,
+                ))
+        conn.executemany(
+            """
                     INSERT INTO media_files(
                       media_id, root_id, root_abs, rel_path, abs_path, media_type, size, mtime_ns,
                       duration, title, artist, album_artist, album, genre, track, tech, folder, indexed_at, metadata_json
@@ -658,30 +556,10 @@ def save_index_snapshot(root_id: str, root_abs: str, data: dict, *, mode: str = 
                       indexed_at=excluded.indexed_at,
                       metadata_json=excluded.metadata_json
                     """,
-                    (
-                        media_id,
-                        root_id,
-                        root_abs_norm,
-                        rel,
-                        abs_path,
-                        media_type,
-                        size,
-                        mtime_ns,
-                        item.get("duration"),
-                        str(item.get("title") or ""),
-                        str(item.get("artist") or ""),
-                        str(item.get("album_artist") or ""),
-                        str(item.get("album") or ""),
-                        str(item.get("genre") or ""),
-                        str(item.get("track") or ""),
-                        str(item.get("tech") or ""),
-                        str(item.get("folder") or ""),
-                        now,
-                        json.dumps(item, ensure_ascii=False, sort_keys=True),
-                    ),
-                )
-                conn.execute(
-                    """
+            media_rows,
+        )
+        conn.executemany(
+            """
                     INSERT INTO media_metadata(
                       root_id, rel, title, artist, album_artist, album, genre, track, duration,
                       tech, codec, bit_depth, sample_rate, bitrate, size, mtime_ns, saved_at
@@ -703,26 +581,8 @@ def save_index_snapshot(root_id: str, root_abs: str, data: dict, *, mode: str = 
                       mtime_ns=excluded.mtime_ns,
                       saved_at=excluded.saved_at
                     """,
-                    (
-                        root_id,
-                        rel,
-                        str(item.get("title") or ""),
-                        str(item.get("artist") or ""),
-                        str(item.get("album_artist") or ""),
-                        str(item.get("album") or ""),
-                        str(item.get("genre") or ""),
-                        str(item.get("track") or ""),
-                        item.get("duration"),
-                        str(item.get("tech") or ""),
-                        str(item.get("codec") or ""),
-                        item.get("bit_depth"),
-                        item.get("sample_rate"),
-                        item.get("bitrate"),
-                        size,
-                        mtime_ns,
-                        now,
-                    ),
-                )
+            metadata_rows,
+        )
         facets = _build_metadata_facets(payload_data)
         conn.execute(
             """
@@ -796,7 +656,11 @@ def load_library_facets(root_id: str, facet: str = "metadata") -> Optional[dict[
         data = json.loads(str(row["data_json"] or "{}"))
     except Exception:
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    if facet == "metadata" and data.get("format") != METADATA_FACETS_FORMAT:
+        return None
+    return data
 
 
 def load_folder_entries(root_id: str, rel: str, dir_abs: str) -> Optional[dict]:
@@ -845,6 +709,32 @@ def save_folder_entries(root_id: str, rel: str, dir_abs: str, entries: list[dict
     return version
 
 
+def save_folder_entries_batch(root_id: str, folders: list[tuple[str, str, list[dict[str, Any]]]]) -> int:
+    """Save many folders' entries in one connection and transaction (index builds)."""
+    version = root_version(root_id)
+    now = time.time()
+    rows = []
+    for rel, dir_abs, entries in folders:
+        rel_norm = str(rel or "").replace("\\", "/").strip("/")
+        payload = json.dumps(entries if isinstance(entries, list) else [], ensure_ascii=False, sort_keys=True)
+        rows.append((str(root_id or ""), rel_norm, version, _path_mtime_ns(dir_abs), now, payload))
+    if rows:
+        with library_db() as conn:
+            conn.executemany(
+                """
+                INSERT INTO folder_entries(root_id, rel, root_version, dir_mtime_ns, saved_at, entries_json)
+                VALUES(?, ?, ?, ?, ?, ?)
+                ON CONFLICT(root_id, rel) DO UPDATE SET
+                  root_version=excluded.root_version,
+                  dir_mtime_ns=excluded.dir_mtime_ns,
+                  saved_at=excluded.saved_at,
+                  entries_json=excluded.entries_json
+                """,
+                rows,
+            )
+    return version
+
+
 def root_manifest(root_id: str, *, since_version: int = 0) -> Optional[dict[str, Any]]:
     version = root_version(root_id)
     if not version:
@@ -884,26 +774,31 @@ def root_manifest(root_id: str, *, since_version: int = 0) -> Optional[dict[str,
 
 def load_search_cache(cache_key: str) -> Optional[dict[str, Any]]:
     now = time.time()
+    key = str(cache_key or "")
     with library_db() as conn:
         row = conn.execute(
             """
-            SELECT source, query, extra_json, saved_at, expires_at, payload_json
+            SELECT source, query, extra_json, saved_at, expires_at, payload_blob, payload_json
             FROM search_cache
             WHERE cache_key = ?
             """,
-            (str(cache_key or ""),),
+            (key,),
         ).fetchone()
-    if not row:
-        return None
-    expires_at = row["expires_at"]
-    if expires_at is not None and float(expires_at or 0) > 0 and float(expires_at or 0) < now:
-        return None
+        if not row:
+            return None
+        expires_at = row["expires_at"]
+        if expires_at is not None and float(expires_at or 0) > 0 and float(expires_at or 0) < now:
+            conn.execute("DELETE FROM search_cache WHERE cache_key = ?", (key,))
+            return None
     try:
         extra = json.loads(str(row["extra_json"] or "{}"))
     except Exception:
         extra = {}
     try:
-        payload = json.loads(str(row["payload_json"] or "{}"))
+        if row["payload_blob"] is not None:
+            payload = json.loads(decode_blob(bytes(row["payload_blob"])).decode("utf-8"))
+        else:
+            payload = json.loads(str(row["payload_json"] or "{}"))
     except Exception:
         payload = {}
     return {
@@ -918,18 +813,24 @@ def load_search_cache(cache_key: str) -> Optional[dict[str, Any]]:
 def save_search_cache(cache_key: str, engine: str, q: str, extra: Optional[dict], payload: dict, *, ttl_seconds: int = 0) -> None:
     now = time.time()
     expires_at = now + int(ttl_seconds or 0) if int(ttl_seconds or 0) > 0 else None
+    raw = json.dumps(payload if isinstance(payload, dict) else {}, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    blob, codec, raw_len = encode_blob(raw)
     with library_db() as conn:
+        conn.execute("DELETE FROM search_cache WHERE expires_at IS NOT NULL AND expires_at < ?", (now,))
         conn.execute(
             """
-            INSERT INTO search_cache(cache_key, source, query, extra_json, saved_at, expires_at, payload_json)
-            VALUES(?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO search_cache(cache_key, source, query, extra_json, saved_at, expires_at, payload_json, payload_blob, payload_codec, payload_uncompressed_bytes)
+            VALUES(?, ?, ?, ?, ?, ?, '', ?, ?, ?)
             ON CONFLICT(cache_key) DO UPDATE SET
               source=excluded.source,
               query=excluded.query,
               extra_json=excluded.extra_json,
               saved_at=excluded.saved_at,
               expires_at=excluded.expires_at,
-              payload_json=excluded.payload_json
+              payload_json='',
+              payload_blob=excluded.payload_blob,
+              payload_codec=excluded.payload_codec,
+              payload_uncompressed_bytes=excluded.payload_uncompressed_bytes
             """,
             (
                 str(cache_key or ""),
@@ -938,15 +839,17 @@ def save_search_cache(cache_key: str, engine: str, q: str, extra: Optional[dict]
                 json.dumps(extra if isinstance(extra, dict) else {}, ensure_ascii=False, sort_keys=True),
                 now,
                 expires_at,
-                json.dumps(payload if isinstance(payload, dict) else {}, ensure_ascii=False, sort_keys=True),
+                sqlite3.Binary(blob),
+                codec,
+                raw_len,
             ),
         )
 
 
-def load_search_history(max_items: int = 0) -> list[dict[str, Any]]:
+def load_search_history(max_items: int = 0, *, user_id: str = "") -> list[dict[str, Any]]:
     limit = max(0, int(max_items or 0))
-    sql = "SELECT query, engine, cache_key, ts FROM search_history ORDER BY ts DESC"
-    params: list[Any] = []
+    sql = "SELECT query, engine, cache_key, ts FROM search_history WHERE user_id=? ORDER BY ts DESC"
+    params: list[Any] = [str(user_id or "")]
     if limit:
         sql += " LIMIT ?"
         params.append(limit)
@@ -963,35 +866,40 @@ def load_search_history(max_items: int = 0) -> list[dict[str, Any]]:
     ]
 
 
-def record_search_history_row(q: str, engine: str, cache_key: str, *, max_items: int = 0) -> None:
+def record_search_history_row(q: str, engine: str, cache_key: str, *, max_items: int = 0, user_id: str = "") -> None:
     qq = str(q or "").strip()
     eng = str(engine or "").strip().lower()
     key = str(cache_key or "").strip()
     if not qq or not eng or not key:
         return
+    owner = str(user_id or "")
     with library_db() as conn:
-        conn.execute("DELETE FROM search_history WHERE query = ? AND engine = ?", (qq, eng))
+        conn.execute("DELETE FROM search_history WHERE user_id=? AND query=? AND engine=?", (owner, qq, eng))
         conn.execute(
-            "INSERT INTO search_history(query, engine, cache_key, ts) VALUES(?, ?, ?, ?)",
-            (qq, eng, key, time.time()),
+            "INSERT INTO search_history(user_id, query, engine, cache_key, ts) VALUES(?, ?, ?, ?, ?)",
+            (owner, qq, eng, key, time.time()),
         )
         limit = max(0, int(max_items or 0))
         if limit:
             conn.execute(
                 """
                 DELETE FROM search_history
-                WHERE id NOT IN (
-                  SELECT id FROM search_history ORDER BY ts DESC LIMIT ?
+                WHERE user_id=? AND id NOT IN (
+                  SELECT id FROM search_history WHERE user_id=? ORDER BY ts DESC LIMIT ?
                 )
                 """,
-                (limit,),
+                (owner, owner, limit),
             )
+
+
+def clear_search_history(*, user_id: str) -> None:
+    with library_db() as conn:
+        conn.execute("DELETE FROM search_history WHERE user_id=?", (str(user_id or ""),))
 
 
 def clear_search_cache() -> None:
     with library_db() as conn:
         conn.execute("DELETE FROM search_cache")
-        conn.execute("DELETE FROM search_history")
 
 
 def clear_library_cache() -> None:
@@ -1002,8 +910,11 @@ def clear_library_cache() -> None:
         conn.execute("DELETE FROM folder_entries")
         conn.execute("DELETE FROM library_facets")
         conn.execute("DELETE FROM library_items")
-        conn.execute("DELETE FROM library_roots")
+        # Root identity is configuration referenced by user memberships, not
+        # disposable index data. Keep it discoverable throughout reindexing.
+        conn.execute("UPDATE library_roots SET version=version+1,last_scan_started_at=NULL,last_scan_finished_at=NULL")
         conn.execute("DELETE FROM art_palette_cache")
+        conn.execute("DELETE FROM media_palettes")
         conn.execute("DELETE FROM visualizer_analysis")
 
 
@@ -1035,18 +946,7 @@ def update_media_art_identity(root_id: str, rels: list[str], art_identity: str) 
 
 
 def load_palette(cache_key: str) -> Optional[dict]:
-    with library_db() as conn:
-        row = conn.execute(
-            "SELECT palette_json FROM art_palette_cache WHERE cache_key = ?",
-            (str(cache_key or ""),),
-        ).fetchone()
-    if not row:
-        return None
-    try:
-        data = json.loads(str(row["palette_json"] or "{}"))
-        return data if isinstance(data, dict) else None
-    except Exception:
-        return None
+    return load_packed_palette(str(cache_key or ""))
 
 
 def load_palette_for_media(root_id: str, rel: str) -> Optional[dict]:
@@ -1066,51 +966,31 @@ def load_palette_for_media(root_id: str, rel: str) -> Optional[dict]:
                 palette = load_palette(art_identity)
                 if palette is not None:
                     return palette
-    with library_db() as conn:
-        row = conn.execute(
-            """
-            SELECT palette_json
-            FROM art_palette_cache
-            WHERE root_id = ? AND rel = ?
-            ORDER BY saved_at DESC
-            LIMIT 1
-            """,
-            (str(root_id or ""), str(rel or "")),
-        ).fetchone()
-    if not row:
-        return None
-    try:
-        data = json.loads(str(row["palette_json"] or "{}"))
-        return data if isinstance(data, dict) else None
-    except Exception:
-        return None
+    return load_packed_palette(root_id=str(root_id or ""), rel=str(rel or ""))
 
 
 def save_palette(cache_key: str, palette: dict, *, source_kind: str = "", source_identity: str = "", root_id: str = "", rel: str = "") -> None:
-    payload = json.dumps(palette if isinstance(palette, dict) else {}, ensure_ascii=False, sort_keys=True)
-    try:
-        palette_version = int(palette.get("version") if isinstance(palette, dict) else SCHEMA_VERSION)
-    except Exception:
-        palette_version = SCHEMA_VERSION
-    with library_db() as conn:
-        conn.execute(
-            """
-            INSERT INTO art_palette_cache(cache_key, root_id, rel, source_kind, source_identity, version, saved_at, palette_json)
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(cache_key) DO UPDATE SET
-              root_id=excluded.root_id,
-              rel=excluded.rel,
-              source_kind=excluded.source_kind,
-              source_identity=excluded.source_identity,
-              version=excluded.version,
-              saved_at=excluded.saved_at,
-              palette_json=excluded.palette_json
-            """,
-            (str(cache_key or ""), str(root_id or ""), str(rel or ""), str(source_kind or ""), str(source_identity or ""), palette_version, time.time(), payload),
-        )
+    save_packed_palette(str(cache_key or ""), palette, source_kind=source_kind, source_identity=source_identity, root_id=root_id, rel=rel)
 
 
-def load_visualizer_analysis(analysis_key: str) -> Optional[dict[str, Any]]:
+def _delta_decode_analysis_blob(delta_blob: bytes, frame_stride: int) -> bytes:
+    stride = max(1, int(frame_stride or 0))
+    payload = bytes(delta_blob or b"")
+    if not payload or len(payload) % stride:
+        raise ValueError("Invalid delta analysis payload")
+    decoded = bytearray(payload[:stride])
+    previous = bytearray(payload[:stride])
+    for offset in range(stride, len(payload), stride):
+        frame = payload[offset:offset + stride]
+        restored = bytearray(stride)
+        for index, value in enumerate(frame):
+            restored[index] = (previous[index] + value) & 0xFF
+        decoded.extend(restored)
+        previous = restored
+    return bytes(decoded)
+
+
+def load_visualizer_analysis(analysis_key: str, *, decoder_settings_hash: str = "") -> Optional[dict[str, Any]]:
     with library_db() as conn:
         row = conn.execute(
             """
@@ -1124,10 +1004,35 @@ def load_visualizer_analysis(analysis_key: str) -> Optional[dict[str, Any]]:
         ).fetchone()
     if not row:
         return None
+    if int(row["algorithm_version"] or 0) != ANALYSIS_ALGORITHM_VERSION:
+        return None
+    if int(row["band_count"] or 0) != ANALYSIS_BAND_COUNT:
+        return None
+    if decoder_settings_hash and str(row["decoder_settings_hash"] or "") != str(decoder_settings_hash):
+        return None
     try:
         metadata = json.loads(str(row["metadata_json"] or "{}"))
     except Exception:
         metadata = {}
+    stored_blob = bytes(row["feature_blob"] or b"")
+    try:
+        feature_blob = decode_blob(stored_blob)
+    except CodecError:
+        return None
+    compression = str(row["compression"] or "none")
+    if compression == ANALYSIS_DELTA_ENCODING:
+        try:
+            import zlib
+            stride = int(metadata.get("frame_stride") or (int(row["band_count"] or 0) + 2))
+            feature_blob = _delta_decode_analysis_blob(zlib.decompress(feature_blob), stride)
+        except Exception:
+            return None
+    elif compression not in {"", "none", "raw", "zlib"}:
+        return None
+    frame_stride = int(metadata.get("frame_stride") or (int(row["band_count"] or 0) + 2))
+    frame_count = int(row["frame_count"] or 0)
+    if frame_stride != ANALYSIS_BAND_COUNT + 2 or frame_count <= 0 or len(feature_blob) != frame_stride * frame_count:
+        return None
     return {
         "analysis_key": str(analysis_key or ""),
         "media_id": str(row["media_id"] or ""),
@@ -1137,18 +1042,19 @@ def load_visualizer_analysis(analysis_key: str) -> Optional[dict[str, Any]]:
         "size": int(row["size"] or 0),
         "mtime_ns": int(row["mtime_ns"] or 0),
         "duration": row["duration"],
-        "analysis_rate_hz": int(row["analysis_rate_hz"] or 30),
-        "band_count": int(row["band_count"] or 7),
-        "compression": str(row["compression"] or "none"),
+        "analysis_rate_hz": int(row["analysis_rate_hz"] or 15),
+        "band_count": int(row["band_count"] or ANALYSIS_BAND_COUNT),
+        "compression": "none",
+        "storage_compression": "envelope",
         "decoder_settings_hash": str(row["decoder_settings_hash"] or ""),
         "algorithm_version": int(row["algorithm_version"] or ANALYSIS_ALGORITHM_VERSION),
-        "frame_count": int(row["frame_count"] or 0),
-        "feature_blob": bytes(row["feature_blob"] or b""),
+        "frame_count": frame_count,
+        "feature_blob": feature_blob,
         "metadata": metadata if isinstance(metadata, dict) else {},
     }
 
 
-def load_visualizer_analysis_for_media(root_id: str, rel: str) -> Optional[dict[str, Any]]:
+def load_visualizer_analysis_for_media(root_id: str, rel: str, *, decoder_settings_hash: str = "") -> Optional[dict[str, Any]]:
     with library_db() as conn:
         row = conn.execute(
             """
@@ -1162,15 +1068,16 @@ def load_visualizer_analysis_for_media(root_id: str, rel: str) -> Optional[dict[
             WHERE va.root_id = ?
               AND va.rel = ?
               AND va.algorithm_version = ?
+              AND va.band_count = ?
               AND mf.media_type IN ('audio', 'video')
             ORDER BY va.saved_at DESC
             LIMIT 1
             """,
-            (str(root_id or ""), str(rel or ""), ANALYSIS_ALGORITHM_VERSION),
+            (str(root_id or ""), str(rel or ""), ANALYSIS_ALGORITHM_VERSION, ANALYSIS_BAND_COUNT),
         ).fetchone()
     if not row:
         return None
-    return load_visualizer_analysis(str(row["analysis_key"] or ""))
+    return load_visualizer_analysis(str(row["analysis_key"] or ""), decoder_settings_hash=decoder_settings_hash)
 
 
 def save_visualizer_analysis(
@@ -1190,6 +1097,11 @@ def save_visualizer_analysis(
     metadata: Optional[dict] = None,
 ) -> None:
     size, mtime_ns = file_identity(abs_path)
+    raw_blob = bytes(feature_blob or b"")
+    if compression == "zlib":
+        import zlib
+        raw_blob = zlib.decompress(raw_blob)
+    envelope, _storage_compression, _raw_len = encode_blob(raw_blob)
     with library_db() as conn:
         conn.execute(
             """
@@ -1225,29 +1137,30 @@ def save_visualizer_analysis(
                 size,
                 mtime_ns,
                 duration,
-                int(analysis_rate_hz or 30),
-                int(band_count or 7),
+                int(analysis_rate_hz or 15),
+                int(band_count or ANALYSIS_BAND_COUNT),
                 str(compression or "none"),
                 str(decoder_settings_hash or ""),
                 ANALYSIS_ALGORITHM_VERSION,
                 time.time(),
                 int(frame_count or 0),
-                feature_blob or b"",
+                envelope,
                 json.dumps(metadata if isinstance(metadata, dict) else {}, ensure_ascii=False, sort_keys=True),
             ),
         )
 
 
-def save_passkey_challenge(challenge_id: str, *, username: str, action: str, challenge: dict[str, Any], ttl_seconds: int = 300) -> None:
+def save_passkey_challenge(challenge_id: str, *, user_id: str, action: str, challenge: dict[str, Any], ttl_seconds: int = 300) -> None:
     now = time.time()
     with auth_db() as conn:
         conn.execute("DELETE FROM passkey_challenges WHERE expires_at < ?", (now,))
         conn.execute(
             """
-            INSERT INTO passkey_challenges(id, username, action, challenge_json, created_at, expires_at)
-            VALUES(?, ?, ?, ?, ?, ?)
+            INSERT INTO passkey_challenges(id, username, user_id, action, challenge_json, created_at, expires_at)
+            VALUES(?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               username=excluded.username,
+              user_id=excluded.user_id,
               action=excluded.action,
               challenge_json=excluded.challenge_json,
               created_at=excluded.created_at,
@@ -1255,7 +1168,8 @@ def save_passkey_challenge(challenge_id: str, *, username: str, action: str, cha
             """,
             (
                 str(challenge_id or ""),
-                str(username or ""),
+                "",
+                str(user_id or ""),
                 str(action or ""),
                 json.dumps(challenge if isinstance(challenge, dict) else {}, ensure_ascii=False, sort_keys=True),
                 now,
@@ -1268,7 +1182,7 @@ def pop_passkey_challenge(challenge_id: str, *, action: str = "") -> Optional[di
     now = time.time()
     with auth_db() as conn:
         row = conn.execute(
-            "SELECT username, action, challenge_json, expires_at FROM passkey_challenges WHERE id = ?",
+            "SELECT user_id, action, challenge_json, expires_at FROM passkey_challenges WHERE id = ?",
             (str(challenge_id or ""),),
         ).fetchone()
         conn.execute("DELETE FROM passkey_challenges WHERE id = ?", (str(challenge_id or ""),))
@@ -1283,12 +1197,12 @@ def pop_passkey_challenge(challenge_id: str, *, action: str = "") -> Optional[di
         challenge = json.loads(str(row["challenge_json"] or "{}"))
     except Exception:
         challenge = {}
-    return {"username": str(row["username"] or ""), "action": str(row["action"] or ""), "challenge": challenge}
+    return {"user_id": str(row["user_id"] or ""), "action": str(row["action"] or ""), "challenge": challenge}
 
 
-def passkeys_for_user(username: str, *, include_revoked: bool = False) -> list[dict[str, Any]]:
-    sql = "SELECT * FROM user_passkeys WHERE username = ?"
-    params: list[Any] = [str(username or "")]
+def passkeys_for_user(user_id: str, *, include_revoked: bool = False) -> list[dict[str, Any]]:
+    sql = "SELECT * FROM user_passkeys WHERE user_id = ?"
+    params: list[Any] = [str(user_id or "")]
     if not include_revoked:
         sql += " AND revoked_at IS NULL"
     sql += " ORDER BY created_at DESC"
@@ -1313,7 +1227,7 @@ def passkey_by_credential_id(credential_id: str) -> Optional[dict[str, Any]]:
 
 def save_user_passkey(
     *,
-    username: str,
+    user_id: str,
     credential_id: str,
     public_key: str,
     sign_count: int,
@@ -1326,11 +1240,11 @@ def save_user_passkey(
         conn.execute(
             """
             INSERT INTO user_passkeys(
-              username, credential_id, public_key, sign_count, transports, aaguid,
+              username, user_id, credential_id, public_key, sign_count, transports, aaguid,
               device_label, created_at, user_verified_required
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(credential_id) DO UPDATE SET
-              username=excluded.username,
+              user_id=excluded.user_id,
               public_key=excluded.public_key,
               sign_count=excluded.sign_count,
               transports=excluded.transports,
@@ -1340,7 +1254,8 @@ def save_user_passkey(
               user_verified_required=excluded.user_verified_required
             """,
             (
-                str(username or ""),
+                "",
+                str(user_id or ""),
                 str(credential_id or ""),
                 str(public_key or ""),
                 int(sign_count or 0),
@@ -1361,18 +1276,18 @@ def update_passkey_sign_count(credential_id: str, sign_count: int) -> None:
         )
 
 
-def revoke_passkey(username: str, credential_id: str) -> None:
+def revoke_passkey(user_id: str, credential_id: str) -> None:
     with auth_db() as conn:
         conn.execute(
-            "UPDATE user_passkeys SET revoked_at = ? WHERE username = ? AND credential_id = ?",
-            (time.time(), str(username or ""), str(credential_id or "")),
+            "UPDATE user_passkeys SET revoked_at = ? WHERE user_id = ? AND credential_id = ?",
+            (time.time(), str(user_id or ""), str(credential_id or "")),
         )
 
 
-def rename_passkey(username: str, credential_id: str, device_label: str) -> None:
+def rename_passkey(user_id: str, credential_id: str, device_label: str) -> None:
     label = str(device_label or "").strip()[:80] or "This device"
     with auth_db() as conn:
         conn.execute(
-            "UPDATE user_passkeys SET device_label = ? WHERE username = ? AND credential_id = ? AND revoked_at IS NULL",
-            (label, str(username or ""), str(credential_id or "")),
+            "UPDATE user_passkeys SET device_label = ? WHERE user_id = ? AND credential_id = ? AND revoked_at IS NULL",
+            (label, str(user_id or ""), str(credential_id or "")),
         )

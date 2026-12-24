@@ -5,13 +5,15 @@
     current: null,
     rootView: null,
     items: [],
+    itemsVersion: 0,
+    rowHeightRevision: 0,
     sel: 0,
     playlist: [],
     playIndex: -1,
     videoPlaylist: [],
     videoIndex: -1,
     now: null,
-    libSearch: {q: "", filter: "", engine: "combined", cache_key: "", result_source: "combined", last_count: 0, results: [], knaben_results: [], slsk_users: [], editField: "", editValue: ""},
+    libSearch: (DebriPod.createSearchResultsState ? DebriPod.createSearchResultsState() : {q:"",searchId:"",allResults:[],resultById:new Map(),visibleIds:[],filters:{sources:new Set(),types:new Set(),indexers:new Set(),media:new Set()},availableFilters:{},providerStatus:[],running:false,filter:"",cached:false,editField:"",editValue:""}),
     playlistCreate: {editing: false, editValue: "", submitting: false},
     playlistEdit: {rel: "", label: "", editingName: false, editNameValue: "", submitting: false},
     libTasks: {tasks: []},
@@ -21,20 +23,27 @@
     serverRecent: [],
     serverLoaded: false,
     lastfmEnabled: false,
-    playbackStreamingMode: "http",
     preloadEnabled: true,
-    preloadBytes: 2097152,
+    gaplessEnabled: false,
     shuffleEnabled: false,
-    playOrder: null,
-    orderPos: 0,
-    playOrderPlaylist: null,
     preloadedIndex: null,
     visualizerEnabled: visualizerEnabled,
-    visualizerPreset: visualizerPresetName,
-    visualizerBpm: visualizerBpm,
     streamQueue: [],
     streamQueueIndex: -1,
     nowNavContext: null,
+    specialNav: {
+      origin: null,
+      stack: [],
+      restoring: false,
+      startedFromDeepLink: false
+    },
+    playbackQueue: {
+      items: [],
+      index: -1,
+      shuffle: false,
+      shuffleOrder: [],
+      version: 0
+    },
     playbackSession: {
       now: null,
       queue: [],
@@ -42,6 +51,7 @@
       queueIndex: -1,
       nav: null,
       sourceView: null,
+      queueSessionId: "",
       updatedAt: 0,
       revision: 0,
       local: false
@@ -53,8 +63,6 @@
   try{
     state.shuffleEnabled = (localStorage.getItem("debripod_shuffle") === "1");
   }catch(e){ state.shuffleEnabled = false; }
-  applyThemeVars(defaultTheme);
-  applyVisualizerPresetPalette();
   updateVisualizerState();
 
   var playbackLastPostTs = 0;
@@ -88,7 +96,14 @@
       streamed: !!it.streamed,
       source: String(it.source || ""),
       ext: String(it.ext || ""),
-      quality: String(it.quality || "")
+      quality: String(it.quality || ""),
+      title: String(it.title || ""),
+      artist: String(it.artist || ""),
+      album: String(it.album || ""),
+      genre: String(it.genre || ""),
+      duration: isFinite(it.duration) ? Number(it.duration) : null,
+      tech: String(it.tech || ""),
+      art: String(it.art || it.thumbnail || it.poster || "")
     };
   }
 
@@ -131,7 +146,7 @@
 
   function ensurePlaybackSession(){
     if(!state.playbackSession || typeof state.playbackSession !== "object"){
-      state.playbackSession = {now:null, queue:[], history:[], queueIndex:-1, nav:null, sourceView:null, updatedAt:0, revision:0, local:false};
+      state.playbackSession = {now:null, queue:[], history:[], queueIndex:-1, nav:null, sourceView:null, queueSessionId:"", updatedAt:0, revision:0, local:false};
     }
     if(!Array.isArray(state.playbackSession.queue)) state.playbackSession.queue = [];
     if(!Array.isArray(state.playbackSession.history)) state.playbackSession.history = [];
@@ -139,20 +154,26 @@
     return state.playbackSession;
   }
 
+  function newPlaybackQueueSession(){
+    const sess = ensurePlaybackSession();
+    try{
+      if(typeof crypto !== "undefined" && crypto.randomUUID) sess.queueSessionId = crypto.randomUUID();
+      else sess.queueSessionId = "q-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+    }catch(e){ sess.queueSessionId = "q-" + Date.now().toString(36); }
+    return sess.queueSessionId;
+  }
+
   function applyPlaybackQueueToRuntime(queue, index, media, reason, revision){
     const clean = normalizePlaybackQueue(queue, media);
-    const oldLen = media === "video" ? (Array.isArray(state.videoPlaylist) ? state.videoPlaylist.length : 0) : (Array.isArray(state.playlist) ? state.playlist.length : 0);
+    const oldLen = state.playbackQueue && Array.isArray(state.playbackQueue.items) ? state.playbackQueue.items.length : 0;
     if(!clean.length && oldLen > 0 && reason !== "explicit-clear" && reason !== "server-newer"){
       playbackDebug("skip empty queue replace", {oldLength:oldLen, newLength:0, reason:reason || "", revision:revision});
       return false;
     }
     const safeIndex = clean.length ? Math.max(0, Math.min(clean.length - 1, Number(index || 0))) : -1;
-    if(media === "video"){
-      state.videoPlaylist = clean;
-      state.videoIndex = safeIndex;
-    }else{
-      state.playlist = clean;
-      state.playIndex = safeIndex;
+    const canonical = window.DebriPod && DebriPod.playbackQueue;
+    if(canonical && typeof canonical.replaceFromPlayableList === "function"){
+      canonical.replaceFromPlayableList(clean, safeIndex >= 0 ? clean[safeIndex] : null);
     }
     playbackDebug("replace queue", {oldLength:oldLen, newLength:clean.length, reason:reason || "", revision:revision});
     return true;
@@ -193,7 +214,11 @@
     sess.now = nextNow || null;
     if(nextNow){
       state.now = {rootId: nextNow.rootId || nextNow.root_id || "", rel: nextNow.rel || "", media: nextNow.media || "", streamed: !!nextNow.streamed, nav: nextNow.nav || null};
-      if(nextNow.meta) state.nowMeta = nextNow.meta;
+      if(nextNow.meta){
+        state.nowMeta = typeof normalizePlaybackMetadata === "function"
+          ? normalizePlaybackMetadata(nextNow.meta, nextNow, nextNow.label || nextNow.title)
+          : nextNow.meta;
+      }
       if(nextNow.nav) state.nowNavContext = nextNow.nav;
     }else if(reason === "explicit-clear"){
       state.now = null;
@@ -216,6 +241,7 @@
       if(state.now) state.now.nav = sess.nav;
     }
     if(fields && Object.prototype.hasOwnProperty.call(fields, "sourceView")) sess.sourceView = fields.sourceView || null;
+    if(fields && Object.prototype.hasOwnProperty.call(fields, "queueSessionId")) sess.queueSessionId = String(fields.queueSessionId || "");
     sess.updatedAt = Date.now();
     sess.revision = nextRevision;
     sess.local = reason !== "server-newer";
@@ -243,6 +269,9 @@
         title: sn.title || "",
         artist: sn.artist || "",
         album: sn.album || "",
+        genre: sn.genre || "",
+        duration: sn.duration,
+        tech: sn.tech || "",
         art: sn.art || "",
         streamed: !!sn.streamed,
         source: sn.source || "",
@@ -252,6 +281,7 @@
     } : null;
     const playlist = (serverSession && Array.isArray(serverSession.queue)) ? serverSession.queue : (sn && sn.playlist && Array.isArray(sn.playlist.items) ? sn.playlist.items : null);
     const queueIndex = (serverSession && isFinite(serverSession.queueIndex)) ? Number(serverSession.queueIndex) : (sn && sn.playlist && isFinite(sn.playlist.index) ? Number(sn.playlist.index) : 0);
+    if(serverSession && serverSession.queueSessionId) sess.queueSessionId = String(serverSession.queueSessionId);
     buildPlaybackSessionUpdate({
       now: nextNow || sess.now,
       queue: playlist || sess.queue,
@@ -304,7 +334,14 @@
           streamed: !!it.streamed,
           source: it.source || "",
           ext: it.ext || "",
-          quality: it.quality || ""
+          quality: it.quality || "",
+          title: it.title || "",
+          artist: it.artist || "",
+          album: it.album || "",
+          genre: it.genre || "",
+          duration: it.duration,
+          tech: it.tech || "",
+          art: it.art || it.thumbnail || it.poster || ""
         })).filter(x=>x.root_id && x.rel);
         playlistCtx = {items: items, index: (srcIndex >= 0 ? srcIndex : 0)};
       }
@@ -339,6 +376,7 @@
       title: m.title || "",
       artist: m.artist || "",
       album: m.album || "",
+      genre: m.genre || "",
       art: m.art || "",
       position: p,
       duration: (dur && isFinite(dur)) ? Number(dur) : null,
@@ -349,6 +387,7 @@
       streamed: !!m.streamed,
       source: m.source || "",
       ext: m.ext || "",
+      tech: m.tech || "",
       quality: m.quality || ""
     });
   }
@@ -382,14 +421,30 @@
     }catch(e){}
   }
 
-  function waitNowPlayingFade(ms){
-    return new Promise(resolve=> setTimeout(resolve, ms || 220));
-  }
+
+  var npPageFadeTarget = null;
 
   function showNowPlaying(on, options){
-    const fadeMs = 220;
+    if(typeof window !== "undefined" && window.DebriPod){
+      if(!on && DebriPod.lyrics) DebriPod.lyrics.setOpen(false);
+      if(on && DebriPod.rowSystem) DebriPod.rowSystem.setPanelOpen(false);
+    }
+    const fadeMs = 330;
     const opts = options && typeof options === "object" ? options : {};
+    if(npPageFadeTarget === !!on && !opts.immediate){
+      if(on && Object.prototype.hasOwnProperty.call(opts, "explicit")) state.nowPlayingPathActive = !!opts.explicit;
+      return;
+    }
+    npPageFadeTarget = !!on;
+    // On Now Playing the path pill shows only the song, in the larger size.
+    try{
+      libHeader.classList.toggle("pathPillNowPlaying", !!on);
+      updatePathPillMaxWidth();
+      setTimeout(()=>startHScrollTextAuto(pathPillNowText), 350);
+    }catch(e){}
     try{ if(libList) libList.style.display = "block"; }catch(e){}
+    // m16494: the rows (and the selected row) fade out as Now Playing fades in, and back as it leaves.
+    try{ if(libList) libList.classList.toggle("dpUnderNowPlaying", !!on); }catch(e){}
     try{
       if(npPageFadeTimer){
         clearTimeout(npPageFadeTimer);
@@ -411,7 +466,6 @@
         state.nowPlayingPathActive = false;
       }
       try{ if(typeof hideTransientListGlass === "function") hideTransientListGlass("now playing active"); }catch(e){}
-      try{ libList.classList.add("npUnderlay"); }catch(e){}
       layoutNowPlayingToLibList();
       nowPlaying.style.display = "block";
       try{ setHeader(); }catch(e){}
@@ -423,7 +477,7 @@
         setInfoPillControlMode("progress", "now playing active");
         return;
       }
-      try{ nowPlaying.classList.remove("npPageActive"); }catch(e){}
+      try{ nowPlaying.classList.remove("npPageActive", "npPageLeaving"); }catch(e){}
       updateVisualizerState();
       scheduleLiquidGlassSnapshot("now playing entering", true);
       setTimeout(()=>{
@@ -436,6 +490,11 @@
           try{
             if(fadeToken !== npPageFadeToken) return;
             nowPlaying.classList.add("npPageActive");
+            npPageFadeTimer = setTimeout(()=>{
+              if(fadeToken !== npPageFadeToken || !nowPlaying.classList.contains("npPageActive")) return;
+              npPageFadeTimer = null;
+              if(typeof suspendListRenderingForNowPlaying === "function") suspendListRenderingForNowPlaying();
+            }, fadeMs);
             scheduleLiquidGlassSnapshot("now playing active", true);
           }catch(e){}
         });
@@ -443,19 +502,20 @@
       try{ if(playbackPillsPinned && hasNowPlayingMetadata()) showPlaybackPills(true, "now playing entering"); }catch(e){}
     }else{
       state.nowPlayingPathActive = false;
+      try{ if(typeof restoreListRenderingAfterNowPlaying === "function") restoreListRenderingAfterNowPlaying(); }catch(e){}
       try{ if(typeof stopNowPlayingArtTextureLoop === "function") stopNowPlayingArtTextureLoop(); }catch(e){}
       if(!playbackPillsPinned) hidePlaybackPillsImmediate("now playing leaving", false);
-      try{ libList.classList.remove("npUnderlay"); }catch(e){}
-      try{ nowPlaying.classList.remove("npPageActive"); }catch(e){}
+      try{ nowPlaying.classList.add("npPageLeaving"); nowPlaying.classList.remove("npPageActive"); }catch(e){}
       scheduleLiquidGlassSnapshot("now playing leaving", true);
       const finishHide = ()=>{
         try{
           if(fadeToken !== npPageFadeToken) return;
           nowPlaying.style.display = "none";
+          nowPlaying.classList.remove("npPageLeaving");
           resetNowPlayingLayout();
           try{ setHeader(); }catch(e){}
           scheduleLiquidGlassSnapshot("now playing hidden", true);
-          try{ if(typeof reconcileLibPillGlassTargets === "function") reconcileLibPillGlassTargets("now playing hidden"); }catch(e){}
+          try{ if(typeof refreshListGlass === "function") refreshListGlass("now playing hidden"); }catch(e){}
           try{ if(typeof updateLibSelectionGlass === "function") updateLibSelectionGlass("now playing hidden"); }catch(e){}
         }catch(e){}
         npPageFadeTimer = null;
@@ -473,66 +533,14 @@
 
   function syncWheelZoneHeight(){
     try{
-      const wrapEl = document.getElementById("divwrap") || document.querySelector(".wrap");
-      const screenEl = document.querySelector("#tab-library .ipodScreen");
-      const wheelZoneEl = document.getElementById("wheelZone") || document.querySelector("#tab-library .wheelZone");
-      if(!wrapEl || !screenEl || !wheelZoneEl) return;
-      const wrapRect = wrapEl.getBoundingClientRect();
-      const screenRect = screenEl.getBoundingClientRect();
-      const rootStyle = getComputedStyle(document.documentElement);
-      const wheelSize = parseFloat(rootStyle.getPropertyValue("--wheelSize")) || 0;
-      const wheelGap = parseFloat(rootStyle.getPropertyValue("--wheelGap")) || 0;
-      const minNeeded = Math.ceil(wheelSize + (wheelGap * 2));
-      const available = Math.max(0, Math.round(wrapRect.bottom - screenRect.bottom));
-      const viewportW = Math.max(1, Math.round(window.innerWidth || document.documentElement.clientWidth || minNeeded));
-      const desired = Math.max(minNeeded, viewportW);
-      const target = available > 0 ? Math.max(minNeeded, Math.min(available, desired)) : desired;
-      wheelZoneEl.style.height = target + "px";
-      wheelZoneEl.style.minHeight = target + "px";
-      wheelZoneEl.style.flex = "0 0 " + target + "px";
-      document.documentElement.style.setProperty("--wheelZoneHeight", target + "px");
-      updateWheelScreenIntersection();
-    }catch(e){}
-  }
-
-  function rectsOverlap(a, b){
-    try{
-      if(!a || !b) return false;
-      return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-    }catch(e){
-      return false;
-    }
-  }
-
-  function updateWheelScreenIntersection(){
-    try{
-      const screenEl = document.querySelector("#tab-library .ipodScreen");
-      const wheelEl = document.getElementById("wheel") || document.querySelector("#tab-library .wheel");
-      const doc = document.documentElement;
-      if(!screenEl || !wheelEl || !doc) return false;
-      const screenRect = screenEl.getBoundingClientRect();
-      const wheelRect = wheelEl.getBoundingClientRect();
-      const overlaps = rectsOverlap(screenRect, wheelRect);
-      doc.classList.toggle("wheelIntersectsScreen", overlaps);
-      return overlaps;
-    }catch(e){}
-    return false;
-  }
-
-  function scheduleWheelIntersectionCheck(){
-    try{
-      if(scheduleWheelIntersectionCheck._frame) cancelAnimationFrame(scheduleWheelIntersectionCheck._frame);
-      scheduleWheelIntersectionCheck._frame = requestAnimationFrame(()=>{
-        scheduleWheelIntersectionCheck._frame = 0;
-        updateWheelScreenIntersection();
-      });
+      const controller = window.DebriPod && DebriPod.layoutController;
+      if(controller && typeof controller.schedule === "function") controller.schedule();
     }catch(e){}
   }
 
 
   window.addEventListener("resize", ()=>{
     try{ syncWheelZoneHeight(); }catch(e){}
-    try{ scheduleWheelIntersectionCheck(); }catch(e){}
     try{
       if(nowPlaying && nowPlaying.style.display === "block"){
         layoutNowPlayingToLibList();
@@ -544,22 +552,12 @@
     try{ window.visualViewport.addEventListener("scroll", scheduleWheelIntersectionCheck, {passive:true}); }catch(e){}
   }
 
-  function bringToNowPlayingIfPlaying(){
-    if(!state.now) return;
-    if(activeAudio && !activeAudio.paused){
-      setTab("library");
-      showNowPlaying(true);
-    }
-  }
-
-  window.addEventListener("focus", bringToNowPlayingIfPlaying);
   document.addEventListener("visibilitychange", ()=>{
     if(document.hidden){
       try{ saveResumeNowPlaying(); }catch(e){}
       try{ ensurePlaybackAudioSession(); }catch(e){}
       try{ enforceSingleAudio(); }catch(e){}
     }else{
-      bringToNowPlayingIfPlaying();
       try{ ensurePlaybackAudioSession(); }catch(e){}
       try{ enforceSingleAudio(); }catch(e){}
       try{ syncMediaSessionControls(); }catch(e){}
@@ -589,41 +587,61 @@
     return (rel||"").split("\\").join("/").split("/").map(encodeURIComponent).join("/");
   }
 
-  function escapeHtml(s){
-    const str = String(s ?? "");
-    return str
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;")
-      .replaceAll("'", "&#39;");
-  }
 
   async function loadConfig(){
-    const js = await apiGet("/api/library/config");
+    const js = await apiGet("/api/library/config", {localFirst:false});
     state.preloadEnabled = !!js.preload_enabled;
-    state.preloadBytes = js.preload_bytes || state.preloadBytes;
+    state.gaplessEnabled = !!js.gapless_enabled && state.preloadEnabled;
+    if(typeof gaplessPlaybackActive === "function" && gaplessPlaybackActive()){
+      const audio=gaplessAudioApi();if(audio && audio.setGap)audio.setGap(state.gaplessEnabled?0:0.12);
+      preloadNextAudio();
+    }
     state.roots = js.roots || [];
+    state.rootsLoaded = true;
+    if(js.aggregate_root && js.aggregate_root.id) state.aggregateRoot = js.aggregate_root;
     state.lastfmEnabled = !!js.lastfm_enabled;
-    state.playbackStreamingMode = (String(js.playback_streaming_mode || "http").toLowerCase() === "hls") ? "hls" : "http";
     wheelRotationMaxDegrees = normalizeWheelRotationMaxDegrees(js.wheel_rotation_max_degrees);
     applyLiquidGlassStyleOptions();
     initLiquidGlass();
     return js;
   }
 
+  function rememberedLibraryBreadcrumb(){
+    const current = state.current || {};
+    const kind = String(current.kind || "");
+    const playbackPage = new Set(["now_playing", "playback_queue", "history", "queue"]);
+    const nav = state.specialNav || {};
+    const stack = Array.isArray(nav.stack) ? nav.stack : [];
+    const stackKind = stack.length ? String((stack[stack.length - 1] && stack[stack.length - 1].kind) || "") : "";
+    const isPlaybackPage = playbackPage.has(kind) || playbackPage.has(stackKind);
+    if(isPlaybackPage && nav.stack && nav.stack.length && nav.origin){
+      const origin = nav.origin;
+      return {
+        root: origin.rootRef || origin.root || null,
+        history: Array.isArray(origin.historyRefs) ? origin.historyRefs : (Array.isArray(origin.history) ? origin.history : []),
+        current: origin.currentRef || origin.current || null,
+      };
+    }
+    if(isPlaybackPage && state.libraryBreadcrumb){
+      return state.libraryBreadcrumb;
+    }
+    if(isPlaybackPage){
+      const history = Array.isArray(state.history) ? state.history : [];
+      return {root:state.root || null, history:history, current:history.length ? history[history.length - 1] : null};
+    }
+    const breadcrumb = {root:state.root || null, history:Array.isArray(state.history) ? state.history.slice() : [], current:current};
+    state.libraryBreadcrumb = breadcrumb;
+    return breadcrumb;
+  }
+
   function headerText(){
-    try{
-      if(nowPlaying && nowPlaying.style.display === "block" && state.nowPlayingPathActive){
-        return "Now Playing";
-      }
-    }catch(e){}
+    const breadcrumb = rememberedLibraryBreadcrumb();
     const parts = [];
-    if(state.root && state.root.name) parts.push(state.root.name);
-    for(const v of state.history){
+    if(breadcrumb.root && breadcrumb.root.name) parts.push(breadcrumb.root.name);
+    for(const v of breadcrumb.history){
       if(v && v.label) parts.push(v.label);
     }
-    if(state.current && state.current.label) parts.push(state.current.label);
+    if(breadcrumb.current && breadcrumb.current.label) parts.push(breadcrumb.current.label);
     return parts.length ? parts.join(" > ") : "Library";
   }
 
@@ -640,6 +658,7 @@
     try{ if(headerTextEl) headerTextEl.scrollLeft = 0; }catch(e){}
     try{ if(typeof updatePathPillMaxWidth === "function") updatePathPillMaxWidth(); }catch(e){}
     try{ pathPillActivity(false); }catch(e){}
+    try{ if(typeof window.syncBindsPicture === "function") window.syncBindsPicture(); }catch(e){}
     try{
       const k = state.current ? state.current.kind : "";
       if(k !== "libsearch" && k !== "libsearch_files"){
@@ -669,28 +688,18 @@
   }
 
   async function closeNowPlayingPlaylistMode(){
-    try{
-      const prev = npPlaylistReturnView;
-      npPlaylistReturnView = null;
-      if(prev){
-        await runLibraryPageTransition(async ()=>{
-          state.current = prev;
-          setHeader();
-          await prev.load();
-        });
-      }
-    }catch(e){}
-    showNowPlaying(true);
+    const nav = window.DebriPod && DebriPod.navigationController;
+    if(nav && nav.isActive && nav.isActive()) await nav.back();
     updateWheelLabels();
   }
 
   async function addCurrentNowPlayingTrackToPlaylist(playlistRel){
     const cur = state.current || {};
     const root = cur.root || null;
-    const trackRel = String(cur.trackRel || "");
+    const tracks = Array.isArray(cur.playlistItems) ? cur.playlistItems.map(item=>item.rel).filter(Boolean) : [String(cur.trackRel || "")].filter(Boolean);
     const rel = String(playlistRel || "");
-    if(!root || !root.id || !trackRel || !rel) return false;
-    const res = await apiPost("/api/library/playlist_add", {root_id: root.id, rel: rel, tracks: [trackRel]});
+    if(!root || !root.id || !tracks.length || !rel) return false;
+    const res = await apiPost("/api/library/playlist_add", {root_id: root.id, rel: rel, tracks});
     const js = (res && res.json) ? res.json : {};
     if(!res || !res.ok || !js.ok){
       if(js && js.error && String(js.error) === "No songs added"){
@@ -701,10 +710,14 @@
     return true;
   }
 
-  async function viewNowPlayingPlaylistMode(){
+  async function viewMediaPlaylistAdd(target){
     const currentNow = state.now || null;
-    const currentMedia = String((currentNow && currentNow.media) || (isVideoActive() ? "video" : "audio"));
-    if(!currentNow || currentMedia !== "audio" || !currentNow.rootId || !currentNow.rel){
+    const playlistItems = target && Array.isArray(target.playlistItems) ? target.playlistItems : null;
+    const selected = playlistItems ? playlistItems[0] : target && typeof target === "object" ? target : null;
+    const currentMedia = String((selected && selected.media) || (currentNow && currentNow.media) || (isVideoActive() ? "video" : "audio"));
+    const rootId = String((selected && selected.root_id) || (currentNow && currentNow.rootId) || "");
+    const trackRel = String((selected && selected.rel) || (currentNow && currentNow.rel) || "");
+    if(!["audio","video"].includes(currentMedia) || !rootId || !trackRel){
       return;
     }
     let root = null;
@@ -712,7 +725,7 @@
       if(!state.roots || !state.roots.length){
         await loadConfig();
       }
-      root = (state.roots || []).find(r => r && r.id === currentNow.rootId) || null;
+      root = (state.roots || []).find(r => r && String(r.id) === rootId) || null;
     }catch(e){ root = null; }
     if(!root) return;
     const alreadyInMode = !!(state.current && state.current.kind === "np_playlist_add");
@@ -725,7 +738,8 @@
       kind: "np_playlist_add",
       label: "Add to playlist",
       root: root,
-      trackRel: String(currentNow.rel || ""),
+      trackRel: trackRel,
+      playlistItems: playlistItems,
       _added: existingAdded,
       load: async function(){
         const js = await apiGet("/api/library/metadata?root_id=" + encodeURIComponent(root.id) + "&level=playlists&value=");
@@ -746,7 +760,7 @@
             root:root,
             selectable:true,
             selected:added,
-            pills:[{text: added ? "Ã¢Å“â€œ" : "+", _selectPill:true}]
+            secondary:added ? "Added to playlist" : "Add the selected recordings"
           });
         }
         if(!playlistItems.length){
@@ -764,17 +778,24 @@
       {kind:"info", label:"Loading playlists..."}
     ]);
     showNowPlaying(false);
-    await runLibraryPageTransition(async ()=>{
-      await view.load();
-    });
+    await view.load();
     updateWheelLabels();
+  }
+
+  async function playlistCreationRoot(){
+    const current=state.current&&state.current.root;
+    const config=await loadConfig();
+    const roots=(config&&config.roots)||state.roots||[];
+    const root=roots.find(r=>current&&r.id===current.id)||roots[0];
+    if(!root||!root.id)throw new Error("Add a library folder before creating a playlist.");
+    return root;
   }
 
   async function submitPlaylistCreate(rawName){
     try{
       if(!state.playlistCreate) state.playlistCreate = {editing:false, editValue:"", submitting:false};
       const name = String(rawName || "").trim();
-      const root = state.current && state.current.root ? state.current.root : null;
+      const root = await playlistCreationRoot();
       if(!root || !root.id){
         state.playlistCreate.submitting = false;
         return;
@@ -787,13 +808,13 @@
       state.playlistCreate.editValue = "";
       if(!res || !res.ok || !js.ok){
         if(js && js.error){
-          alert(String(js.error));
+          reportUiStatus(String(js.error), "warn");
         }
         renderList();
         return;
       }
       if(state.current && state.current.kind === "np_playlist_add"){
-        await viewNowPlayingPlaylistMode();
+        await viewMediaPlaylistAdd({media:"audio", root_id:state.current.root && state.current.root.id, rel:state.current.trackRel, playlistItems:state.current.playlistItems});
         try{
           const wantRel = String(js.rel || "");
           if(wantRel){
@@ -820,7 +841,7 @@
     }catch(e){
       try{ state.playlistCreate.submitting = false; }catch(e2){}
       try{ state.playlistCreate.editing = false; state.playlistCreate.editValue = ""; }catch(e2){}
-      try{ alert(String(e && e.message ? e.message : e)); }catch(e2){}
+      try{ reportUiStatus(String(e && e.message ? e.message : e), "warn"); }catch(e2){}
       try{ renderList(); }catch(e2){}
     }
   }
@@ -829,7 +850,7 @@
     try{
       if(!state.smartPlaylistCreate) state.smartPlaylistCreate = {editing:false, editValue:"", submitting:false};
       const name = String(rawName || "").trim();
-      const root = state.current && state.current.root ? state.current.root : null;
+      const root = await playlistCreationRoot();
       if(!root || !root.id){
         state.smartPlaylistCreate.submitting = false;
         return;
@@ -841,12 +862,12 @@
       state.smartPlaylistCreate.editing = false;
       state.smartPlaylistCreate.editValue = "";
       if(!res || !res.ok || !js.ok){
-        if(js && js.error) alert(String(js.error));
+        if(js && js.error) reportUiStatus(String(js.error), "warn");
         renderList();
         return;
       }
       if(state.current && state.current.kind === "np_playlist_add"){
-        await viewNowPlayingPlaylistMode();
+        await viewMediaPlaylistAdd({media:"audio", root_id:state.current.root && state.current.root.id, rel:state.current.trackRel, playlistItems:state.current.playlistItems});
         return;
       }
       await viewMetaList(root, "playlists", "", "Playlists", false);
@@ -863,7 +884,7 @@
     }catch(e){
       try{ state.smartPlaylistCreate.submitting = false; }catch(e2){}
       try{ state.smartPlaylistCreate.editing = false; state.smartPlaylistCreate.editValue = ""; }catch(e2){}
-      try{ alert(String(e && e.message ? e.message : e)); }catch(e2){}
+      try{ reportUiStatus(String(e && e.message ? e.message : e), "warn"); }catch(e2){}
       try{ renderList(); }catch(e2){}
     }
   }
@@ -906,14 +927,14 @@
       const js = (res && res.json) ? res.json : {};
       state.smartPlaylistRules.saving = false;
       if(!res || !res.ok || !js.ok){
-        alert(String((js && js.error) ? js.error : "Failed to save rules"));
+        reportUiStatus(String((js && js.error) ? js.error : "Failed to save rules"), "warn");
         renderList();
         return;
       }
       await goBack();
     }catch(e){
       state.smartPlaylistRules.saving = false;
-      alert(String(e && e.message ? e.message : e));
+      reportUiStatus(String(e && e.message ? e.message : e), "warn");
       try{ renderList(); }catch(e2){}
     }
   }
@@ -952,7 +973,7 @@
       state.playlistEdit.submitting = false;
       if(!res || !res.ok || !js.ok){
         if(js && js.error){
-          alert(String(js.error));
+          reportUiStatus(String(js.error), "warn");
         }
         renderList();
         return;
@@ -978,7 +999,7 @@
       renderList();
     }catch(e){
       try{ state.playlistEdit.submitting = false; }catch(e2){}
-      try{ alert(String(e && e.message ? e.message : e)); }catch(e2){}
+      try{ reportUiStatus(String(e && e.message ? e.message : e), "warn"); }catch(e2){}
       try{ renderList(); }catch(e2){}
     }
   }
@@ -1042,13 +1063,13 @@
       const res = await apiPost("/api/library/playlist_delete", {root_id: cur.root.id, rel: cur.playlistRel || ""});
       const js = (res && res.json) ? res.json : {};
       if(!res || !res.ok || !js.ok){
-        alert(String((js && js.error) ? js.error : "Failed to delete playlist"));
+        reportUiStatus(String((js && js.error) ? js.error : "Failed to delete playlist"), "warn");
         return;
       }
       state.history = [];
       await viewMetaList(cur.root, "playlists", "", "Playlists", false);
     }catch(e){
-      alert(String(e && e.message ? e.message : e));
+      reportUiStatus(String(e && e.message ? e.message : e), "warn");
     }
   }
 
@@ -1104,10 +1125,10 @@
         for(const e of (js.entries || [])){
           if(e.type === "dir"){
             dirs.push({kind:"playlist_add_dir", label:e.name, rel:e.rel, root: root});
-          }else if(e.type === "file" && e.media === "audio"){
+          }else if(e.type === "file" && (e.media === "audio" || e.media === "video")){
             const relv = String(e.rel || "");
             const added = !!(this._added && this._added.has(relv));
-            songs.push({kind:"playlist_add_file", label:e.name, rel:relv, root:root, media:"audio", selectable:true, selected:added});
+            songs.push({kind:"playlist_add_file", label:e.name, rel:relv, root:root, media:e.media || "audio", selectable:true, selected:added});
           }
         }
         if(songs.length){
@@ -1162,7 +1183,7 @@
         const items = [];
         const tracks = [];
         for(const it of (js.items || [])){
-          if(!it || it.kind !== "track") continue;
+          if(!it || (it.kind !== "track" && !(it.kind === "file" && ["audio","video"].includes(it.media)))) continue;
           const relv = String(it.rel || "");
           tracks.push({kind:"playlist_remove_track", label:String(it.label || "Track"), rel:relv, root:root, badge:String(it.badge || ""), selectable:true, selected:!!(this.selected && this.selected.has(relv))});
         }

@@ -1,0 +1,167 @@
+/* DebriPod shared row, symbol, ring, and typography primitives. */
+@font-face {
+  font-family: "Host Grotesk";
+  src: url("/static/fonts/host-grotesk/HostGrotesk-400.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Host Grotesk";
+  src: url("/static/fonts/host-grotesk/HostGrotesk-500.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Host Grotesk";
+  src: url("/static/fonts/host-grotesk/HostGrotesk-600.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Host Grotesk";
+  src: url("/static/fonts/host-grotesk/HostGrotesk-700.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Real ExtraBold face: Host Grotesk ends at 800; avoid synthetic weight. */
+@font-face {
+  font-family: "Host Grotesk";
+  src: url("/static/fonts/host-grotesk/HostGrotesk-latin-wght-300-800.woff2") format("woff2");
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --ui-text-opacity: .4;
+  --foreground-opacity: var(--ui-text-opacity);
+  --ui-text-strong-opacity: min(1, calc(var(--ui-text-opacity) * 2));
+  /* Horizontal selected-row inset; the 44px token is vertical overscroll. */
+  --ui-safe-zone: var(--screenFrame, 12px);
+  --panel-safe-zone: var(--ui-safe-zone);
+  --ui-symbol-size: 1.35em;
+  --ui-symbol-weight: 500;
+  --ui-ring-size: 36px;
+  --ui-ring-inset: 3px;
+  --ui-ring-stroke: 2.25px;
+}
+
+html, body, button, input, select, textarea {
+  font-family: "Host Grotesk", system-ui, sans-serif;
+  font-weight: 500;
+  font-variant-numeric: proportional-nums;
+}
+:root { --fontBody: "Host Grotesk", system-ui, sans-serif; --fontDisplay: "Host Grotesk", system-ui, sans-serif; }
+
+/* The legacy glass stylesheet still owns these selectors. Keep its geometry,
+   while making the foreground hierarchy follow Text Opacity. */
+.ipodItem .glassText { color: var(--dp-text-rows, rgb(255 255 255 / var(--ui-text-opacity))); }
+.ipodItem.sel .glassText { color: var(--dp-text-selected-row, rgb(255 255 255 / var(--ui-text-strong-opacity))); }
+.pathPillText, .pathPillNowText { color: var(--dp-text-path-pill, rgb(255 255 255 / var(--ui-text-opacity))); }
+.pathPillText,.pathPillNowText{font-weight:500;letter-spacing:-.01em;}
+.infoPill, .infoPill * { font-family: "Host Grotesk", system-ui, sans-serif; }
+
+.uiSymbol {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: var(--ui-symbol-size);
+  height: var(--ui-symbol-size);
+  min-width: 0;
+  min-height: 0;
+  background-color: currentColor;
+  -webkit-mask: var(--sf-symbol-mask) center / contain no-repeat;
+  mask: var(--sf-symbol-mask) center / contain no-repeat;
+  vertical-align: -.16em;
+  font-weight: var(--ui-symbol-weight);
+  forced-color-adjust: none;
+}
+.uiSymbol[data-sf-symbol="heart"] { --ui-symbol-weight: 500; }
+.uiSymbol[data-sf-symbol="heart.fill"] { --ui-symbol-weight: 600; }
+
+.uiRing {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: var(--ui-ring-size);
+  height: var(--ui-ring-size);
+  min-width: var(--ui-ring-size);
+  min-height: var(--ui-ring-size);
+  color: currentColor;
+  isolation: isolate;
+}
+.uiRing > :not(.uiRingSvg) { position: relative; z-index: 1; }
+.uiRingSvg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); overflow: visible; pointer-events: none; }
+.uiRingTrack, .uiRingValue { fill: none; stroke-width: var(--ui-ring-stroke); vector-effect: non-scaling-stroke; }
+.uiRingTrack { stroke: currentColor; opacity: .18; }
+.uiRingValue { stroke: currentColor; stroke-linecap: round; stroke-dasharray: var(--ui-ring-progress, 0) 1; transition: stroke-dasharray 160ms ease; }
+.uiRing[data-ui-ring-value="0"] .uiRingValue { stroke-linecap: round; }
+
+.uiSelectedState {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  isolation: isolate;
+  width: var(--ui-ring-size);
+  height: var(--ui-ring-size);
+  border-radius: 50%;
+  color: currentColor;
+}
+.uiSelectedState::before {
+  content: "";
+  position: absolute;
+  width: var(--ui-ring-size);
+  height: var(--ui-ring-size);
+  left: 50%; top: 50%; transform: translate(-50%, -50%);
+  background: rgb(255 255 255 / var(--ui-selected-opacity, var(--ui-text-strong-opacity)));
+  opacity: 0;
+  mask-image: radial-gradient(circle, #000 63%, transparent 65%), var(--ui-selected-mask);
+  mask-size: 100% 100%, 18px 18px;
+  mask-position: center;
+  mask-repeat: no-repeat;
+  mask-composite: exclude;
+  -webkit-mask-image: radial-gradient(circle, #000 63%, transparent 65%), var(--ui-selected-mask);
+  -webkit-mask-size: 100% 100%, 18px 18px;
+  -webkit-mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-composite: xor;
+}
+.uiSelectedStateActive::before { opacity: 1; }
+.uiSelectedStateActive > .uiSymbol, .uiSelectedStateActive > [data-sf-symbol], .uiSelectedStateActive > .wheelIcon { opacity: 0 !important; }
+.wheelLabel.uiSelectedState { position: absolute; width: var(--ui-ring-size); height: var(--ui-ring-size); }
+.wheelLabel{width:var(--ui-ring-size);height:var(--ui-ring-size);display:grid;place-items:center;}
+.wheelLabel .wheelIcon,.wheelLabel .wheelIcon.seekModeIcon{width:21.12px;height:21.12px;}
+/* These SF assets have 28px of ink on a 32px-tall canvas. The navigation masks and MENU
+   retain that optical match at 88% of their original size. */
+.wheel:not(.wheelActionMode) .wheelLabel .wheelIcon:not(.seekModeIcon){width:28.16px;height:14.08px;}
+/* Hold menu (m16494): every icon sits in the same square box; the mask uses contain, so each keeps its aspect ratio and is centred. */
+.wheel.wheelActionMode .wheelLabel .wheelIcon{width:21.12px;height:21.12px;}
+/* Per-glyph boxes (m16494): each glyph's visible ink is scaled to about 18px, so the icons read as one size.
+   Each box is the glyph's full canvas at that scale, so the mask keeps the aspect ratio and the ink stays centred. */
+.wheel.wheelActionMode .wheelLabel .wheelIcon[data-sf-symbol="heart"],
+.wheel.wheelActionMode .wheelLabel .wheelIcon[data-sf-symbol="heart.fill"]{width:22.4px;height:19.1px;}
+.wheel.wheelActionMode .wheelLabel .wheelIcon[data-sf-symbol="text.badge.plus"]{width:22.2px;height:19px;}
+.wheel.wheelActionMode .wheelLabel .wheelIcon[data-sf-symbol="text.insert"],
+.wheel.wheelActionMode .wheelLabel .wheelIcon[data-sf-symbol="text.append"]{width:22.2px;height:17.5px;}
+.wheel.wheelActionMode .wheelLabel .wheelIcon[data-sf-symbol="playpause"]{width:21.5px;height:14px;}
+.wheel.wheelActionMode .wheelLabel .wheelIcon[data-sf-symbol="backward.end.alt.fill"],
+.wheel.wheelActionMode .wheelLabel .wheelIcon[data-sf-symbol="forward.end.alt.fill"]{width:20.7px;height:10.7px;}
+.wheel.wheelActionMode .wheelLabel .wheelIcon[data-sf-symbol="list.bullet"]{width:22.2px;height:15.3px;}
+.wheel.wheelActionMode .wheelLabel .wheelIcon[data-sf-symbol="eye"]{width:20.3px;height:12.9px;}
+.wheel.wheelActionMode .wheelLabel .wheelIcon[data-sf-symbol="eye.slash"]{width:20.3px;height:13.7px;}
+.wheelLabel .menuWord:not([hidden]){display:block;font-weight:800;font-size:15.84px;line-height:1;letter-spacing:.025em;}
+.npTime,.npTechInline,.rangeEditorFeedback{font-variant-numeric:tabular-nums lining-nums;}
+.npMeterFill{background:rgb(255 255 255 / var(--ui-text-strong-opacity));}
+.infoPill.rangeEditorFeedback{opacity:1;visibility:visible;transform:translateY(0);}
+.rangeEditorFeedback .npVolumeWrap,.rangeEditorFeedback .npBufferedFill,.rangeEditorFeedback .npSeekIndicator{display:none !important;}
+.rangeEditorFeedback .npTime{color:rgb(255 255 255 / var(--ui-text-strong-opacity));}
+
+@media (prefers-reduced-motion: reduce) {
+  .uiRingValue, .uiSelectedState::before { transition: none; }
+}
+
+.wheelLabel.uiSelectedStateActive::before{mask-size:100% 100%,15.84px 15.84px;-webkit-mask-size:100% 100%,15.84px 15.84px;}

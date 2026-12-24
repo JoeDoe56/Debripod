@@ -1,0 +1,75 @@
+// Live browser integration: decoded queue, history events, one audio output, transport ramps.
+const fs=require('fs'),assert=require('assert/strict');
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+(async()=>{const b=await chromium.launch({headless:true,channel:process.env.BROWSER_CHANNEL || 'msedge',args:['--autoplay-policy=no-user-gesture-required']});try{
+ const p=await b.newPage();await p.setContent('<audio id="audioMain"></audio><div id="npBufferedFill"></div>');
+ await p.evaluate(()=>{
+  window.state={preloadEnabled:true,gaplessEnabled:true,playlist:['one','two','three'].map(rel=>({root:{id:'test'},rel,media:'audio'})),playIndex:0,playbackSession:{}};
+  window.apiGet=async()=>({title:'track'});
+  window.currentPlaybackNavContext=()=>({kind:'metalist'});window.events=[];window.npSeek=null;window.npSeekDragging=false;window.seekMode=false;
+  for(const n of ['wireAudio','buildPlaybackSessionUpdate','loadVisualizerAnalysisForTrack','finishVisualizerTrackTransition','updateNowPlayingDisplay','updateMediaSession','syncMediaSessionControls','lastfmOnTrack','syncMediaSessionPosition','renderInfoPillLabels','updateVisualizerState','ensureVisualizerFrameLoop','scheduleVisualizerFrame','lastfmMaybeScrobble'])window[n]=()=>{};
+  window.playbackMaybePost=(...args)=>events.push([args[2],args.at(-1)]);window.playNext=()=>events.push(['done']);
+ });
+ for(const name of ['gapless-audio','media-audio-graph','playback-transport','playback-loader'])await p.addScriptTag({content:fs.readFileSync('debripod/static/js/'+name+'.js','utf8')});
+ await p.evaluate(async()=>{const g=DebriPod.gaplessAudio;g.decode=async()=>{g.supported();const ctx=g.testing.getContext();const buffer=ctx.createBuffer(1,ctx.sampleRate*.25,ctx.sampleRate);buffer.getChannelData(0).fill(.2);return buffer;};await startGaplessAudioFromItem(state.playlist[0],state.playlist,0,false,0);});
+ await p.waitForTimeout(1200);
+ const result=await p.evaluate(()=>({events,now:state.now.rel,active:activeAudio.__gapless,native:document.querySelector('audio').getAttribute('src'),cache:gaplessBufferCache.size}));console.log(result);
+ assert.equal(result.now,'three');assert.equal(result.active,true);assert.equal(result.native,null);assert.ok(result.cache<=2);assert.equal(result.events.filter(e=>e[1]==='start').length,3);
+ await p.evaluate(async()=>{
+   stopGaplessPlayback();
+   const slow={root:{id:'test'},rel:'slow',media:'audio'},following={root:{id:'test'},rel:'following',media:'audio'};
+   state.playlist=[slow,following];state.playIndex=0;
+   const g=DebriPod.gaplessAudio;
+   g.decode=async item=>item.rel==='slow'?new Promise(()=>{}):(()=>{const ctx=g.testing.getContext();return ctx.createBuffer(1,ctx.sampleRate*.25,ctx.sampleRate);})();
+   const audio=document.querySelector('#audioMain');
+   const bytes=new ArrayBuffer(44+8000),view=new DataView(bytes);
+   const text=(at,value)=>{for(let i=0;i<value.length;i++)view.setUint8(at+i,value.charCodeAt(i));};
+   text(0,'RIFF');view.setUint32(4,36+8000,true);text(8,'WAVE');text(12,'fmt ');view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);view.setUint32(24,8000,true);view.setUint32(28,8000,true);view.setUint16(32,1,true);view.setUint16(34,8,true);text(36,'data');view.setUint32(40,8000,true);
+   const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));
+   const started=await startGaplessAudioFromItem(slow,state.playlist,0,false,0,{onSlowStart:async()=>{audio.src=url;await audio.play();return true;}});
+   window.slowFallback={started,url};
+ });
+ await p.waitForTimeout(300);
+ const fallback=await p.evaluate(()=>({started:slowFallback.started,paused:audioMain.paused,time:audioMain.currentTime,src:audioMain.currentSrc||audioMain.src}));
+ console.log('Slow-decode native fallback:',fallback);
+ assert.equal(fallback.started,'native-started');assert.equal(fallback.paused,false);assert.ok(fallback.time>0);assert.ok(fallback.src);
+ const libraryPage=await b.newPage();
+ libraryPage.on('pageerror',error=>console.log('library page error:',error.message));
+ await libraryPage.setContent('<audio id="audioMain" preload="auto" playsinline></audio><div id="libList"></div>');
+ await libraryPage.evaluate(()=>{
+   window.state={preloadEnabled:true,gaplessEnabled:true,playlist:[],playIndex:0,playbackSession:{},now:null,nowMeta:null,serverMediaProgress:{},shuffleEnabled:false,playOrder:null,orderPos:0};
+   window.apiGet=async()=>({title:'slow native'});
+   window.syncCanonicalPlaybackStart=()=>{};window.captureNavContext=()=>({kind:'metalist'});window.captureSourceViewContext=()=>({});
+   window.buildPlaybackSessionUpdate=()=>{};window.loadVisualizerAnalysisForTrack=()=>{};window.finishVisualizerTrackTransition=()=>{};window.saveResumeNowPlaying=()=>{};
+   window.playbackPost=()=>{};window.updateNowPlayingDisplay=async()=>{};window.updateMediaSession=()=>{};window.syncMediaSessionControls=()=>{};window.lastfmOnTrack=()=>{};
+   window.canMediaSession=()=>false;window.openNowPlayingExplicit=()=>{};window.renderInfoPillLabels=()=>{};window.updateVisualizerState=()=>{};
+   window.playbackPillActivity=()=>{};window.updateProgressMeterFill=()=>{};window.lastfmMaybeScrobble=()=>{};
+   window.npVideo=null;window.npVideoOverlay=null;window.nowPlaying=null;window.libList=null;
+   window.npSeek={value:0,addEventListener(){},removeEventListener(){}};window.npSeekDragging=false;window.seekMode=false;
+ });
+ for(const name of ['gapless-audio','media-audio-graph','playback-transport','playback-loader'])await libraryPage.addScriptTag({content:fs.readFileSync('debripod/static/js/'+name+'.js','utf8')});
+ await libraryPage.addScriptTag({content:fs.readFileSync('debripod/static/js/library-browser.js','utf8')+'\nwindow.__startAudioFromItem=startAudioFromItem;'});
+ await libraryPage.evaluate(()=>{
+   const bytes=new ArrayBuffer(44+8000),view=new DataView(bytes);
+   const text=(at,value)=>{for(let i=0;i<value.length;i++)view.setUint8(at+i,value.charCodeAt(i));};
+   text(0,'RIFF');view.setUint32(4,36+8000,true);text(8,'WAVE');text(12,'fmt ');view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);view.setUint32(24,8000,true);view.setUint32(28,8000,true);view.setUint16(32,1,true);view.setUint16(34,8,true);text(36,'data');view.setUint32(40,8000,true);
+   window.__nativeUrl=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'}));
+   window.beginPlaybackLoad=(media)=>{media.src=window.__nativeUrl;return {ready:Promise.resolve()};};
+   const slow={root:{id:'test'},rel:'slow',media:'audio'},following={root:{id:'test'},rel:'following',media:'audio'};
+   state.playlist=[slow,following];state.playIndex=0;
+   const g=DebriPod.gaplessAudio;g.decode=async item=>item.rel==='slow'?new Promise(()=>{}):(()=>{const ctx=g.testing.getContext();return ctx.createBuffer(1,ctx.sampleRate*.25,ctx.sampleRate);})();
+   window.__libraryItems={slow,following};
+ });
+ const libraryStarted=await libraryPage.evaluate(()=>__startAudioFromItem(__libraryItems.slow,[__libraryItems.slow,__libraryItems.following],0,false,0).then(value=>({value,src:audioMain.currentSrc||audioMain.src,paused:audioMain.paused,time:audioMain.currentTime})));
+ await libraryPage.waitForTimeout(250);
+ const libraryPlayback=await libraryPage.evaluate(()=>({src:audioMain.currentSrc||audioMain.src,paused:audioMain.paused,time:audioMain.currentTime,now:state.now&&state.now.rel}));
+ console.log('startAudioFromItem native fallback:',libraryStarted,libraryPlayback);
+ assert.equal(libraryStarted.value,undefined);assert.equal(libraryPlayback.paused,false);assert.ok(libraryPlayback.time>0);assert.ok(libraryPlayback.src);assert.equal(libraryPlayback.now,'slow');
+ await libraryPage.close();
+ await p.evaluate(async()=>{stopGaplessPlayback();state.playlist=[{root:{id:'test'},rel:'long',media:'audio'}];state.playIndex=0;DebriPod.gaplessAudio.decode=async()=>{const ctx=DebriPod.gaplessAudio.testing.getContext();return ctx.createBuffer(1,ctx.sampleRate*3,ctx.sampleRate);};await startGaplessAudioFromItem(state.playlist[0],state.playlist,0,false,0);});
+ await p.waitForTimeout(100);await p.evaluate(()=>DebriPod.playbackTransport.pause(activeAudio));await p.waitForTimeout(320);
+ assert.equal(await p.evaluate(()=>activeAudio.paused),true);
+ await p.evaluate(()=>DebriPod.playbackTransport.resume(activeAudio));await p.waitForTimeout(350);
+ const resume=await p.evaluate(()=>({paused:activeAudio.paused,rate:activeAudio.playbackRate,time:activeAudio.currentTime}));console.log(resume);assert.equal(resume.paused,false);assert.equal(resume.rate,1);assert.ok(resume.time>.2);
+ console.log('Live browser loader: three tracks, history, single output, pause/resume verified');
+ }finally{await b.close();}})().catch(e=>{console.error(e);process.exit(1)});

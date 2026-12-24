@@ -1,88 +1,18 @@
-  function libBuildFileItemsFromRD(preview, title, magnet){
-    const torrentId = preview.torrent_id || "";
-    const files = preview.files || [];
-    const view = state.current;
-    view._rd = {title: title, magnet: magnet, torrent_id: torrentId, files: files, selected: new Set(), filter: ((state.libSearch && state.libSearch.filter) ? state.libSearch.filter : "")};
-
-    const build = ()=>{
-      const f = libParseFilter(view._rd.filter || "");
-      const items = [];
-      const selCount = view._rd.selected.size;
-      const statusMsg = String(view._fileStatus || "");
-
-      if(statusMsg) items.push({kind:"info", label: statusMsg});
-      items.push({kind:"libsearch_file_action", label:"Download selected", action:"rd_download", badge: selCount ? String(selCount) : ""});
-      items.push({kind:"libsearch_file_action", label:"Select all", action:"rd_selectall"});
-      items.push({kind:"libsearch_file_action", label:"Clear selection", action:"rd_clear"});
-
-      for(const ff of files){
-        const name = ff.path || "";
-        const guess = libGuessFromName(name);
-        const ft = (name || "").toLowerCase();
-        if(f.rest.length && !libTextHasAllTokens(ft, f.rest)) continue;
-        if(f.exts.size){
-          if(!guess.ext || !f.exts.has(guess.ext)) continue;
-        }
-        if(f.bitDepth){
-          if(!guess.bitDepth || guess.bitDepth !== f.bitDepth) continue;
-        }
-        if(f.sampleRate){
-          if(!guess.sampleRate || guess.sampleRate !== f.sampleRate) continue;
-        }
-
-        const id = String(ff.id);
-        const pills = [];
-        if(guess.ext) pills.push(guess.ext);
-        if(ff.bytes) pills.push(humanBytes(ff.bytes));
-        items.push({
-          kind:"libsearch_file",
-          label:name,
-          source:"knaben",
-          file_id:id,
-          selectable:true,
-          selected:view._rd.selected.has(id),
-          pills:pills,
-          onToggle: ()=>{
-            if(view._rd.selected.has(id)) view._rd.selected.delete(id);
-            else view._rd.selected.add(id);
-          }
-        });
-      }
-      return items;
-    };
-    view._rd.buildItems = build;
-    return build();
+  function identifierText(value){
+    return value === null || typeof value === "undefined" ? "" : String(value);
   }
 
-  async function viewLibSearchKnabenFiles(push, item){
-    showNowPlaying(false);
-    await setView({
-      kind:"libsearch_files",
-      label:"Files",
-      source:"knaben",
-      load: async function(){
-        const title = item.label || "Knaben item";
-        const magnet = item.magnet || "";
-        resetList([{kind:"info", label:"Loading files"}]);
-        libSetFileStatus("", "");
-        try{
-          const res = await apiPost("/api/rd/preview_files", {magnet: magnet});
-          const js = (res && res.json) ? res.json : {};
-          if(!res || !res.ok || !js.ok){
-            throw new Error((js && js.error) ? js.error : "Failed to load files");
-          }
-          libSetFileStatus("", "");
-          resetList(libBuildFileItemsFromRD(js, title, magnet));
-        }catch(e){
-          libSetFileStatus("Error", "warn");
-          resetList([{kind:"info", label:"Failed to load files"}]);
-          alert(String(e && e.message ? e.message : e));
-        }
+  function firstIdentifierText(){
+    for(let i = 0; i < arguments.length; i += 1){
+      const value = arguments[i];
+      if(value !== null && typeof value !== "undefined" && String(value) !== ""){
+        return String(value);
       }
-    }, push);
+    }
+    return "";
   }
 
-  function libStandardizePreviewFilesForKnaben(preview){
+  function libStandardizePreviewFilesForTorrent(preview){
     const out = [];
     const files = Array.isArray(preview && preview.files) ? preview.files : [];
     for(const ff of files){
@@ -100,10 +30,12 @@
         quality: quality.join(" "),
         bitrate: "",
         size: Number(ff.bytes || 0),
-        file_id: String(ff.id || ""),
+        file_id: identifierText(ff.id),
         bit_depth: bitDepth,
         sample_rate: sampleRate,
-        source: "knaben",
+        source: "torrent",
+        provider: String((preview && preview.provider) || ""),
+        debrid_task_id: String((preview && preview.debrid_task_id) || ""),
         selectable: true
       });
     }
@@ -123,7 +55,7 @@
       result: result || {},
       source: src,
       selected: selected,
-      downloadQueued: !!(prev && prev.downloadQueued),
+      downloadRequest: (prev && prev.downloadRequest) || null,
       filter: ((state.libSearch && state.libSearch.filter) ? state.libSearch.filter : ""),
       loadingBrowse: (prev && prev.loadingBrowse) ? true : false
     };
@@ -144,9 +76,6 @@
         streamPills.push(countPill);
         downloadPills.push({text: String(selCount), tone: ""});
       }
-      if(target.downloadQueued){
-        downloadPills.push({text: "Queued", tone: "warn"});
-      }
       const streamMsg = statusMsg.toLowerCase();
       if(streamMsg && rr.stream_available && (streamMsg.includes("stream") || streamMsg.includes("prepare"))){
         streamPills.push({text: statusMsg, tone: statusTone || ""});
@@ -157,13 +86,18 @@
       if(rr.stream_available){
         items.push({kind:"libsearch_file_action", label:"Stream selected", action:"result_stream", pills: streamPills});
       }
-      items.push({kind:"libsearch_file_action", label:"Download selected", action:"result_download", pills: downloadPills});
+      if(rr.download_available !== false){
+        items.push({kind:"libsearch_file_action", label:"Download selected", action:"result_download", pills: downloadPills, downloadProgress:searchRequestIcon(target)});
+      }
       items.push({kind:"libsearch_file_action", label:"Select all", action:"result_selectall"});
       items.push({kind:"libsearch_file_action", label:"Clear selection", action:"result_clear"});
 
       let visibleFileCount = 0;
       for(const ff of files){
         const name = String(ff.name || ff.title || ff.label || "");
+        // Soulseek search files carry the share path as path/provider_data.remote_path;
+        // without it the enqueue request has no files and the server answers 400.
+        const remotePath = String(ff.remote_path || (ff.provider_data && ff.provider_data.remote_path) || (src === "soulseek" ? (ff.path || "") : "") || "");
         const ext = String(ff.ext || "").toLowerCase();
         const bd = Number(ff.bit_depth || 0);
         const sr = Number(ff.sample_rate || 0);
@@ -175,30 +109,47 @@
         if(f.bitDepth && (!bd || bd !== f.bitDepth)) continue;
         if(f.sampleRate && (!sr || sr !== f.sampleRate)) continue;
         visibleFileCount += 1;
-        const key = src === "knaben" ? ("file:" + String(ff.file_id || name)) : (src === "youtube" ? ("itag:" + String(ff.itag || ff.file_id || name)) : (String(ff.remote_path || name)));
+        const key = src === "torrent" ? ("file:" + firstIdentifierText(ff.file_id, name)) : (src === "youtube" ? ("quality:" + firstIdentifierText(ff.file_id, name)) : (src === "library" ? ("library:" + String(ff.root_id || rr.root_id || "") + ":" + String(ff.rel || "")) : (String(remotePath || name))));
         const dlState = normalizeSlskDownloadState(String(ff.download_state || ""));
         const pills = [];
-        if(fileSource) pills.push({text:fileSource});
+        // yt-dlp keeps "youtube" as its internal source for format handling,
+        // while source_label carries the actual site name (for example, TikTok).
+        const fileSourceLabel = String(ff.source_label || rr.source_label || fileSource || src || "");
+        if(fileSourceLabel) pills.push({text:fileSourceLabel});
         if(ext) pills.push(ext);
         if(ff.quality) pills.push(String(ff.quality));
         if(ff.bitrate) pills.push(String(ff.bitrate));
         if(Number(ff.size || 0) > 0) pills.push(humanBytes(Number(ff.size || 0)));
-        if(dlState) pills.push({text: slskDownloadLabel(dlState), tone: slskDownloadTone(dlState)});
+        const download = searchDownloadProgress(target, key, dlState);
+        const locked = !!dlState || !!(download && download.state === "active");
+        if(download && download.note) pills.unshift(download.note);
         items.push({
           kind:"libsearch_file",
           label:name,
           source:src,
-          selectable: !dlState,
-          selected: !dlState && target.selected.has(key),
+          selectable: !locked,
+          selected: !locked && target.selected.has(key),
+          downloadProgress: download,
           pills:pills,
-          remote_path: String(ff.remote_path || ""),
-          file_id: String(ff.file_id || ""),
+          remote_path: remotePath,
+          file_id: identifierText(ff.file_id),
           size: Number(ff.size || 0),
+          root_id: String(ff.root_id || rr.root_id || ""),
+          rel: String(ff.rel || ""),
+          media: String(ff.media || rr.media || ""),
+          ext: ext,
+           quality: String(ff.quality || ""),
+           quality_target: String(ff.quality_target || ""),
+           audio_extract: !!ff.audio_extract,
+           duration: Number(ff.duration || 0),
+           bitrate: String(ff.bitrate || ""),
+          source_url: String(ff.source_url || rr.source_url || rr.original_url || rr.canonical_url || rr.url || ""),
           source: fileSource || src,
           onToggle: ()=>{
-            if(dlState) return;
+            if(locked) return;
+            searchDownloadTouched(target);
             if(target.selected.has(key)) target.selected.delete(key);
-            else target.selected.set(key, {key:key, remote_path:String(ff.remote_path || ""), file_id:String(ff.file_id || ""), itag:String(ff.itag || ff.format_id || ff.file_id || ""), format_id:String(ff.format_id || ff.itag || ff.file_id || ""), size:Number(ff.size || 0), name:name, source:String(ff.source || src || ""), ext:String(ff.ext || ""), quality:String(ff.quality || ""), bitrate:String(ff.bitrate || ""), media:String(ff.media || ""), direct_url:String(ff.direct_url || ""), url:String((target.result && target.result.url) || "")});
+            else target.selected.set(key, {key:key, remote_path:remotePath, file_id:identifierText(ff.file_id), size:Number(ff.size || 0), name:name, label:name, source:String(ff.source || src || ""), ext:String(ff.ext || ""), quality:String(ff.quality || ""), quality_target:String(ff.quality_target || ""), audio_extract:!!ff.audio_extract, duration:Number(ff.duration || 0), bitrate:String(ff.bitrate || ""), media:String(ff.media || rr.media || ""), root_id:String(ff.root_id || rr.root_id || ""), rel:String(ff.rel || ""), source_url:String(ff.source_url || rr.source_url || rr.original_url || rr.canonical_url || rr.url || ""), url:String((target.result && (target.result.url || target.result.original_url || target.result.canonical_url)) || "")});
           }
         });
       }
@@ -223,7 +174,10 @@
       streamed:!!it.streamed,
       source:String(it.source || ""),
       ext:String(it.ext || ""),
-      quality:String(it.quality || "")
+      quality:String(it.quality || ""),
+      quality_target:String(it.quality_target || ""),
+      audio_extract:!!it.audio_extract,
+      duration:Number(it.duration || 0)
     })).filter(it=>it.root.id && it.rel && (it.media === "audio" || it.media === "video"));
   }
 
@@ -231,16 +185,13 @@
     const pl = libBuildStreamQueue(queue);
     if(!pl.length) throw new Error("No streamable items");
     const idx = Math.max(0, Math.min(pl.length - 1, Number(index || 0)));
-    state.streamQueue = pl;
-    state.streamQueueIndex = idx;
     const first = pl[idx];
+    const canonical = window.DebriPod && DebriPod.playbackQueue;
+    if(canonical) canonical.replaceFromPlayableList(pl, first);
     if(first.media === "video"){
-      state.videoPlaylist = pl;
-      state.videoIndex = idx;
-      await startVideoFromItem(first, true, 0);
+      await startVideoFromItem(first, false, 0);
+      openNowPlayingExplicit();
     }else{
-      state.playlist = pl;
-      state.playIndex = idx;
       await startAudioFromItem(first, pl, idx, true, 0);
     }
   }
@@ -256,45 +207,98 @@
   async function playStreamQueueIndex(i, forceShow){
     const q = Array.isArray(state.streamQueue) ? state.streamQueue : [];
     if(i < 0 || i >= q.length) return;
-    state.streamQueueIndex = i;
     const item = q[i];
+    const canonical = window.DebriPod && DebriPod.playbackQueue;
+    if(canonical) canonical.setCurrent(canonical.state.items[i] && canonical.state.items[i].queue_id);
     if(item.media === "video"){
-      state.videoPlaylist = q;
-      state.videoIndex = i;
       await startVideoFromItem(item, (typeof forceShow === "boolean" ? forceShow : true), 0);
     }else{
-      state.playlist = q;
-      state.playIndex = i;
       await startAudioFromItem(item, q, i, (typeof forceShow === "boolean" ? forceShow : true), 0);
     }
   }
 
-  async function viewLibSearchResultDetails(push, item){
+  async function openSearchResultDetail(result, push){
+    const item = result && result.raw ? result : {
+      source:String((result && result.source) || ""),
+      raw:result || {}
+    };
+    const canonical = Object.assign({}, item.raw || {});
+    const providerData = Object.assign({}, canonical.provider_data || {});
+    const source = String(canonical.source || item.source || "").toLowerCase();
+    const kind = String(canonical.kind || "").toLowerCase();
+    if(source === "library" && canonical.browse_available){
+      const nav = providerData.navigation || {};
+      const root = {id:String(providerData.root_id || nav.root_id || ""),name:"Library",mode:"metadata"};
+      if(nav.view === "folder") return await viewFolder(root,String(nav.rel || providerData.rel || ""),canonical.title || "Folder",push !== false);
+      if(nav.view === "artist") return await viewMetaList(root,"albums",String(nav.artist || providerData.entity_key || ""),canonical.title || "Artist",push !== false);
+      if(nav.view === "album") return await viewMetaList(root,"tracks",JSON.stringify({artist:String(nav.artist || canonical.artist || ""),album:String(nav.album || canonical.album || canonical.title || "")}),canonical.title || "Album",push !== false);
+      if(nav.view === "playlist") return await viewMetaList(root,"playlist_tracks",String(nav.playlist || providerData.rel || ""),canonical.title || "Playlist",push !== false);
+      if(nav.view === "show") return await viewMetaList(root,"show_seasons",String(nav.show || providerData.entity_key || ""),canonical.title || "Show",push !== false);
+      if(nav.view === "season") return await viewMetaList(root,"show_episodes",JSON.stringify({show_key:String(nav.show || ""),season:Number(nav.season || 0)}),canonical.title || "Season",push !== false);
+    }
+    if(source === "youtube" && ["album","music_playlist","podcast","playlist","artist","channel"].includes(kind)){
+      return await viewYtdlpResultDirectory(canonical,push !== false);
+    }
     showNowPlaying(false);
     await setView({
       kind:"libsearch_result_detail",
       label:"Files",
       source:String(item.source || ""),
       load: async function(){
-        const raw = Object.assign({}, item.raw || {});
-        resetList([{kind:"info", label:"Loading files"}]);
+        const raw = Object.assign({}, canonical);
+        raw.source = source;
+        raw.url = String(raw.url || raw.source_url || raw.original_url || raw.canonical_url || providerData.permalink_url || "");
+        raw.user = String(providerData.user || raw.artist || "");
+        raw.directory = String(providerData.directory || raw.subtitle || "");
+        raw.root_id = String(providerData.root_id || "");
+        raw.rel = String(providerData.rel || "");
+        raw.magnet = String(providerData.magnet || "");
+        raw.provider = String(providerData.provider || "");
+        raw.debrid_task_id = String(providerData.debrid_task_id || "");
+        raw.source_urls = Array.isArray(providerData.source_urls) ? providerData.source_urls.slice() : [];
+        raw.files = Array.isArray(raw.files) ? raw.files.map(function(file){
+          const fileData=file.provider_data||{};
+          return Object.assign({},file,{root_id:String(fileData.root_id||providerData.root_id||""),rel:String(fileData.rel||file.rel||file.path||"")});
+        }) : [];
+        resetList([{kind:"loading", label:"Loading files", loading:true}]);
         libSetFileStatus("", "");
         try{
-          if(String(raw.source || item.source || "") === "knaben" && !raw.files_loaded){
-            const res = await apiPost("/api/rd/preview_files", {magnet: raw.magnet || ""});
+          if(source === "torrent" && !raw.files_loaded){
+            if(!raw.magnet){
+              const indexerIds = Array.isArray(providerData.indexer_ids) ? providerData.indexer_ids : [];
+              let resolveError = "Torrent source did not provide a magnet";
+              for(let index=0; index<indexerIds.length && !raw.magnet; index++){
+                const resolved = await apiPost("/api/torrent-search/resolve", {
+                  source_id:indexerIds[index],
+                  source_record_id:String(providerData.source_record_id||""),
+                  title:raw.title||"",
+                  infohash:String(providerData.infohash||""),
+                  magnet:String(providerData.magnet||""),
+                  torrent_url:String(providerData.torrent_url||""),
+                  extra:Object.assign({},providerData.extra||{})
+                });
+                const resolvedJson = (resolved && resolved.json) ? resolved.json : {};
+                if(resolved && resolved.ok && resolvedJson.ok && resolvedJson.magnet) raw.magnet=String(resolvedJson.magnet);
+                else if(resolvedJson.error) resolveError=String(resolvedJson.error);
+              }
+              if(!raw.magnet) throw new Error(resolveError);
+            }
+            const res = await apiPost("/api/debrid/preview_files", {magnet: raw.magnet || ""});
             const js = (res && res.json) ? res.json : {};
             if(!res || !res.ok || !js.ok){
               throw new Error((js && js.error) ? js.error : "Failed to load files");
             }
             raw.preview = js;
-            raw.torrent_id = js.torrent_id || raw.torrent_id || "";
-            raw.files = libStandardizePreviewFilesForKnaben(js);
+            raw.provider = js.provider || "";
+            raw.provider_label = js.provider_label || "";
+            raw.debrid_task_id = js.debrid_task_id || "";
+            raw.files = libStandardizePreviewFilesForTorrent(js);
             raw.file_count = raw.files.length;
             raw.files_loaded = true;
-          }else if(String(raw.source || item.source || "") === "youtube" && !raw.files_loaded){
-            const js = await apiGet("/api/youtube/files?url=" + encodeURIComponent(raw.url || ""));
+          }else if(source === "youtube" && !raw.files_loaded){
+            const js = await apiGet("/api/ytdlp/files?url=" + encodeURIComponent(raw.url || ""));
             if(!js || !js.ok){
-              throw new Error((js && js.error) ? js.error : "Failed to load YouTube formats");
+              throw new Error((js && js.error) ? js.error : "Failed to load media formats");
             }
             raw.files = Array.isArray(js.files) ? js.files : [];
             raw.file_count = Number(js.file_count || raw.files.length || 0);
@@ -305,10 +309,58 @@
         }catch(e){
           libSetFileStatus("Error", "warn");
           resetList([{kind:"info", label:"Failed to load files"}]);
-          alert(String(e && e.message ? e.message : e));
+          reportUiStatus(String(e && e.message ? e.message : e), "warn");
         }
       }
-    }, push);
+    }, push !== false);
+  }
+
+
+  function ytdlpCollectionSelection(entry, quality){
+    const url=String(entry.webpage_url||entry.canonical_url||entry.url||"");
+    const name=String(entry.title||entry.name||"Item");
+    const audioOnly=entry.media==="audio"||entry.vcodec==="none"||/^(mp3|m4a|aac|flac|wav|ogg|opus)$/i.test(entry.ext||"");
+    if(audioOnly)quality="audio";
+    return {file_id:"item:"+url,source:"youtube",source_url:url,url,name,label:name,title:name,
+      quality_target:quality,quality:quality==="audio"?"Audio Only":quality,
+      media:quality==="audio"?"audio":"video",ext:quality==="audio"?"m4a":"mp4",audio_extract:quality==="audio",duration:Number(entry.duration||0)};
+  }
+
+  async function viewYtdlpCollectionPage(target,page,push){
+    await setView({kind:"libsearch_result_detail",label:page==="items"?"Select items":page==="quality"?"Selected quality":target.result.title||"Items",
+      source:"youtube",_searchResult:target,_ytdlpPage:page,
+      load:async function(){resetList(target.buildItems());}},push);
+  }
+
+  async function viewYtdlpResultDirectory(result,push){
+    showNowPlaying(false);
+    const target={source:"youtube",result:Object.assign({},result,{stream_available:true}),selected:new Map(),entries:[],quality:"best",downloadRequest:null};
+    const action=(label,action,badge)=>({kind:"libsearch_file_action",label,action,badge:badge||""});
+    target.buildItems=()=>{
+      const page=state.current&&state.current._ytdlpPage;
+      if(page==="quality")return ["best","2160p","1440p","1080p","720p","480p","360p","audio"].map(quality=>({
+        kind:"libsearch_file",label:quality==="audio"?"Audio Only":quality==="best"?"Best available":quality,selectable:true,selected:target.quality===quality,
+        onToggle:()=>{target.quality=quality;for(const [key,item] of target.selected)target.selected.set(key,ytdlpCollectionSelection(target.entries.find(entry=>String(entry.webpage_url||entry.canonical_url||entry.url||"")===key)||item,quality));searchDownloadTouched(target);}
+      }));
+      if(page==="items")return [action("Select all","collection_all"),action("Clear selection","collection_clear"),...target.entries.map(entry=>{
+        const item=ytdlpCollectionSelection(entry,target.quality),key=item.source_url;
+        const download=searchDownloadProgress(target,key,""),locked=!!(download&&download.state==="active");
+        return Object.assign({},item,{kind:"libsearch_file",selectable:!locked,selected:!locked&&target.selected.has(key),downloadProgress:download,onToggle:()=>{if(locked)return;if(target.selected.has(key))target.selected.delete(key);else target.selected.set(key,item);searchDownloadTouched(target);}});
+      })];
+      return [action("Select items","collection_items",String(target.selected.size)+" / "+target.entries.length),
+        action("Selected quality","collection_quality",target.quality==="audio"?"Audio Only":target.quality==="best"?"Best available":target.quality),
+        action("Stream selected","result_stream",String(target.selected.size)),Object.assign(action("Download selected","result_download",String(target.selected.size)),{downloadProgress:searchRequestIcon(target)})];
+    };
+    await setView({kind:"libsearch_result_detail",label:result.title||"Items",source:"youtube",_searchResult:target,_ytdlpPage:"menu",load:async function(){
+      if(target.loaded){resetList(target.buildItems());return;}
+      resetList([{kind:"loading",label:"Loading items",loading:true}]);
+      try{
+        const js=Array.isArray(result.entries)&&result.entries.length?{ok:true,entries:result.entries}:await apiGet("/api/ytdlp/directory?url="+encodeURIComponent(result.canonical_url||result.url||((result.provider_data||{}).permalink_url)||""));
+        if(!js||!js.ok)throw new Error((js&&js.error)||"Failed to load directory");
+        target.entries=(js.entries||[]).filter(entry=>entry.webpage_url||entry.url).map(entry=>Object.assign({},entry,{media:entry.media||(["album","music_playlist","podcast"].includes(result.kind)?"audio":"")}));target.loaded=true;
+        resetList(target.entries.length?target.buildItems():[{kind:"info",label:"No items found"}]);
+      }catch(error){resetList([{kind:"info",label:"Failed to load items"}]);reportUiStatus(String(error&&error.message?error.message:error),"warn");}
+    }},push);
   }
 
   function normalizeSlskDownloadState(v){
@@ -317,87 +369,6 @@
     if(s === "canceled") return "aborted";
     if(s === "requesting" || s === "connecting") return "initializing";
     return s;
-  }
-
-  function slskDownloadTone(v){
-    const s = normalizeSlskDownloadState(v);
-    if(s === "complete") return "ok";
-    if(s === "failed" || s === "incomplete" || s === "aborted" || s === "paused") return "warn";
-    return "";
-  }
-
-  function slskDownloadLabel(v){
-    const s = normalizeSlskDownloadState(v);
-    return s ? s.toUpperCase() : "";
-  }
-
-  function libBuildFileItemsFromSlsk(user, directory, files){
-    const view = state.current;
-    const prev = view._slsk || null;
-    const prevSel = (prev && prev.selected instanceof Map) ? prev.selected : new Map();
-    view._slsk = {user: user, directory: directory, files: files || [], selected: prevSel, downloadQueued: !!(prev && prev.downloadQueued), filter: ((state.libSearch && state.libSearch.filter) ? state.libSearch.filter : ""), loadingBrowse: (prev && prev.loadingBrowse) ? true : false};
-
-    const build = ()=>{
-      const f = libParseFilter(view._slsk.filter || "");
-      const items = [];
-      const selCount = view._slsk.selected.size;
-      const statusMsg = String(view._fileStatus || "");
-      const downloadPills = [];
-      if(selCount) downloadPills.push({text: String(selCount)});
-      if(view._slsk.downloadQueued) downloadPills.push({text:"Queued", tone:"warn"});
-
-      if(statusMsg) items.push({kind:"info", label: statusMsg});
-      items.push({kind:"libsearch_file_action", label:"Browse user share", action:"slsk_browse_user", badge: view._slsk.loadingBrowse ? "Loading user shares" : ""});
-      items.push({kind:"libsearch_file_action", label:"Download selected", action:"slsk_download", pills: downloadPills});
-      items.push({kind:"libsearch_file_action", label:"Select all", action:"slsk_selectall"});
-      items.push({kind:"libsearch_file_action", label:"Clear selection", action:"slsk_clear"});
-
-      for(const ff of (view._slsk.files || [])){
-        const name = ff.name || ff.remote_path || "";
-        const fileSource = String(ff.source || "soulseek").toLowerCase();
-        const ft = (fileSource + " " + name + " " + (ff.codec||"") + " " + (ff.kind||"") ).toLowerCase();
-        const ext = String(ff.ext || "").toLowerCase();
-        const bd = Number(ff.bit_depth || 0);
-        const sr = Number(ff.sample_rate || 0);
-        if(f.source && fileSource !== f.source) continue;
-        if(f.rest.length && !libTextHasAllTokens(ft, f.rest)) continue;
-        if(f.exts.size && (!ext || !f.exts.has(ext))) continue;
-        if(f.bitDepth && (!bd || bd !== f.bitDepth)) continue;
-        if(f.sampleRate && (!sr || sr !== f.sampleRate)) continue;
-
-        const remote = ff.remote_path || "";
-        const size = Number(ff.size || 0);
-        const selInfo = view._slsk.selected.get(remote);
-        const dlState = normalizeSlskDownloadState((selInfo && selInfo.download_state) || ff.download_state || "");
-        const pills = [];
-        if(fileSource) pills.push({text:fileSource});
-        if(ext) pills.push(ext);
-        if(bd) pills.push(String(bd) + " bit");
-        if(sr) pills.push(String(Math.round(sr/100)/10) + " kHz");
-        if(ff.bitrate) pills.push(String(ff.bitrate) + " kbps");
-        if(size) pills.push(humanBytes(size));
-        if(ff.codec) pills.push(String(ff.codec));
-        if(dlState) pills.push({text: slskDownloadLabel(dlState), tone: slskDownloadTone(dlState)});
-        items.push({
-          kind:"libsearch_file",
-          label:name,
-          source:"soulseek",
-          remote_path:remote,
-          size:size,
-          selectable:!dlState,
-          selected:!dlState && view._slsk.selected.has(remote),
-          pills:pills,
-          onToggle: ()=>{
-            if(dlState) return;
-            if(view._slsk.selected.has(remote)) view._slsk.selected.delete(remote);
-            else view._slsk.selected.set(remote, {remote_path: remote, size: size});
-          }
-        });
-      }
-      return items;
-    };
-    view._slsk.buildItems = build;
-    return build();
   }
 
   function slskBrowseParentPath(path){
@@ -416,7 +387,7 @@
       current_dir: String(currentDir || ""),
       selected_path: String(selectedPath || ""),
       selected: prevSel,
-      downloadQueued: !!(prev && prev.downloadQueued),
+      downloadRequest: (prev && prev.downloadRequest) || null,
       filter: ((state.libSearch && state.libSearch.filter) ? state.libSearch.filter : "")
     };
 
@@ -460,14 +431,13 @@
       const statusMsg = String(view._fileStatus || "");
       const downloadPills = [];
       if(selCount) downloadPills.push({text: String(selCount)});
-      if(view._slskbrowse.downloadQueued) downloadPills.push({text:"Queued", tone:"warn"});
 
       if(statusMsg) items.push({kind:"info", label: statusMsg});
       if(cur){
         items.push({kind:"libsearch_file_action", label:"..", action:"slsk_browse_up"});
       }
       if(files.length){
-        items.push({kind:"libsearch_file_action", label:"Download selected", action:"slsk_download", pills: downloadPills});
+        items.push({kind:"libsearch_file_action", label:"Download selected", action:"slsk_download", pills: downloadPills, downloadProgress:searchRequestIcon(view._slskbrowse)});
         items.push({kind:"libsearch_file_action", label:"Select all", action:"slsk_selectall"});
         items.push({kind:"libsearch_file_action", label:"Clear selection", action:"slsk_clear"});
       }
@@ -511,18 +481,22 @@
         if(ff.bitrate) pills.push(String(ff.bitrate) + " kbps");
         if(size) pills.push(humanBytes(size));
         if(ff.codec) pills.push(String(ff.codec));
-        if(dlState) pills.push({text: slskDownloadLabel(dlState), tone: slskDownloadTone(dlState)});
+        const download = searchDownloadProgress(view._slskbrowse, remote, dlState);
+        const locked = !!dlState || !!(download && download.state === "active");
+        if(download && download.note) pills.unshift(download.note);
         items.push({
           kind:"libsearch_file",
           label:name,
           source:"soulseek",
           remote_path:remote,
           size:size,
-          selectable:!dlState,
-          selected:!dlState && view._slskbrowse.selected.has(remote),
+          selectable:!locked,
+          selected:!locked && view._slskbrowse.selected.has(remote),
+          downloadProgress:download,
           pills:pills,
           onToggle: ()=>{
-            if(dlState) return;
+            if(locked) return;
+            searchDownloadTouched(view._slskbrowse);
             if(view._slskbrowse.selected.has(remote)) view._slskbrowse.selected.delete(remote);
             else view._slskbrowse.selected.set(remote, {remote_path: remote, size: size});
           }
@@ -545,6 +519,7 @@
       load: async function(){
         const browseUser = user || "";
         const wantedDir = String(selectedDir || "");
+        resetList([{kind:"loading", label:"Loading user shares", loading:true}]);
         libSetFileStatus("Loading shares", "");
         try{
           const js = await apiGet("/api/soulseek/browse_user?user=" + encodeURIComponent(browseUser) + "&selected_dir=" + encodeURIComponent(wantedDir));
@@ -566,7 +541,7 @@
         }catch(e){
           libSetFileStatus("Error", "warn");
           resetList([{kind:"info", label:"Failed to load user shares"}]);
-          alert(String(e && e.message ? e.message : e));
+          reportUiStatus(String(e && e.message ? e.message : e), "warn");
         }
       }
     }, push);
@@ -579,7 +554,7 @@
       label:"Channel",
       source:"youtube",
       load: async function(){
-        resetList([{kind:"info", label:"Loading channel"}]);
+        resetList([{kind:"loading", label:"Loading channel", loading:true}]);
         try{
           const js = await apiGet("/api/youtube/channel?channel_id=" + encodeURIComponent(item.channel_id || ""));
           if(!js || !js.ok){
@@ -598,29 +573,36 @@
           resetList(items2);
         }catch(e){
           resetList([{kind:"info", label:"Failed to load channel videos"}]);
-          alert(String(e && e.message ? e.message : e));
+          reportUiStatus(String(e && e.message ? e.message : e), "warn");
         }
       }
     }, push);
   }
 
-  async function viewLibSearchSlskFiles(push, item){
+  // Provider submenu opened from "Search results: N": one row per source with
+  // its count, or its error text when the source failed. Results are not
+  // listed here; they stay in the search menu.
+  function viewLibSearchResultGroupItems(){
+    const ls = state.libSearch || {};
+    return DebriPod.searchProviderRows(ls.providerStatus, ls.allResults, ls.running);
+  }
+
+  async function viewLibSearchResultGroups(push){
     showNowPlaying(false);
     await setView({
-      kind:"libsearch_files",
-      label:"Files",
-      source:"soulseek",
-      load: async function(){
-        const user = item.user || "";
-        const directory = item.directory || "";
-        const files = item.files || [];
-        libSetFileStatus("", "");
-        resetList(libBuildFileItemsFromSlsk(user, directory, files));
-      }
+      kind:"libsearch_result_groups",
+      label:"Search results",
+      load: async function(){ resetList(viewLibSearchResultGroupItems()); }
     }, push);
   }
 
-async function viewHistory(push){
+
+async function viewHistory(push, options){
+    const opts = options || {};
+    const controller = window.DebriPod && DebriPod.navigationController;
+    if(!opts.navigationControlled && controller && typeof controller.openHistory === "function"){
+      return controller.openHistory();
+    }
     showNowPlaying(false);
     await syncPlaybackFromServer();
     await setView({
@@ -663,6 +645,7 @@ async function viewHistory(push){
           if(r.quality) pills.push(String(r.quality));
           items.push({
             kind: "history_item",
+            queueSessionId: r.queueSessionId || "",
             label: label || "item",
             pills: pills,
             media: media,
@@ -703,69 +686,45 @@ async function viewHistory(push){
   function buildPlaybackQueueItems(){
     const items = [];
     try{
-      const pl = Array.isArray(state.playlist) ? state.playlist : [];
-      if(state.shuffleEnabled && Array.isArray(state.playOrder) && state.playOrder.length && pl.length){
-        const curOrder = Math.max(0, Math.min(state.playOrder.length - 1, Number(state.orderPos || 0)));
-        state.playOrder.forEach((playlistIndex, orderIndex)=>{
-          const item = pl[playlistIndex];
-          if(!item) return;
-          items.push({kind:"queue_item", label:queueItemLabel(item, orderIndex), pills:orderIndex === curOrder ? ["Now", "Shuffle"] : ["Shuffle"], queueKind:"shuffle", queueIndex:playlistIndex, queueOrderPos:orderIndex, media:"audio", queueItem:item});
+      const queue = window.DebriPod && DebriPod.playbackQueue;
+      if(!queue) return items;
+      const entries = typeof queue.orderedEntries === "function"
+        ? queue.orderedEntries()
+        : queue.state.items.map((item, canonicalIndex)=>({item:item, canonicalIndex:canonicalIndex, orderIndex:canonicalIndex}));
+      entries.forEach((entry)=>{
+        const item = entry.item;
+        const pills = [item.media];
+        const isNow = entry.canonicalIndex === queue.state.index;
+        // A playing video row shows the waveform icon (drawn by row-system), not "Now" text.
+        if(isNow && item.media !== "video") pills.unshift("Now");
+        if(item.quality) pills.push(String(item.quality));
+        // Video rows: second line is season/episode (empty for audio, so audio rows are unchanged).
+        const episodeText = item.media === "video"
+          ? [item.season != null && item.season !== "" ? "S" + item.season : "", item.episode != null && item.episode !== "" ? "E" + item.episode : ""].filter(Boolean).join(" ")
+          : "";
+        items.push({
+          kind:"queue_item",
+          label:queueItemLabel(item, entry.orderIndex),
+          secondary:episodeText,
+          pills:pills,
+          symbol:isNow ? "waveform" : "",
+          queueKind:"canonical",
+          queueIndex:entry.canonicalIndex,
+          queueOrderPos:entry.orderIndex,
+          media:item.media,
+          queueItem:item
         });
-        return items;
-      }
-    }catch(e){}
-    try{
-      const sess = state.playbackSession || {};
-      const q = Array.isArray(sess.queue) ? sess.queue : [];
-      if(q.length){
-        const cur = Math.max(0, Math.min(q.length - 1, Number(sess.queueIndex || 0)));
-        q.forEach((item, index)=>{
-          const media = String(item.media || (sess.now && sess.now.media) || "audio");
-          const pills = [media === "video" ? "video" : "audio"];
-          if(index === cur) pills.unshift("Now");
-          if(item.quality) pills.push(String(item.quality));
-          items.push({kind:"queue_item", label:queueItemLabel(item, index), pills:pills, queueKind:media === "video" ? "video" : "audio", queueIndex:index, media:media, queueItem:item});
-        });
-        return items;
-      }
-    }catch(e){}
-    try{
-      if(typeof isSearchStreamActive === "function" && isSearchStreamActive()){
-        const q = Array.isArray(state.streamQueue) ? state.streamQueue : [];
-        const cur = Math.max(0, Math.min(q.length - 1, Number(state.streamQueueIndex || 0)));
-        q.forEach((item, index)=>{
-          const pills = [item.media === "video" ? "video" : "audio"];
-          if(index === cur) pills.unshift("Now");
-          if(item.quality) pills.push(String(item.quality));
-          items.push({kind:"queue_item", label:queueItemLabel(item, index), pills:pills, queueKind:"stream", queueIndex:index, media:item.media || "audio", queueItem:item});
-        });
-        return items;
-      }
-    }catch(e){}
-
-    try{
-      if(isVideoActive() && Array.isArray(state.videoPlaylist) && state.videoPlaylist.length){
-        const cur = Math.max(0, Math.min(state.videoPlaylist.length - 1, Number(state.videoIndex || 0)));
-        state.videoPlaylist.forEach((item, index)=>{
-          items.push({kind:"queue_item", label:queueItemLabel(item, index), pills:index === cur ? ["Now", "video"] : ["video"], queueKind:"video", queueIndex:index, media:"video", queueItem:item});
-        });
-        return items;
-      }
-    }catch(e){}
-
-    try{
-      const pl = Array.isArray(state.playlist) ? state.playlist : [];
-      if(pl.length){
-        const cur = Math.max(0, Math.min(pl.length - 1, Number(state.playIndex || 0)));
-        pl.forEach((item, index)=>{
-          items.push({kind:"queue_item", label:queueItemLabel(item, index), pills:index === cur ? ["Now", "audio"] : ["audio"], queueKind:"audio", queueIndex:index, media:"audio", queueItem:item});
-        });
-      }
+      });
     }catch(e){}
     return items;
   }
 
-  async function viewPlaybackQueue(push){
+  async function viewPlaybackQueue(push, options){
+    const opts = options || {};
+    const controller = window.DebriPod && DebriPod.navigationController;
+    if(!opts.navigationControlled && controller && typeof controller.openQueue === "function"){
+      return controller.openQueue();
+    }
     showNowPlaying(false);
     await setView({
       kind:"playback_queue",
@@ -778,6 +737,12 @@ async function viewHistory(push){
           rows.push({kind:"info", label:"Queue is empty"});
         }
         resetList(rows);
+        // Start the cursor on the playing row (waveform marker), not on the top of the list.
+        const queue = window.DebriPod && DebriPod.playbackQueue;
+        const nowRow = queue ? rows.findIndex((row)=>row.kind === "queue_item" && Number(row.queueIndex) === Number(queue.state.index)) : -1;
+        if(nowRow > 0 && typeof window.replaceListItems === "function"){
+          window.replaceListItems(rows, {preserveSelection:false, preserveScroll:false, selectionIndex:nowRow, reason:"queue open"});
+        }
       }
     }, !!push);
   }

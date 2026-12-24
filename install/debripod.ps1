@@ -67,7 +67,7 @@ function Invoke-Python {
     $cmd = Get-PythonCommand
 
     if (-not $cmd) {
-        Die "Python 3.10 or newer is required. Install Python, close this terminal, open a new one, and rerun this script."
+        Die "Python 3.11 or newer is required. Install Python, close this terminal, open a new one, and rerun this script."
     }
 
     if ($cmd.Count -eq 2) {
@@ -132,22 +132,6 @@ function Find-DebriPodDir {
     return $null
 }
 
-function Ensure-ConfigPort {
-    if (-not (Test-Path -LiteralPath "config")) {
-        New-Item -ItemType Directory -Path "config" | Out-Null
-    }
-
-    $localConfig = Join-Path "config" "debripod.local.json"
-    $mainConfig = Join-Path "config" "debripod.json"
-
-    if (-not (Test-Path -LiteralPath $localConfig) -and -not (Test-Path -LiteralPath $mainConfig)) {
-        "{`n  `"PORT`": $Port`n}" | Set-Content -LiteralPath $localConfig -Encoding UTF8
-        Say "Created config\debripod.local.json with port $Port."
-    } else {
-        Say "Existing config found. Leaving it unchanged."
-    }
-}
-
 function Ensure-Venv {
     $venvPython = Join-Path $VenvDir "Scripts\python.exe"
 
@@ -163,6 +147,11 @@ function Ensure-Venv {
     $activate = Join-Path $VenvDir "Scripts\Activate.ps1"
     if (Test-Path -LiteralPath $activate) {
         . $activate
+    }
+
+    & $venvPython -c "import sys; sys.exit(sys.version_info < (3, 11))"
+    if ($LASTEXITCODE -ne 0) {
+        Die "Python 3.11 or newer is required. Install it, delete the $VenvDir folder, and rerun this script."
     }
 
     & $venvPython -m pip install --upgrade pip setuptools wheel
@@ -215,7 +204,7 @@ function Check-Updates($VenvPython) {
 
 function Start-App($VenvPython) {
     Say "Starting DebriPod on http://127.0.0.1:$Port"
-    & $VenvPython -m debripod.app
+    & $VenvPython -m debripod.app --port $Port
 }
 
 Ensure-SystemDependencies
@@ -236,7 +225,6 @@ if (-not (Test-Path -LiteralPath ".git")) {
     Die "$appDir is not a Git repository. Refusing to overwrite it."
 }
 
-Ensure-ConfigPort
 $venvPython = Ensure-Venv
 
 $depsMarker = Join-Path $VenvDir ".debripod-deps-installed"

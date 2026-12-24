@@ -8,6 +8,7 @@ var npArtTextureState = {
   textures: [null, null],
   images: [null, null],
   currentSrc: "",
+  requestNonce: 0,
   currentSlot: 0,
   nextSlot: 1,
   fadeStart: 0,
@@ -169,6 +170,15 @@ function ensureNowPlayingArtTexture(){
     stateObj.gl = gl;
     stateObj.program = program;
     stateObj.buffer = buffer;
+    // Uniform locations are fixed once the program is linked; look them up here, not per frame.
+    stateObj.uniforms = {
+      texA: gl.getUniformLocation(program, "texA"),
+      texB: gl.getUniformLocation(program, "texB"),
+      canvasSize: gl.getUniformLocation(program, "canvasSize"),
+      sizeA: gl.getUniformLocation(program, "sizeA"),
+      sizeB: gl.getUniformLocation(program, "sizeB"),
+      mixAmount: gl.getUniformLocation(program, "mixAmount")
+    };
     return true;
   }catch(e){
     return false;
@@ -250,14 +260,15 @@ function renderNowPlayingArtTexture(ts){
   gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, st.textures[aSlot]);
-  gl.uniform1i(gl.getUniformLocation(st.program, "texA"), 0);
+  const u = st.uniforms;
+  gl.uniform1i(u.texA, 0);
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_2D, st.textures[bSlot]);
-  gl.uniform1i(gl.getUniformLocation(st.program, "texB"), 1);
-  gl.uniform2f(gl.getUniformLocation(st.program, "canvasSize"), st.canvas.width || 1, st.canvas.height || 1);
-  gl.uniform2f(gl.getUniformLocation(st.program, "sizeA"), imgA.naturalWidth || imgA.width || 1, imgA.naturalHeight || imgA.height || 1);
-  gl.uniform2f(gl.getUniformLocation(st.program, "sizeB"), imgB.naturalWidth || imgB.width || 1, imgB.naturalHeight || imgB.height || 1);
-  gl.uniform1f(gl.getUniformLocation(st.program, "mixAmount"), mixAmount);
+  gl.uniform1i(u.texB, 1);
+  gl.uniform2f(u.canvasSize, st.canvas.width || 1, st.canvas.height || 1);
+  gl.uniform2f(u.sizeA, imgA.naturalWidth || imgA.width || 1, imgA.naturalHeight || imgA.height || 1);
+  gl.uniform2f(u.sizeB, imgB.naturalWidth || imgB.width || 1, imgB.naturalHeight || imgB.height || 1);
+  gl.uniform1f(u.mixAmount, mixAmount);
   gl.drawArrays(gl.TRIANGLES, 0, 6);
   if(st.fadeActive){
     st.frame = requestAnimationFrame(renderNowPlayingArtTexture);
@@ -275,15 +286,12 @@ function setNowPlayingArtTexture(src, opts){
   const options = opts || {};
   const st = npArtTextureState;
   const canvas = document.getElementById("npArt");
+  const requestNonce = ++st.requestNonce;
   if(canvas && canvas.dataset) canvas.dataset.artSrc = art;
   const nextKey = nowPlayingArtCompareKey(art);
   const curKey = nowPlayingArtCompareKey(st.currentSrc);
   if(nextKey === curKey){
-    stopNowPlayingArtTextureLoop();
-    showStaticNowPlayingArt(art);
-    setNowPlayingArtCanvasAnimating(false);
-    st.fadeActive = false;
-    st.frame = 0;
+    // An unchanged cover must not switch between the static image and GL.
     return;
   }
   if(!art){
@@ -299,6 +307,29 @@ function setNowPlayingArtTexture(src, opts){
   }
 
   const shouldAnimate = !!(options.animate && curKey && nextKey && curKey !== nextKey);
+  // Track changes swap the cover with the same blurReplace as text: the old
+  // cover blurs out while the new one (already loaded, so it never pops in)
+  // sharpens in place.
+  const overlays = window.LiquidGlassOverlays;
+  const still = npArtStillEl();
+  if(shouldAnimate && overlays && typeof overlays.replace === "function" && still){
+    stopNowPlayingArtTextureLoop();
+    st.fadeActive = false;
+    st.frame = 0;
+    setNowPlayingArtCanvasAnimating(false);
+    loadNowPlayingArtImage(art, function(){
+      if(requestNonce !== st.requestNonce) return;
+      st.currentSrc = art;
+      let swapped = false;
+      try{ overlays.replace(still, ()=>{ swapped = true; showStaticNowPlayingArt(art); }, {still:true}); }catch(e){}
+      if(!swapped) showStaticNowPlayingArt(art);
+    }, function(){
+      if(requestNonce !== st.requestNonce) return;
+      st.currentSrc = art;
+      showStaticNowPlayingArt(art);
+    });
+    return;
+  }
   if(!shouldAnimate){
     stopNowPlayingArtTextureLoop();
     st.currentSrc = art;
@@ -322,9 +353,11 @@ function setNowPlayingArtTexture(src, opts){
 
   const previousSrc = st.currentSrc;
   loadNowPlayingArtImage(previousSrc, function(prevImg){
+    if(requestNonce !== st.requestNonce) return;
     try{
       uploadNowPlayingArtTexture(st.currentSlot, prevImg);
       loadNowPlayingArtImage(art, function(nextImg){
+        if(requestNonce !== st.requestNonce) return;
         try{
           const targetSlot = st.currentSlot ? 0 : 1;
           uploadNowPlayingArtTexture(targetSlot, nextImg);
@@ -342,6 +375,7 @@ function setNowPlayingArtTexture(src, opts){
           renderNowPlayingArtTexture(performance.now());
         }catch(e){}
       }, function(){
+        if(requestNonce !== st.requestNonce) return;
         stopNowPlayingArtTextureLoop();
         st.fadeActive = false;
         st.frame = 0;
@@ -350,6 +384,7 @@ function setNowPlayingArtTexture(src, opts){
       });
     }catch(e){}
   }, function(){
+    if(requestNonce !== st.requestNonce) return;
     stopNowPlayingArtTextureLoop();
     st.currentSrc = art;
     st.fadeActive = false;

@@ -1,6 +1,10 @@
   var btnFwd = document.getElementById("btnFwd");
   var btnPlay = document.getElementById("btnPlay");
   var btnCenter = document.getElementById("btnCenter");
+  // Loaded by bootstrap before this file.  The controller owns edge pulls and
+  // contextual center holds; this file retains the existing click/rotation
+  // plumbing and simply yields once that controller resolves a gesture.
+  var wheelInteraction = (window.DebriPod && window.DebriPod.wheelInteraction) || null;
 
   
   var copyStreamBtn = document.getElementById("copyStreamBtn");
@@ -21,66 +25,99 @@
       }
     });
   }
-  function menuButtonPress(){
-    if(state.current && state.current.kind === "np_playlist_add") return;
-    if(nowPlaying.style.display === "block" && !playbackPillsPinned) hidePlaybackPillsImmediate("menu button");
-    if(nowPlaying.style.display === "block" && seekMode && !isVideoActive() && lastfmIsEnabled()){
-      lastfmToggleLoved(lastfmState.meta);
-      resetSeekIdle();
-      return;
-    }
-    if(nowPlaying.style.display !== "block" && state.current && (state.current.kind === "history" || state.current.kind === "playback_queue")){
-      showNowPlaying(true);
-      return;
-    }
-    goBack();
+  var keyboardChord = null;
+  var keyboardHoldTimer = 0;
+  function cancelKeyboardHold(){
+    if(keyboardHoldTimer) clearTimeout(keyboardHoldTimer);
+    keyboardHoldTimer = 0;
   }
-
-  function playButtonPress(){
-    if(state.current && state.current.kind === "np_playlist_add") return;
-    if(nowPlaying.style.display === "block" && seekMode && !isVideoActive()){
-      toggleShuffle();
-      resetSeekIdle();
-    }else{
-      const p = togglePlay();
-      if(p && typeof p.catch === "function") p.catch(()=>{});
-    }
+  // Shift + key1 runs its hold action after 320 ms unless a chord key arrives first.
+  function startKeyboardHold(control){
+    cancelKeyboardHold();
+    keyboardHoldTimer = setTimeout(()=>{
+      keyboardHoldTimer = 0;
+      if(keyboardChord) keyboardChord.clear();
+      dispatchControl("hold", control).catch(()=>{});
+    }, 320);
   }
-
-  function revButtonPress(){
-    if(state.current && state.current.kind === "np_playlist_add") return;
-    if(nowPlaying.style.display === "block" && seekMode){
-      seek(-15);
-      resetSeekIdle();
-    }else{
-      if(isVideoActive()){
-        playVideoPrev();
-      }else{
-        playPrev();
-      }
-    }
+  function keyboardWheel(){ return (window.DebriPod && DebriPod.wheelInteraction) || null; }
+  function keyboardActionOpen(){
+    const w = keyboardWheel();
+    return !!(w && typeof w.keyboardActionActive === "function" && w.keyboardActionActive());
   }
-
-  function fwdButtonPress(){
-    if(state.current && state.current.kind === "np_playlist_add") return;
-    if(nowPlaying.style.display === "block" && seekMode){
-      seek(15);
-      resetSeekIdle();
-    }else{
-      if(isVideoActive()){
-        playVideoNext();
-      }else{
-        playNext();
-      }
+  // Z, C, X and F run the same commands as their touch gestures.
+  function runKeyboardToggle(name){
+    const root = window.DebriPod || {};
+    const dispatcher = root.controlDispatcher;
+    const kbWheel = keyboardWheel();
+    if(name === "lyrics"){
+      if(!nowPlaying || nowPlaying.style.display !== "block") return;
+      const open = !!(root.lyrics && root.lyrics.isOpen && root.lyrics.isOpen());
+      if(dispatcher) Promise.resolve(dispatcher.execute(open ? "close_lyrics" : "open_lyrics")).catch(()=>{});
+    }else if(name === "info_panel"){
+      const open = !!(root.rowSystem && root.rowSystem.isPanelOpen && root.rowSystem.isPanelOpen());
+      if(dispatcher) Promise.resolve(dispatcher.execute(open ? "close_info_panel" : "open_info_panel")).catch(()=>{});
+    }else if(name === "random"){
+      if(kbWheel) Promise.resolve(kbWheel.triggerRandom()).catch(()=>{});
+    }else if(name === "pills"){
+      if(typeof root.togglePlaybackPillsFromArt === "function") root.togglePlaybackPillsFromArt();
+    }else if(name === "fullscreen"){
+      if(kbWheel) Promise.resolve(kbWheel.requestFullscreen()).catch(()=>{});
     }
   }
 
+  function dispatchControl(gesture, control, details){
+    try{
+      const dispatcher = window.DebriPod && DebriPod.controlDispatcher;
+      if(!dispatcher || typeof dispatcher.dispatch !== "function") return Promise.resolve();
+      return dispatcher.dispatch(gesture, control, details || {});
+    }catch(error){
+      return Promise.reject(error);
+    }
+  }
+
+  // Preserve every wheel detent, but apply at most one selection update per
+  // paint. A direction reversal cancels pending distance rather than leaving
+  // a timed backlog that continues after the finger lifts.
+  let selectionStepFrame=0, selectionStepDelta=0;
+  function cancelSelectionStepQueue(){
+    if(selectionStepFrame) cancelAnimationFrame(selectionStepFrame);
+    selectionStepFrame=0;selectionStepDelta=0;
+  }
+  function flushSelectionStepQueue(){
+    const delta=selectionStepDelta;
+    cancelSelectionStepQueue();
+    if(delta) dispatchControl("wheel_step",delta>0?"scroll_forward":"scroll_back",{steps:Math.abs(delta)}).catch(()=>{});
+  }
+  function queueSelectionStep(control, steps){
+    const count=Math.max(1,Number(steps)||1);
+    if(control!=="scroll_forward" && control!=="scroll_back") return dispatchControl("wheel_step",control);
+    if(nowPlaying && nowPlaying.style.display==="block") return dispatchControl("wheel_step",control,{steps:count});
+    const direction=control==="scroll_forward"?1:-1;
+    if(selectionStepDelta && Math.sign(selectionStepDelta)!==direction) selectionStepDelta=0;
+    selectionStepDelta+=direction*count;
+    if(!selectionStepFrame) selectionStepFrame=requestAnimationFrame(flushSelectionStepQueue);
+    return Promise.resolve();
+  }
+  window.cancelSelectionStepQueue=cancelSelectionStepQueue;
+
+  var wheelCenterAnimation = null;
   function pulseWheelCenter(){
     try{
       if(!btnCenter) return;
-      btnCenter.classList.remove("centerPulse");
-      void btnCenter.offsetWidth;
-      btnCenter.classList.add("centerPulse");
+      if(wheelCenterAnimation) wheelCenterAnimation.cancel();
+      const amount = clampNumber(uiSettings.centerBounceAmount, DEFAULT_UI_SETTINGS.centerBounceAmount, 0, .3);
+      const duration = clampNumber(uiSettings.centerBounceDuration, DEFAULT_UI_SETTINGS.centerBounceDuration, 0, 1000);
+      const overshoot = clampNumber(uiSettings.centerBounceOvershoot, DEFAULT_UI_SETTINGS.centerBounceOvershoot, 0, 1.4);
+      const initialScale=parseFloat(btnCenter.style.scale)||1;
+      const pose=scale=>({scaleX:scale,scaleY:scale});
+      wheelCenterAnimation=window.LiquidGlassMotion.animate({duration,visible:()=>btnCenter.getClientRects().length>0,frames:[
+        {value:pose(initialScale),offset:0},{value:pose(1+amount),offset:.32},
+        {value:pose(1-amount*.28*overshoot),offset:.66},{value:pose(1+amount*.08*overshoot),offset:.86},{value:pose(1),offset:1}
+      ],update:geometry=>{
+        btnCenter.style.scale=geometry.scaleX+" "+geometry.scaleY;
+        markFrameWork({metrics:true,render:true,keepAlive:true});
+      },complete:()=>{btnCenter.style.scale="";markFrameWork({metrics:true,render:true});}});
     }catch(e){}
   }
 
@@ -103,39 +140,20 @@
     }catch(e){}
   }
 
-  function centerPress(){
-    if(nowPlaying.style.display === "block"){
-      if(seekMode){
-        if(!seekChanged && !isVideoActive()){
-          const p = viewNowPlayingPlaylistMode();
-          if(p && typeof p.catch === "function") p.catch(()=>{});
-        }else{
-          commitSeekMode();
-        }
-      }else{
-        enterSeekMode();
-      }
-      return;
-    }
-    if(typeof rangeEditorCenterPress === "function" && rangeEditorCenterPress()){
-      return;
-    }
-    selectItem();
-  }
-
   btnCenter.addEventListener("animationend", (ev)=>{
     try{ if(ev.animationName === "wheelCenterPulse") btnCenter.classList.remove("centerPulse"); }catch(e){}
   });
 
-  function performWheelButtonTap(zone, pressFn, options){
+  function performWheelButtonTap(zone, control, options){
+    cancelSelectionStepQueue();
     triggerWheelClickTilt(zone);
     if(options && options.pulse) pulseWheelCenter();
     vibeTick();
     if(nowPlaying.style.display === "block" && !(options && options.skipPlaybackPill)) playbackPillActivity(false, "wheel button");
-    pressFn();
+    dispatchControl("tap", control).catch(()=>{});
   }
 
-  function bindWheelButton(el, zone, pressFn, longFn, options){
+  function bindWheelButton(el, zone, control, options){
     if(!el) return;
     let active = null;
     const clear = ()=>{
@@ -157,16 +175,21 @@
         active.long = true;
         suppressWheelClicks(700);
         vibeTick();
-        try{
-          const result = longFn && longFn();
-          if(result && typeof result.catch === "function") result.catch(()=>{});
-        }catch(e){}
+        if(control === "center" && !(typeof activeRangeEditor === "function" && activeRangeEditor()) && wheelInteraction && typeof wheelInteraction.enterActionMode === "function"){
+          const wheelState = typeof wheelInteraction.state === "function" ? wheelInteraction.state() : "";
+          if(wheelState !== "contextual_wheel_action_mode" && wheelState !== "action_dead_zone" && wheelState !== "action_target_selected") wheelInteraction.enterActionMode();
+        }else{
+          dispatchControl("hold", control).catch(()=>{});
+        }
       }, 320);
     }, {passive:false});
     el.addEventListener("pointermove", (ev)=>{
       if(!active || active.id !== ev.pointerId) return;
+      // No button held (trackpad hover after a missed pointerup): never turn the wheel.
+      if(ev.pointerType === "mouse" && !ev.buttons) return;
       const dist = Math.hypot((ev.clientX || 0) - active.x, (ev.clientY || 0) - active.y);
-      if(dist > 10){
+      // Same 8 px slop as wheel rotation (dragPx) and the centre-hold check in wheel-interaction.js.
+      if(dist >= 8){
         active.moved = true;
         if(active.timer){
           clearTimeout(active.timer);
@@ -179,30 +202,33 @@
     const finish = (ev)=>{
       if(active && active.id === ev.pointerId){
         try{ ev.preventDefault(); ev.stopPropagation(); }catch(e){}
-        const shouldTap = !active.long && !active.moved;
+        const controllerConsumed = wheelInteraction && typeof wheelInteraction.consumePointer === "function" ? wheelInteraction.consumePointer() : false;
+        const shouldTap = !controllerConsumed && !active.long && !active.moved;
         const wasDrag = active.moved;
         clear();
         suppressWheelClicks(500);
-        if(wasDrag) wheelPointerEnd();
-        if(shouldTap) performWheelButtonTap(zone, pressFn, options);
+        // Always end the press: a tap left wheelPointerDown set, so later pointer moves (a trackpad
+        // reporting buttons on hover) turned the wheel without a click (volume/seek on Now Playing).
+        wheelPointerEnd();
+        if(shouldTap) performWheelButtonTap(zone, control, options);
       }
     };
     el.addEventListener("pointerup", finish, {passive:false});
-    el.addEventListener("pointercancel", (ev)=>{ try{ ev.stopPropagation(); }catch(e){} clear(); wheelPointerEnd(); }, {passive:false});
+    el.addEventListener("pointercancel", (ev)=>{ try{ ev.stopPropagation(); }catch(e){} clear(); wheelPointerEnd(ev); }, {passive:false});
     el.addEventListener("click", (ev)=>{
       if(isWheelClickSuppressed()){
         try{ ev.preventDefault(); ev.stopPropagation(); }catch(e){}
         return;
       }
-      performWheelButtonTap(zone, pressFn, options);
+      performWheelButtonTap(zone, control, options);
     });
   }
 
-  bindWheelButton(btnMenu, "top", menuButtonPress, ()=>{ if(typeof openNowFolder === "function") return openNowFolder(); }, {skipPlaybackPill:true});
-  bindWheelButton(btnRev, "left", revButtonPress, ()=>{ if(typeof viewHistory === "function") return viewHistory(true); });
-  bindWheelButton(btnFwd, "right", fwdButtonPress, ()=>{ if(typeof viewPlaybackQueue === "function") return viewPlaybackQueue(true); });
-  bindWheelButton(btnPlay, "bottom", playButtonPress, null);
-  bindWheelButton(btnCenter, "center", centerPress, null, {pulse:true});
+  bindWheelButton(btnMenu, "top", "top", {skipPlaybackPill:true});
+  bindWheelButton(btnRev, "left", "left");
+  bindWheelButton(btnFwd, "right", "right");
+  bindWheelButton(btnPlay, "bottom", "bottom");
+  bindWheelButton(btnCenter, "center", "center", {pulse:true});
 
   updateWheelLabels();
 
@@ -232,24 +258,62 @@
             setSelectionFast(idx);
           }
         }
-        menuButtonPress();
-      }catch(e){}
-    });
-  }
-  if(document && !document._dpStageContextMenuBound){
-    document._dpStageContextMenuBound = true;
-    document.addEventListener("contextmenu", (ev)=>{
-      try{
-        if(keyboardInputTarget(ev.target)) return;
-        const inStage = ev.target && ev.target.closest && ev.target.closest(".ipodStage");
-        if(!inStage) return;
-        ev.preventDefault();
-        ev.stopPropagation();
-        menuButtonPress();
+        if(DebriPod.rowSystem && nowPlaying.style.display !== "block") DebriPod.rowSystem.setPanelOpen(true);
       }catch(e){}
     });
   }
 
+  // The only place a tap or click on a list row runs its action. Rows must not
+  // add their own handlers for that: the action would then run twice.
+  function activateListRow(target){
+    if(keyboardInputTarget(target)) return false;
+    const row = rowFromEventTarget(target);
+    if(!row || !row.dataset || row.dataset.index == null) return false;
+    const index = Number(row.dataset.index);
+    if(!Number.isFinite(index) || index < 0 || index >= (state.items || []).length) return false;
+    const item = state.items[index];
+    if(!item) return false;
+    setSelectionFast(index);
+    if(item.disabled) return true;
+    // A second tap on an open slider switches between the wheel and typing.
+    if(typeof rangeEditorOwnsIndex === "function" && rangeEditorOwnsIndex(index)){
+      if(rangeEditorWheelActive()) openRangeEditorKeyboard();
+      else armRangeEditorWheel();
+      return true;
+    }
+    Promise.resolve(selectItem(item)).catch((error)=>{
+      reportUiStatus(String(error && error.message ? error.message : error), "warn");
+    });
+    return true;
+  }
+
+  if(libList && !libList._dpDirectTapBound){
+    libList._dpDirectTapBound = true;
+    let tap = null;
+    libList.addEventListener("touchstart", (ev)=>{
+      const touch = ev.touches.length === 1 ? ev.touches[0] : null;
+      tap = touch && !keyboardInputTarget(ev.target) ? {x:touch.clientX, y:touch.clientY} : null;
+    }, {passive:true});
+    libList.addEventListener("touchmove", (ev)=>{
+      const touch = ev.touches[0];
+      if(tap && touch && (Math.abs(touch.clientX - tap.x) > 9 || Math.abs(touch.clientY - tap.y) > 9)) tap = null;
+    }, {passive:true});
+    libList.addEventListener("touchcancel", ()=>{ tap = null; }, {passive:true});
+    libList.addEventListener("touchend", (ev)=>{
+      if(!tap || !ev.cancelable) return;
+      tap = null;
+      // Without this the browser follows up with mouse events and a click. They
+      // would activate the row again, or whatever replaced it on screen, and
+      // take focus away from an input the tap just opened.
+      ev.preventDefault();
+      // That also skips the usual blur of the input that was being edited.
+      const editing = document.activeElement;
+      if(keyboardInputTarget(editing)) editing.blur();
+      activateListRow(ev.target);
+    }, {passive:false});
+    // Mouse and pen, and touches the browser did not let us handle above.
+    libList.addEventListener("click", (ev)=>{ activateListRow(ev.target); });
+  }
   // rotation scroll on wheel ring
   var wheelPointerDown = false;
   var dragging = false;
@@ -262,6 +326,14 @@
   var wheelPointerRect = null;
   var step = 18;
   var dragPx = 8;
+
+  // A long press on a wheel label must remain a wheel gesture rather than
+  // starting native text selection or drag handling.
+  ["selectstart", "dragstart", "contextmenu"].forEach((eventName)=>{
+    wheel.addEventListener(eventName, (ev)=>{
+      ev.preventDefault();
+    });
+  });
 
   function isWheelClickSuppressed(){
     return Date.now() < wheelClickSuppressUntil;
@@ -302,6 +374,9 @@
 
   function moveWheelRotationPointer(ev){
     if(!wheelPointerDown) return;
+    if(wheelInteraction && wheel.classList.contains("wheelInteractionResolved")) return;
+    // Wait for edge intent before allowing the same motion to scroll rows.
+    if(wheelInteraction && [wheelInteraction.STATES.POTENTIAL_EDGE,wheelInteraction.STATES.POTENTIAL_VERTICAL].includes(wheelInteraction.state())) return;
     const events = (typeof ev.getCoalescedEvents === "function") ? ev.getCoalescedEvents() : null;
     const moveEvents = (events && events.length) ? events : [ev];
     const latestEv = moveEvents[moveEvents.length - 1] || ev;
@@ -331,34 +406,17 @@
       accum += d;
     }
 
-    if(nowPlaying.style.display === "block"){
-      if(Math.abs(accum) >= step){
-        if(seekMode){
-          showPlaybackPills(true, "seek wheel step");
-          adjustSeekPreview(accum > 0 ? 1 : -1);
-        }else{
-          adjustVolumeStep(accum > 0 ? 1 : -1);
-        }
-        accum = 0;
-      }
-      return;
-    }
-
-    if(typeof rangeEditorWheelActive === "function" && rangeEditorWheelActive()){
-      if(Math.abs(accum) >= step){
-        const steps = Math.trunc(accum / step);
-        try{ adjustRangeEditor(steps); }catch(e){}
-        accum -= steps * step;
-      }
-      return;
-    }
-
     if(Math.abs(accum) >= step){
       const steps = Math.trunc(accum / step);
-      scrollSel(steps);
+      const count = Math.abs(steps);
+      const control = steps > 0 ? "scroll_forward" : "scroll_back";
+      for(let i = 0; i < count; i++) queueSelectionStep(control).catch(()=>{});
       accum -= steps * step;
-      try{ if(typeof setLibSelectionStretch === "function") setLibSelectionStretch(accum / step); }catch(e){}
-    }else{
+      if(nowPlaying.style.display === "block" && seekMode) showPlaybackPills(true, "seek wheel step");
+      if(nowPlaying.style.display !== "block"){
+        try{ if(typeof setLibSelectionStretch === "function") setLibSelectionStretch(accum / step); }catch(e){}
+      }
+    }else if(nowPlaying.style.display !== "block"){
       try{ if(typeof setLibSelectionStretch === "function") setLibSelectionStretch(accum / step); }catch(e){}
     }
   }
@@ -378,10 +436,18 @@
   }, {passive:false});
 
   wheel.addEventListener("pointermove", (ev)=>{
+    // A mouse with no button held is only hovering; it must not turn the wheel. If a drag is still
+    // marked as down here, its pointerup was lost (Safari tap-to-click): end it instead of rotating.
+    if(ev.pointerType === "mouse" && !ev.buttons){
+      if(wheelPointerDown) wheelPointerEnd(ev);
+      return;
+    }
     moveWheelRotationPointer(ev);
   }, {passive:false});
 
-  function wheelPointerEnd(){
+  function wheelPointerEnd(event){
+    if(event && event.type === "pointercancel") cancelSelectionStepQueue();
+    else flushSelectionStepQueue();
     wheelPointerDown = false;
     dragging = false;
     wheelDownOnButton = false;
@@ -392,21 +458,32 @@
 
   wheel.addEventListener("pointerup", wheelPointerEnd, {passive:false});
   wheel.addEventListener("pointercancel", wheelPointerEnd, {passive:false});
+  // A release anywhere ends the press, also when it happens off the wheel before capture
+  // (otherwise the wheel stays "pressed" and plain pointer moves keep turning it).
+  ["pointerup", "pointercancel"].forEach((type)=>{
+    window.addEventListener(type, (ev)=>{ if(wheelPointerDown) wheelPointerEnd(ev); }, {capture:true, passive:true});
+  });
 
   // keyboard and mouse wheel bindings
   window.addEventListener("wheel", (ev)=>{
     // Let normal browser zoom and text input scrolling work.
     if(ev.ctrlKey) return;
-    if(typeof rangeEditorWheelActive === "function" && rangeEditorWheelActive()){
-      ev.preventDefault();
-      const dir = ev.deltaY > 0 ? 1 : -1;
-      try{ adjustRangeEditor(dir); }catch(e){}
-      return;
-    }
     const tgt = ev.target;
     if(keyboardInputTarget(tgt)) return;
+    if(tgt && tgt.closest && tgt.closest(".npLyrics")) return;
 
     try{ if(isLibraryTabActive()) pathPillActivity(false); }catch(e){}
+
+    // An open info panel scrolls with the wheel instead of moving the selection.
+    try{
+      const panelEl = tgt && tgt.closest ? tgt.closest(".dpContextPanel") : null;
+      const rowApi = window.DebriPod && DebriPod.rowSystem;
+      if(panelEl && rowApi && typeof rowApi.isPanelOpen === "function" && rowApi.isPanelOpen()){
+        ev.preventDefault();
+        if(typeof rowApi.scrollPanel === "function") rowApi.scrollPanel(ev.deltaY);
+        return;
+      }
+    }catch(e){}
 
     try{
       const overList = !!(libList && tgt && tgt.closest && tgt.closest("#libList"));
@@ -415,19 +492,9 @@
 
     ev.preventDefault();
     const dir = ev.deltaY > 0 ? 1 : -1;
-    if(nowPlaying.style.display === "block"){
-      if(seekMode){
-        adjustSeekPreview(dir);
-      }else{
-        adjustVolumeStep(dir);
-      }
-    }else{
-      if(typeof rangeEditorWheelActive === "function" && rangeEditorWheelActive()){
-        try{ adjustRangeEditor(dir); }catch(e){}
-        return;
-      }
+    queueSelectionStep(dir > 0 ? "scroll_forward" : "scroll_back").catch(()=>{});
+    if(nowPlaying.style.display !== "block"){
       try{ if(typeof setLibSelectionStretch === "function") setLibSelectionStretch(dir * 0.35); }catch(e){}
-      scrollSel(dir);
       setTimeout(()=>{ try{ if(typeof setLibSelectionStretch === "function") setLibSelectionStretch(0); }catch(e){} }, 90);
     }
   }, {passive:false});
@@ -436,6 +503,7 @@
 
     // Don't hijack typing inside inputs/textareas/selects/contenteditable elements
     const tgt = ev.target;
+    if(tgt && tgt.closest && tgt.closest(".npLyrics")) return;
     if(keyboardInputTarget(tgt)){
       if(typeof rangeEditorWheelActive === "function" && rangeEditorWheelActive() && (ev.key === "ArrowUp" || ev.key === "ArrowDown")){
         ev.preventDefault();
@@ -446,91 +514,59 @@
 
     try{ if(isLibraryTabActive()) pathPillActivity(false); }catch(e){}
 
-    const k = ev.key;
-
-    // iPod clickwheel shortcuts
-    // w = top, a = left, s = middle, space = bottom, d = right
-    if(k === "w" || k === "W"){
-      ev.preventDefault();
-      menuButtonPress();
-    }else if(k === "Escape" || k === "Backspace"){
-      ev.preventDefault();
-      menuButtonPress();
-    }else if(k === "a" || k === "A"){
-      ev.preventDefault();
-      revButtonPress();
-    }else if(k === "ArrowLeft"){
-      ev.preventDefault();
-      revButtonPress();
-    }else if(k === "s" || k === "S"){
-      ev.preventDefault();
-      pulseWheelCenter();
-      centerPress();
-    }else if(k === "Enter"){
-      ev.preventDefault();
-      pulseWheelCenter();
-      centerPress();
-    }else if(k === " "){
-      ev.preventDefault();
-      if(state.current && state.current.kind === "np_playlist_add") return;
-      playButtonPress();
-    }else if(k === "d" || k === "D"){
-      ev.preventDefault();
-      fwdButtonPress();
-    }else if(k === "ArrowRight"){
-      ev.preventDefault();
-      fwdButtonPress();
-    }else if(k === "q" || k === "Q"){
-      ev.preventDefault();
-      scrollSel(-1);
-    }else if(k === "e" || k === "E"){
-      ev.preventDefault();
-      scrollSel(1);
-    }else if(k === "ArrowUp"){
-      ev.preventDefault();
-      if(nowPlaying.style.display === "block"){
-        if(seekMode){
-          adjustSeekPreview(-1);
-        }else{
-          adjustVolumeStep(1);
-        }
-      }else if(typeof rangeEditorWheelActive === "function" && rangeEditorWheelActive()){
-        adjustRangeEditor(-1);
-      }else{
-        scrollSel(-1);
-      }
-    }else if(k === "ArrowDown"){
-      ev.preventDefault();
-      if(nowPlaying.style.display === "block"){
-        if(seekMode){
-          adjustSeekPreview(1);
-        }else{
-          adjustVolumeStep(-1);
-        }
-      }else if(typeof rangeEditorWheelActive === "function" && rangeEditorWheelActive()){
-        adjustRangeEditor(1);
-      }else{
-        scrollSel(1);
-      }
-    }else if(k === "Home"){
-      ev.preventDefault();
-      if(nowPlaying.style.display !== "block") setSelectionFast(0);
-    }else if(k === "End"){
-      ev.preventDefault();
-      if(nowPlaying.style.display !== "block") setSelectionFast(Math.max(0, (state.items || []).length - 1));
-    }else if(k === "PageUp"){
-      ev.preventDefault();
-      if(nowPlaying.style.display !== "block") scrollSel(-Math.max(1, Math.floor(((libList && libList.clientHeight) || 320) / 56)));
-    }else if(k === "PageDown"){
-      ev.preventDefault();
-      if(nowPlaying.style.display !== "block") scrollSel(Math.max(1, Math.floor(((libList && libList.clientHeight) || 320) / 56)));
+    const api = window.DebriPod && DebriPod.controlDispatcherApi;
+    if(!keyboardChord && api && api.createShiftChord) keyboardChord = api.createShiftChord();
+    const keyFlags = {
+      shift:ev.shiftKey, ctrl:ev.ctrlKey, alt:ev.altKey, meta:ev.metaKey, repeat:ev.repeat, actionOpen:keyboardActionOpen(),
+    };
+    // A new key press (not auto-repeat) ends a pending Shift hold; a chord key decides below.
+    if(!ev.repeat) cancelKeyboardHold();
+    const binding = keyboardChord ? keyboardChord.keydown(ev.key, keyFlags) : (api && api.resolveKeyboardBinding ? api.resolveKeyboardBinding(ev.key, keyFlags) : null);
+    if(!binding){
+      // A held Space repeats without a binding. Block it, or a focused video toggles itself (m23601).
+      if(ev.key === " " && !ev.ctrlKey && !ev.altKey && !ev.metaKey) ev.preventDefault();
+      return;
     }
+    ev.preventDefault();
+    // Shift + direction starts a chord; its hold runs after 320 ms unless a chord key arrives first.
+    if(binding.type === "chord_start"){ startKeyboardHold(binding.control); return; }
+    if(binding.type === "hold"){ dispatchControl("hold", binding.control).catch(()=>{}); return; }
+    if(binding.type === "toggle"){ runKeyboardToggle(binding.name); return; }
+    if(binding.type === "action_open"){ const kbWheel = keyboardWheel(); if(kbWheel) kbWheel.beginKeyboardAction(); return; }
+    if(binding.type === "action_pick"){ const kbWheel = keyboardWheel(); if(kbWheel) kbWheel.pickKeyboardAction(binding.position); return; }
+    if(binding.type === "action_cancel"){ const kbWheel = keyboardWheel(); if(kbWheel) kbWheel.cancelKeyboardAction("escape"); return; }
+    const control = binding.type === "tap" ? binding.control : "";
+    if(!control) return;
+    if(control === "center") pulseWheelCenter();
+    if(control === "scroll_forward" || control === "scroll_back") queueSelectionStep(control, binding.steps).catch(()=>{});
+    else dispatchControl("keyboard", control).catch(()=>{});
   });
+
+  // A focused video's own controls toggle it when Space is released (m23601). They act before the
+  // event bubbles up to window, so this has to run in the capture phase.
+  window.addEventListener("keyup", (ev)=>{
+    if(ev.key !== " " || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+    const tgt = ev.target;
+    if(keyboardInputTarget(tgt) || (tgt && tgt.closest && tgt.closest(".npLyrics"))) return;
+    ev.preventDefault();
+  }, {capture:true, passive:false});
+
+  window.addEventListener("keyup", (ev)=>{
+    if(ev.key === "q" || ev.key === "Q" || ev.key === "e" || ev.key === "E") cancelSelectionStepQueue();
+    // Releasing the chord key before 320 ms cancels its hold; releasing Shift ends the chord.
+    if(keyboardChord && keyboardChord.keyup(ev.key)) cancelKeyboardHold();
+    if(ev.key === "Shift"){ cancelKeyboardHold(); if(keyboardChord) keyboardChord.clear(); }
+    // Releasing Shift without a pick cancels keyboard action mode.
+    if(ev.key === "Shift"){ const kbWheel = keyboardWheel(); if(kbWheel) kbWheel.cancelKeyboardAction("shift_released"); }
+  }, {passive:true});
 
 
 
 async function maybeOpenFromUrl(){
   try{
+    if(window.DebriPod && DebriPod.linkIntake && typeof DebriPod.linkIntake.consumeDeepLinks === "function"){
+      await DebriPod.linkIntake.consumeDeepLinks();
+    }
     const p = new URLSearchParams(location.search || "");
     const rid = (p.get("root_id") || "").trim();
     if(!rid) return;
