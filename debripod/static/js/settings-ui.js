@@ -237,6 +237,11 @@
     {id:"torbox", label:"TorBox", key:"TORBOX_API_KEY"}
   ];
 
+  // Only worth a line when Soulseek runs on another port than the saved one.
+  function portInUseText(saved, inUse){
+    return inUse == null || Number(inUse) === Number(saved) ? "" : "Currently using " + String(inUse);
+  }
+
   function settingRowsForCategory(cat){
     const s = state.appSettings || {};
     const startup = state.startupSettings || {};
@@ -278,8 +283,8 @@
       {key:"SEARCH_DISK_CACHE_TTL_SECONDS", label:"Search cache TTL", type:"number", value:s.SEARCH_DISK_CACHE_TTL_SECONDS},
       {key:"SEARCH_STREAM_SESSION_TTL_SECONDS", label:"Search stream TTL", type:"number", value:s.SEARCH_STREAM_SESSION_TTL_SECONDS},
       {key:"POLL_INTERVAL_SECONDS", label:"Poll interval", type:"number", value:s.POLL_INTERVAL_SECONDS},
-      {key:"SOULSEEK_LISTENING_PORT", label:"Soulseek listen port", type:"number", value:s.SOULSEEK_LISTENING_PORT, sub_label:"Effective: " + String(slskStatus.listening_port == null ? s.SOULSEEK_LISTENING_PORT : slskStatus.listening_port)},
-      {key:"SOULSEEK_OBFUSCATED_PORT", label:"Soulseek obfuscated port", type:"number", value:s.SOULSEEK_OBFUSCATED_PORT, sub_label:"Effective: " + String(slskStatus.obfuscated_port == null ? s.SOULSEEK_OBFUSCATED_PORT : slskStatus.obfuscated_port)},
+      {key:"SOULSEEK_LISTENING_PORT", label:"Soulseek listen port", type:"number", value:s.SOULSEEK_LISTENING_PORT, sub_label:portInUseText(s.SOULSEEK_LISTENING_PORT, slskStatus.listening_port)},
+      {key:"SOULSEEK_OBFUSCATED_PORT", label:"Soulseek obfuscated port", type:"number", value:s.SOULSEEK_OBFUSCATED_PORT, sub_label:portInUseText(s.SOULSEEK_OBFUSCATED_PORT, slskStatus.obfuscated_port)},
       {key:"SOULSEEK_SEARCH_TIMEOUT_SEC", label:"Soulseek search timeout", type:"number", value:s.SOULSEEK_SEARCH_TIMEOUT_SEC},
       {key:"SOULSEEK_SEARCH_MAX_RESULTS", label:"Soulseek search limit", type:"number", value:s.SOULSEEK_SEARCH_MAX_RESULTS},
       {key:"SOULSEEK_SEARCH_IDLE_STOP_SEC", label:"Soulseek idle stop", type:"number", value:s.SOULSEEK_SEARCH_IDLE_STOP_SEC},
@@ -2326,6 +2331,31 @@ async function libDoSearch(engine, q){
     if(key === "WHEEL_ROTATION_MAX_DEGREES") return "°";
     return "";
   }
+
+  // A numeric setting's value, short enough for the ring in the icon area.
+  // The side panel keeps the exact value.
+  function numericSettingText(item, numeric){
+    const key = String((item && item.key) || "");
+    const action = String((item && item.action) || "");
+    const value = Number(numeric.value);
+    const short = (n)=> String(Number(n.toFixed(Math.abs(n) < 10 ? 2 : 1)));
+    if(/PORT$/.test(key)) return String(Math.round(value));
+    let unit = settingKeyUnit(key);
+    if(/_duration$/.test(action)) unit = "ms";
+    if(action === "set_visualizer_max_brightness") return Math.round(value) + "%";
+    if(/^set_text_(opacity|transparency)$|^set_visualizer_response:|^set_video_ambient:(?!sampleFps)/.test(action)) return Math.round(value * 100) + "%";
+    if(/:(glassRenderScale|glassMotionEffectMultiplier)$/.test(action)) return short(value) + "x";
+    if(unit === "°") return short(value) + "°";
+    if(unit === "ms") return value >= 1000 ? short(value / 1000) + "s" : String(Math.round(value));
+    if(unit === "s"){
+      if(value >= 86400) return short(value / 86400) + "d";
+      if(value >= 3600) return short(value / 3600) + "h";
+      if(value >= 120) return short(value / 60) + "m";
+      return short(value) + "s";
+    }
+    return Math.abs(value) >= 10000 ? short(value / 1000) + "k" : short(value);
+  }
+  try{ window.numericSettingText = numericSettingText; }catch(e){}
 
   function settingPanelForValue(item){
     const key = String(item.key || "");

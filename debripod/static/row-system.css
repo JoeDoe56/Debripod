@@ -119,6 +119,8 @@
 .dpValueRing{width:var(--ui-ring-size);height:var(--ui-ring-size);display:grid;place-items:center;position:relative;color:inherit;}
 .dpValueRing .dpRowSymbol{z-index:1;width:20px;height:20px;}
 .dpValueRing .dpRowNumber{z-index:1;font-size:12px;}
+.dpValueRing .dpSettingNumber{font-size:11px;letter-spacing:-.02em;}
+.dpValueRing .dpNumberLong{font-size:9px;}
 .dpDownloadRing .dpRowNumber{font-size:11px;letter-spacing:-.02em;}
 .dpRowIconArea .dpDownloadRing{border-radius:50%;}
 .dpDownloadBusy .uiRingSvg{animation:dpDownloadBusy 1s linear infinite;}

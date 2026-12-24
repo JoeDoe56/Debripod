@@ -712,9 +712,10 @@
                   const config = editor.rangeConfig || {};
                   if(typeof config.onPreview === "function") Promise.resolve(config.onPreview(next)).catch(()=>{});
                   if(typeof syncRangeFeedback === "function") syncRangeFeedback(editor);
-                  const ring = li.querySelector(".uiRing");
-                  if(ring && DebriPod.uiPrimitives) DebriPod.uiPrimitives.setRing(ring, next, meta.min, meta.max);
-                  if(DebriPod.rowSystem) DebriPod.rowSystem.updatePanel();
+                  if(DebriPod.rowSystem){
+                    DebriPod.rowSystem.updateIcon(li, it);
+                    DebriPod.rowSystem.updatePanel();
+                  }
                 }
               }
             }catch(e){}
@@ -1244,9 +1245,10 @@
                   const config = editor.rangeConfig || {};
                   if(typeof config.onPreview === "function") Promise.resolve(config.onPreview(next)).catch(()=>{});
                   if(typeof syncRangeFeedback === "function") syncRangeFeedback(editor);
-                  const ring = li.querySelector(".uiRing");
-                  if(ring && DebriPod.uiPrimitives) DebriPod.uiPrimitives.setRing(ring, next, meta.min, meta.max);
-                  if(DebriPod.rowSystem) DebriPod.rowSystem.updatePanel();
+                  if(DebriPod.rowSystem){
+                    DebriPod.rowSystem.updateIcon(li, it);
+                    DebriPod.rowSystem.updatePanel();
+                  }
                 }
               }catch(e){}
             };

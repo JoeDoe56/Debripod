@@ -174,14 +174,23 @@
   function secondaryText(item, pillTexts){
     const direct = item && (item.secondary || item.subtitle || [item.artist, item.album].filter(Boolean).join(" · ") || itemDescription(item));
     if(direct) return String(direct);
-    const values = Array.isArray(pillTexts) ? pillTexts.slice() : [];
+    let values = Array.isArray(pillTexts) ? pillTexts.slice() : [];
+    // A numeric setting shows its number in the icon area, not here.
+    if(item && numericFor(item)) values = values.filter(text=>!/^[-−+]?[\d.]/.test(String(text)));
     if(item && item.badge && values.indexOf(String(item.badge)) < 0) values.unshift(String(item.badge));
     return values.slice(0, 3).join("  ·  ");
   }
 
   // What the left icon depends on, so live updates redraw it only when needed.
-  function iconKey(item){
-    return JSON.stringify([item.downloadProgress || null, !!item.selected, !!item.active, item.symbol || "", !!(item.playing || item.is_playing)]);
+  function iconKey(item, numeric){
+    return JSON.stringify([item.downloadProgress || null, !!item.selected, !!item.active, item.symbol || "", !!(item.playing || item.is_playing), numeric ? numeric.value : null]);
+  }
+
+  // The number a setting row holds, or null. Without a row, an open range
+  // editor is ignored (index -1), since it belongs to one row only.
+  function numericFor(item, row){
+    if(typeof global.numericSettingState !== "function") return null;
+    return global.numericSettingState(item, row ? Number(row.dataset.index) : -1);
   }
 
   // Downloads: a circle that fills up around the percentage, then a check mark.
@@ -220,7 +229,7 @@
     const slot = row && row.querySelector(".dpRowIconArea");
     if(!slot || !item) return;
     item = Object.assign({}, item.raw || {}, item.queueItem || {}, item);
-    const key = iconKey(item);
+    const key = iconKey(item, numericFor(item, row));
     if(slot._dpIconKey === key) return;
     if(item.downloadProgress){
       slot._dpIconKey = key;
@@ -238,7 +247,8 @@
   function rowIcon(row, item){
     const slot = document.createElement("span");
     slot.className = "dpRowIconArea";
-    slot._dpIconKey = iconKey(item);
+    const numeric = numericFor(item, row);
+    slot._dpIconKey = iconKey(item, numeric);
     if(item.downloadProgress){
       drawDownload(slot, item);
       return slot;
@@ -248,12 +258,14 @@
     const progress = itemProgress(item);
     const video = item.media === "video" || ["movie","show","show_season","show_episode","episode"].includes(item.kind);
     const ringValue = ringValueFor(item, video, quality, progress);
-    const numeric = typeof global.numericSettingState === "function" ? global.numericSettingState(item, Number(row.dataset.index)) : null;
     if(numeric){
       const ring = createRing(numeric.progress, {label:String(item.label || "Setting value")});
       if(ring){
         slot.appendChild(ring);
-        ring.appendChild(makeSymbol(item.symbol || "slider.horizontal.3", item.label || "Setting"));
+        const text = typeof global.numericSettingText === "function" ? global.numericSettingText(item, numeric) : String(numeric.value);
+        ring.appendChild(document.createElement("span"));
+        ring.lastChild.className = "dpRowNumber dpSettingNumber" + (text.length > 4 ? " dpNumberLong" : "");
+        ring.lastChild.textContent = text;
       }
     }else if(item.selected || item.active || (['bool','startup_bool'].includes(item.settingType) && item.value) || item.enabled === true){
       slot.appendChild(createSelectedState(itemSymbol(item) || "checkmark", "Selected"));
