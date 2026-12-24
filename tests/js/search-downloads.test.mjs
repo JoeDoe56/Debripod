@@ -65,6 +65,18 @@ test("Download selected stays busy until the task starts, and resets with the se
   assert.equal(context.searchRequestIcon(target), null);
 });
 
+test("search rows have no quality ring, library rows keep theirs", ()=>{
+  const rows = fs.readFileSync(new URL("../../debripod/static/js/row-system.js", import.meta.url), "utf8");
+  const context = vm.createContext({});
+  const from = rows.indexOf("function ringValueFor(");
+  vm.runInContext(rows.slice(from, rows.indexOf("function rowIcon(", from)), context);
+  assert.equal(context.ringValueFor({kind:"libsearch_file"}, false, .82, null), null);
+  assert.equal(context.ringValueFor({kind:"libsearch_file"}, true, null, null), null);
+  assert.equal(context.ringValueFor({kind:"libsearch_file"}, true, null, .4), .4);
+  assert.equal(context.ringValueFor({kind:"file"}, false, .82, null), .82);
+  assert.equal(context.ringValueFor({kind:"movie"}, true, null, null), 0);
+});
+
 test("a cleared task frees its rows, a failed request keeps the selection", async()=>{
   const context = load(), target = makeTarget("torrent", ["k"]);
   queue(context, target, [["k", {file_id:"7"}]]);

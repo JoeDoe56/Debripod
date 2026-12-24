@@ -228,6 +228,13 @@
     }else slot.replaceWith(rowIcon(row, item));
   }
 
+  // Rings show audio quality or watch progress. In search results a ring means
+  // a download, so only a video's real watch progress is kept there.
+  function ringValueFor(item, video, quality, progress){
+    if(/^libsearch_/.test(item.kind || "")) return video ? progress : null;
+    return video ? (progress == null ? 0 : progress) : quality;
+  }
+
   function rowIcon(row, item){
     const slot = document.createElement("span");
     slot.className = "dpRowIconArea";
@@ -240,7 +247,7 @@
     const quality = itemQuality(item);
     const progress = itemProgress(item);
     const video = item.media === "video" || ["movie","show","show_season","show_episode","episode"].includes(item.kind);
-    const ringValue = video ? (progress == null ? 0 : progress) : quality;
+    const ringValue = ringValueFor(item, video, quality, progress);
     const numeric = typeof global.numericSettingState === "function" ? global.numericSettingState(item, Number(row.dataset.index)) : null;
     if(numeric){
       const ring = createRing(numeric.progress, {label:String(item.label || "Setting value")});
