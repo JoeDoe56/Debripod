@@ -159,18 +159,24 @@
     return "";
   }
 
-  function collectPillText(row){
-    return Array.from(row.querySelectorAll(".ipodPillText, .pillBarText"))
-      .map(el=>String(el.textContent || "").trim())
-      .filter(Boolean);
+  // Short facts a row can show on its second line when it has no description.
+  function rowTexts(item){
+    const out = [];
+    if(!item) return out;
+    if(item.kind === "range_editor_input" && item.value != null) out.push(String(item.value));
+    if(item.kind === "range_editor_slider") out.push(Math.round(clamp(Number(item.bar) || 0, 0, 1) * 100) + "%");
+    const fixed = {playlist_create:"New", smart_playlist_create:"Smart", playlist_edit_name:"Name"}[item.kind];
+    if(fixed) out.push(fixed);
+    for(const value of (Array.isArray(item.pills) ? item.pills : [])){
+      const text = String((value && typeof value === "object" ? value.text : value) || "").trim();
+      if(text) out.push(text);
+    }
+    if(item.badge) out.push(String(item.badge));
+    if(item.selectable) out.push(item.selected ? "Selected" : "Select");
+    return out;
   }
 
-  function itemSecondary(item, row){
-    return secondaryText(item, collectPillText(row));
-  }
-
-  // The secondary line for an item, given the texts of its pills. Shared with
-  // in-place row updates, which no longer have pills in the DOM to read.
+  // The secondary line for an item, given its rowTexts.
   function secondaryText(item, pillTexts){
     const direct = item && (item.secondary || item.subtitle || [item.artist, item.album].filter(Boolean).join(" · ") || itemDescription(item));
     if(direct) return String(direct);
@@ -578,6 +584,7 @@
     if(row.classList.contains("ipodVirtualSpacer") || row.classList.contains("ipodPageAnchorSpacer") || row.classList.contains("ipodListEndSpacer")) return;
     row.classList.add("dpStandardRow");
     row.style.setProperty("--dp-row-index", row.dataset.index || "0");
+    const texts = row.classList.contains("editing") ? [] : rowTexts(item);
     item = Object.assign({}, item.raw || {}, item.queueItem || {}, item);
     const icon = rowIcon(row, item || {});
     row.insertBefore(icon, row.firstChild);
@@ -603,19 +610,18 @@
       if(!secondary){
         secondary = document.createElement("span");
         secondary.className = "ipodSubLabel dpRowSecondary hScrollText";
-        setText(secondary, itemSecondary(item || {}, row));
+        setText(secondary, secondaryText(item || {}, texts));
         labelWrap.appendChild(secondary);
       }else{
         secondary.classList.add("dpRowSecondary");
       }
-      const numericInput = row.querySelector(".rangeValueEditing .libInlineInput");
+      const numericInput = row.querySelector(".rangeValueInput");
       if(numericInput){
         numericInput.classList.add("dpRowSecondary");
         secondary.replaceWith(numericInput);
         labelWrap.classList.add("dpRowEditing");
       }
     }
-    row.querySelectorAll(".ipodPills").forEach(pills=>pills.remove());
     // Move the complete foreground with the selection spring. Keeping layout
     // on the row and motion on this wrapper avoids individual line clipping.
     const content = document.createElement("span");
@@ -694,6 +700,7 @@
 
   root.rowSystem = {
     SAFE_ZONE,
+    rowTexts,
     createRing,
     createSelectedState,
     decorateList,

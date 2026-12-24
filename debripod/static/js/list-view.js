@@ -16,20 +16,6 @@
     return el;
   }
 
-  function makeGlassPillText(text, extraClass){
-    const span = document.createElement("span");
-    span.className = "ipodPillText glassText" + (extraClass ? (" " + extraClass) : "");
-    return setGlassText(span, text);
-  }
-
-  function prepareGlassPill(el, text){
-    if(!el) return el;
-    el.classList.add("liquidGlass");
-    el.setAttribute("data-liquid-row-pill", "");
-    el.appendChild(makeGlassPillText(text));
-    return el;
-  }
-
   const dpRowHeightCache = new Map();
   const dpVirtualMetrics = {
     descriptor: "",
@@ -321,22 +307,6 @@
     return plan;
   }
 
-  // Texts of the pills a row shows, in render order (see renderList).
-  function listRowPillTexts(it){
-    const out = [];
-    if(!it) return out;
-    if(Array.isArray(it.pills)){
-      for(const p of it.pills){
-        if(!p) continue;
-        const text = typeof p === "string" ? p : String(p.text || "");
-        if(text.trim()) out.push(text.trim());
-      }
-    }
-    if(it.badge) out.push(String(it.badge));
-    if(it.selectable) out.push(it.selected ? "Selected" : "Select");
-    return out;
-  }
-
   // Redraw the text of rows that are on screen from state.items, without
   // replacing any DOM node. Used for live updates (task progress, selection
   // toggles) so the page never rebuilds and the selection never moves.
@@ -353,7 +323,7 @@
         if(label && !it.label_html && it.kind !== "album" && label.getAttribute("data-text") !== String(it.label || "")) setGlassText(label, it.label || "");
         const secondary = row.querySelector(".dpRowSecondary, .ipodSubLabel");
         if(secondary && secondary.tagName !== "INPUT"){
-          const text = it.sub_label ? String(it.sub_label) : (rowSystem && rowSystem.secondaryText ? rowSystem.secondaryText(it, listRowPillTexts(it)) : null);
+          const text = it.sub_label ? String(it.sub_label) : (rowSystem && rowSystem.secondaryText ? rowSystem.secondaryText(it, rowSystem.rowTexts(it)) : null);
           if(text != null && secondary.getAttribute("data-text") !== text) setGlassText(secondary, text);
         }
         if(rowSystem && rowSystem.updateIcon) rowSystem.updateIcon(row, it);
@@ -449,17 +419,6 @@
     label.className = "ipodExpandedSubLabel";
     setGlassText(label, subText);
     row.appendChild(label);
-    if(Array.isArray(sub.pills)){
-      const pills = document.createElement("span");
-      pills.className = "ipodPills";
-      for(const value of sub.pills){
-        const pill = document.createElement("span");
-        pill.className = "ipodPill" + (typeof value === "object" && value.tone ? " " + String(value.tone) : "");
-        prepareGlassPill(pill, typeof value === "object" ? String(value.text || "") : String(value || ""));
-        pills.appendChild(pill);
-      }
-      row.appendChild(pills);
-    }
     li.appendChild(row);
   }
 
@@ -590,7 +549,6 @@
       });
       if(!selected) return;
       row.querySelectorAll(".ipodLabel, .ipodSubLabel").forEach((el)=> el.setAttribute("data-selected-row-text", ""));
-      row.querySelectorAll(".ipodPillText").forEach((el)=> el.setAttribute("data-selected-row-pill-text", ""));
     }catch(e){}
   }
 
@@ -758,30 +716,6 @@
           setGlassText(labelSpan, it.label || "Value");
           labelWrap.appendChild(labelSpan);
           li.appendChild(labelWrap);
-          const wrap = document.createElement("span");
-          wrap.className = "ipodPills";
-          const bar = document.createElement("span");
-          bar.className = "ipodPill bar";
-          bar.classList.add("liquidGlass");
-          bar.setAttribute("data-liquid-row-pill", "");
-          const fill = document.createElement("span");
-          fill.className = "pillBarFill";
-          fill.style.width = (Math.max(0, Math.min(1, Number(it.bar || 0))) * 100).toFixed(1) + "%";
-          const txt = makeGlassPillText(String(it.value == null ? "" : it.value), "pillBarText");
-          if(isSel) txt.setAttribute("data-selected-row-pill-text", "");
-          bar.appendChild(fill);
-          bar.appendChild(txt);
-          wrap.appendChild(bar);
-          if(Array.isArray(it.pills)){
-            for(const p of it.pills){
-              if(!p) continue;
-              const sp = document.createElement("span");
-              sp.className = "ipodPill";
-              prepareGlassPill(sp, String(p));
-              wrap.appendChild(sp);
-            }
-          }
-          li.appendChild(wrap);
         }
         itemsLayer.appendChild(li);
         continue;
@@ -825,21 +759,6 @@
         setGlassText(labelSpan, it.label || "Slider");
         labelWrap.appendChild(labelSpan);
         li.appendChild(labelWrap);
-        const wrap = document.createElement("span");
-        wrap.className = "ipodPills";
-        const sp = document.createElement("span");
-        sp.className = "ipodPill bar";
-        sp.classList.add("liquidGlass");
-        sp.setAttribute("data-liquid-row-pill", "");
-        const fill = document.createElement("span");
-        fill.className = "pillBarFill";
-        fill.style.width = (Math.max(0, Math.min(1, Number(it.bar || 0))) * 100).toFixed(1) + "%";
-        const txt = makeGlassPillText(String(Math.round(Math.max(0, Math.min(1, Number(it.bar || 0))) * 100)) + "%", "pillBarText");
-        if(isSel) txt.setAttribute("data-selected-row-pill-text", "");
-        sp.appendChild(fill);
-        sp.appendChild(txt);
-        wrap.appendChild(sp);
-        li.appendChild(wrap);
         itemsLayer.appendChild(li);
         continue;
       }
@@ -899,13 +818,14 @@
           });
           li.appendChild(inp);
           if(view.debridTokenSubmitting || view.debridTokenError){
+            const wrap = document.createElement("span");
+            wrap.className = "ipodLabelWrap";
+            wrap.appendChild(inp);
             const status = document.createElement("span");
-            status.className = "ipodPills";
-            const pill = document.createElement("span");
-            pill.className = "ipodPill " + (view.debridTokenError ? "warn" : "");
-            prepareGlassPill(pill, view.debridTokenError ? String(view.debridTokenError) : "Connecting");
-            status.appendChild(pill);
-            li.appendChild(status);
+            status.className = "ipodSubLabel hScrollText";
+            setGlassText(status, view.debridTokenError ? String(view.debridTokenError) : "Connecting");
+            wrap.appendChild(status);
+            li.appendChild(wrap);
           }
           editInputToFocus = inp;
         }else{
@@ -921,16 +841,6 @@
           setGlassText(prompt, String(it.sub_label || it.placeholder || "Paste debrid token"));
           labelWrap.appendChild(prompt);
           li.appendChild(labelWrap);
-          const pills = document.createElement("span");
-          pills.className = "ipodPills";
-          for(const p of (it.pills || [])){
-            const pill = document.createElement("span");
-            const tone = typeof p === "object" ? String(p.tone || "") : "";
-            pill.className = "ipodPill" + (tone ? " " + tone : "");
-            prepareGlassPill(pill, typeof p === "object" ? String(p.text || "") : String(p || ""));
-            pills.appendChild(pill);
-          }
-          li.appendChild(pills);
         }
         itemsLayer.appendChild(li);
         continue;
@@ -1115,32 +1025,6 @@
                 : ((state.libSearch && typeof state.libSearch[field] === "string") ? state.libSearch[field] : "")));
           setGlassText(labelSpan, (v && v.trim()) ? v : placeholder);
           li.appendChild(labelSpan);
-
-          const wrap = document.createElement("span");
-          wrap.className = "ipodPills";
-          if(isPlaylistCreate || isSmartPlaylistCreate || isPlaylistRename){
-            const sp = document.createElement("span");
-            sp.className = "ipodPill";
-            prepareGlassPill(sp, isPlaylistCreate ? "New" : (isSmartPlaylistCreate ? "Smart" : "Name"));
-            wrap.appendChild(sp);
-          }
-          // extra pills (status etc.)
-          if(Array.isArray(it.pills)){
-            for(const p of it.pills){
-              if(!p) continue;
-              const sp2 = document.createElement("span");
-              if(typeof p === "string"){
-                sp2.className = "ipodPill";
-                prepareGlassPill(sp2, p);
-              }else{
-                const tone = String(p.tone || "");
-                sp2.className = "ipodPill" + (tone ? (" " + tone) : "");
-                prepareGlassPill(sp2, String(p.text || ""));
-              }
-              wrap.appendChild(sp2);
-            }
-          }
-          if(wrap.childNodes.length) li.appendChild(wrap);
         }
 
         appendExpandedSubRow(li, it);
@@ -1182,176 +1066,67 @@
       }
       li.appendChild(labelWrap);
 
-      const pills = [];
-      if(Array.isArray(it.pills)){
-        for(const p of it.pills){
-          if(!p) continue;
-          if(typeof p === "string"){
-            pills.push({text: p, tone: "", bar: null});
-          }else if(typeof p === "object"){
-            const bar = (p.bar != null && isFinite(Number(p.bar))) ? Math.max(0, Math.min(1, Number(p.bar))) : null;
-            pills.push({text: String(p.text || ""), tone: String(p.tone || ""), bar: bar});
-          }
-        }
-      }
-      if(it.badge){
-        pills.push({text: String(it.badge), tone: "warn"});
-      }
-
-      if(it.selectable){
-        pills.push({text: it.selected ? "Selected" : "Select", tone: it.selected ? "ok" : "" , _selectPill: true});
-      }
-
-      try{
-        if(typeof rangeEditorDisplayForIndex === "function"){
-          const editorPill = rangeEditorDisplayForIndex(i);
-          if(editorPill){
-            const replacement = {
-              text: editorPill.text,
-              tone: editorPill.armed ? "ok" : "",
-              bar: null,
-              _rangeEditor: true,
-              _keyboardOpen: editorPill.keyboardOpen
-            };
-            if(pills.length) pills[0] = replacement;
-            else pills.push(replacement);
-          }
-        }
-      }catch(e){}
-
-      if(pills.length){
-        const wrap = document.createElement("span");
-        wrap.className = "ipodPills";
-        for(const p of pills){
-          const sp = document.createElement("span");
-          const toneCls = p.tone ? (" " + p.tone) : "";
-          if(p._rangeEditor && p._keyboardOpen){
-            sp.className = "ipodPill rangeValueEditing" + toneCls;
-            sp.setAttribute("data-liquid-row-pill", "");
-            const inp = document.createElement("input");
-            inp.type = "text";
-            inp.inputMode = "decimal";
-            inp.className = "libInlineInput";
-            inp.value = String(p.text || "");
-            let committed = false;
-            const syncValue = ()=>{
-              try{
-                const editor = state.inlineRangeEditor || ((state.current && state.current.kind === "range_editor") ? state.current : null);
-                const parsed = Number(inp.value);
-                if(editor && Number.isFinite(parsed)){
-                  const meta = editor.rangeMeta || settingRangeMeta("", 0, 1);
-                  const next = rangeEditorClamp(parsed, meta, Number(editor.rangeValue || 0));
-                  editor.rangeValue = next;
-                  const config = editor.rangeConfig || {};
-                  if(typeof config.onPreview === "function") Promise.resolve(config.onPreview(next)).catch(()=>{});
-                  if(typeof syncRangeFeedback === "function") syncRangeFeedback(editor);
-                  if(DebriPod.rowSystem){
-                    DebriPod.rowSystem.updateIcon(li, it);
-                    DebriPod.rowSystem.updatePanel();
-                  }
-                }
-              }catch(e){}
-            };
-            const commit = ()=>{
-              if(committed) return;
-              committed = true;
-              syncValue();
-              try{
-                const result = applyRangeEditor();
-                if(result && typeof result.catch === "function") result.catch(()=>{});
-              }catch(e){}
-            };
-            inp.addEventListener("input", syncValue);
-            inp.addEventListener("click", (ev)=>{ ev.stopPropagation(); });
-            inp.addEventListener("pointerdown", (ev)=>{ ev.stopPropagation(); });
-            inp.addEventListener("keydown", (ev)=>{
-              if(ev.key === "Enter"){
-                ev.preventDefault();
-                commit();
-              }else if(ev.key === "Escape"){
-                ev.preventDefault();
-                try{ cancelRangeEditor(); }catch(e){}
+      let rangeDisplay = null;
+      try{ if(typeof rangeEditorDisplayForIndex === "function") rangeDisplay = rangeEditorDisplayForIndex(i); }catch(e){}
+      if(rangeDisplay && rangeDisplay.keyboardOpen){
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.inputMode = "decimal";
+        inp.className = "libInlineInput rangeValueInput";
+        inp.value = String(rangeDisplay.text || "");
+        let committed = false;
+        const syncValue = ()=>{
+          try{
+            const editor = state.inlineRangeEditor || ((state.current && state.current.kind === "range_editor") ? state.current : null);
+            const parsed = Number(inp.value);
+            if(editor && Number.isFinite(parsed)){
+              const meta = editor.rangeMeta || settingRangeMeta("", 0, 1);
+              const next = rangeEditorClamp(parsed, meta, Number(editor.rangeValue || 0));
+              editor.rangeValue = next;
+              const config = editor.rangeConfig || {};
+              if(typeof config.onPreview === "function") Promise.resolve(config.onPreview(next)).catch(()=>{});
+              if(typeof syncRangeFeedback === "function") syncRangeFeedback(editor);
+              if(DebriPod.rowSystem){
+                DebriPod.rowSystem.updateIcon(li, it);
+                DebriPod.rowSystem.updatePanel();
               }
-            });
-            inp.addEventListener("blur", ()=>{
-              if(committed) return;
-              const editor = state.inlineRangeEditor || ((state.current && state.current.kind === "range_editor") ? state.current : null);
-              if(!editor || editor.committing || editor.cancelling) return;
-              setTimeout(()=>{
-                const active = state.inlineRangeEditor || ((state.current && state.current.kind === "range_editor") ? state.current : null);
-                if(active === editor && !editor.committing && !editor.cancelling){
-                  try{ cancelRangeEditor(); }catch(e){}
-                }
-              }, 0);
-            });
-            sp.appendChild(inp);
-            editInputToFocus = inp;
-          }else if(p.bar != null && isFinite(Number(p.bar))){
-            sp.className = "ipodPill bar" + toneCls;
-            sp.classList.add("liquidGlass");
-            sp.setAttribute("data-liquid-row-pill", "");
-            const fill = document.createElement("span");
-            fill.className = "pillBarFill";
-            fill.style.width = (Math.max(0, Math.min(1, Number(p.bar))) * 100).toFixed(1) + "%";
-            const txt = makeGlassPillText(p.text || "", "pillBarText");
-            if(isSel) txt.setAttribute("data-selected-row-pill-text", "");
-            sp.appendChild(fill);
-            sp.appendChild(txt);
-          }else{
-            sp.className = "ipodPill" + toneCls;
-            prepareGlassPill(sp, p.text || "");
-            if(isSel){
-              const txt = sp.querySelector(".ipodPillText");
-              if(txt) txt.setAttribute("data-selected-row-pill-text", "");
             }
+          }catch(e){}
+        };
+        const commit = ()=>{
+          if(committed) return;
+          committed = true;
+          syncValue();
+          try{
+            const result = applyRangeEditor();
+            if(result && typeof result.catch === "function") result.catch(()=>{});
+          }catch(e){}
+        };
+        inp.addEventListener("input", syncValue);
+        inp.addEventListener("click", (ev)=>{ ev.stopPropagation(); });
+        inp.addEventListener("pointerdown", (ev)=>{ ev.stopPropagation(); });
+        inp.addEventListener("keydown", (ev)=>{
+          if(ev.key === "Enter"){
+            ev.preventDefault();
+            commit();
+          }else if(ev.key === "Escape"){
+            ev.preventDefault();
+            try{ cancelRangeEditor(); }catch(e){}
           }
-          if(p._selectPill){
-            sp.dataset.rowControl = "1";
-            sp.addEventListener("click", (ev)=>{
-              ev.preventDefault();
-              ev.stopPropagation();
-              state.sel = i;
-              try{
-                if(it.kind === "playlist_add_file"){
-                  const act = selectItem(it);
-                  if(act && typeof act.catch === "function") act.catch(()=>{});
-                  return;
-                }
-                if(it.kind === "np_playlist_entry"){
-                  const act = selectItem(it);
-                  if(act && typeof act.catch === "function") act.catch(()=>{});
-                  return;
-                }
-                if(it.kind === "playlist_remove_track"){
-                  const cur = state.current || {};
-                  if(!cur.selected) cur.selected = new Set();
-                  const rp = String(it.rel || "");
-                  if(rp){
-                    if(cur.selected.has(rp)) cur.selected.delete(rp);
-                    else cur.selected.add(rp);
-                  }
-                  const act = viewPlaylistRemoveSongs(cur.root, cur.playlistRel || "", cur.playlistLabel || "Playlist", false);
-                  if(act && typeof act.catch === "function") act.catch(()=>{});
-                  return;
-                }
-                if(typeof it.onToggle === "function"){
-                  it.onToggle();
-                }else{
-                  it.selected = !it.selected;
-                }
-              }catch(e){}
-              if(it.kind === "libtask_file" && typeof libTaskBuildItemsForView === "function"){
-                // Selected count badges on the action rows change too.
-                try{ setHeader(); updateListItemsInPlace(libTaskBuildItemsForView(state.current || {}), {reason:"task file selection"}); }catch(e){ renderList(); }
-              }else{
-                patchRenderedRows();
-              }
-            });
-          }
-          if(p.filter_kind){ sp.dataset.filterKind=String(p.filter_kind); sp.dataset.filterValue=String(p.filter_value || p.text || ""); }
-          wrap.appendChild(sp);
-        }
-        li.appendChild(wrap);
+        });
+        inp.addEventListener("blur", ()=>{
+          if(committed) return;
+          const editor = state.inlineRangeEditor || ((state.current && state.current.kind === "range_editor") ? state.current : null);
+          if(!editor || editor.committing || editor.cancelling) return;
+          setTimeout(()=>{
+            const active = state.inlineRangeEditor || ((state.current && state.current.kind === "range_editor") ? state.current : null);
+            if(active === editor && !editor.committing && !editor.cancelling){
+              try{ cancelRangeEditor(); }catch(e){}
+            }
+          }, 0);
+        });
+        li.appendChild(inp);
+        editInputToFocus = inp;
       }
 
       if(it.loading && !it.expanded){
