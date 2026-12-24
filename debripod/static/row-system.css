@@ -105,6 +105,9 @@
 .ipodItem.dpStandardRow.sel [data-selected-row-text]{transform:none;}
 .ipodItem.dpStandardRow.sel .dpRowSecondary{opacity:1;}
 .ipodItem.dpStandardRow .dpRowPrimary,.ipodItem.dpStandardRow .dpRowSecondary{overflow:visible;}
+/* Long lines of the selected row scroll (m23756). The block padding keeps letters unclipped; the end padding clears the .dpRowText edge fade. */
+.ipodItem.dpStandardRow.sel .hScrollTextScrollable{overflow-x:auto;overflow-y:hidden;box-sizing:border-box;padding:3px 18px 3px 0;margin:-3px 0;-webkit-mask-image:none;mask-image:none;}
+.ipodItem.dpStandardRow.sel .hScrollTextScrollable[data-scroll-away="true"]{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 18px);mask-image:linear-gradient(90deg,transparent 0,#000 18px);}
 .dpRowText:has(.libInlineInput){overflow:visible;}
 .ipodItem.dpStandardRow .dpRowEditing{grid-template-rows:18px 20px;}
 .dpRowEditing .libInlineInput{min-width:0;width:100%;height:20px;padding:0;border:0;font-size:13px;line-height:20px;}
