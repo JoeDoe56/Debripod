@@ -5,7 +5,8 @@ import json
 import os
 import shutil
 import time
-from pathlib import Path
+
+from .data_dir import data_dir
 
 RUNTIME_CACHE_SUBDIRS = (
     "search",
@@ -22,8 +23,7 @@ RUNTIME_CACHE_SUBDIRS = (
 
 
 def cache_dir() -> str:
-    package_root = Path(__file__).resolve().parent.parent
-    return str(package_root / "data" / "runtime_cache")
+    return str(data_dir() / "runtime_cache")
 
 
 def art_cache_dir() -> str:

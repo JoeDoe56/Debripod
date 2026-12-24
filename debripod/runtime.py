@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 import argparse
-from pathlib import Path
 
 from aiohttp import web
 
@@ -12,6 +11,7 @@ from . import runtime_routes as routes
 from . import runtime_state as state
 from .MCP import routes as mcp_routes
 from .config import CONFIG_KEYS
+from .data_dir import data_dir
 from .runtime_downloads import *  # noqa: F401,F403
 from .runtime_state import *  # noqa: F401,F403
 from .config import ensure_startup_security_config
@@ -88,7 +88,7 @@ def main() -> None:
             raise SystemExit(f"No DebriPod user named {args.issue_login_token!r}.")
         _issue_and_announce_login_token(user)
         return
-    configure_logging(Path(__file__).resolve().parent.parent / "data" / "logs")
+    configure_logging(data_dir() / "logs")
     state.load_playback_state()
     try:
         state.configure_aioslsk_logging(bool(state.AIOSLSK_LOGGING_ENABLED))

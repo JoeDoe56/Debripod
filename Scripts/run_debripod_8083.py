@@ -5,14 +5,17 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-LOG_DIR = ROOT / "_debripod_cache"
-LOG_DIR.mkdir(exist_ok=True)
-
 sys.path.insert(0, str(ROOT))
+
+from debripod.data_dir import data_dir  # noqa: E402
+
+LOG_DIR = data_dir() / "logs"
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+
 sys.stdout = (LOG_DIR / "server-8083.out.log").open("a", encoding="utf-8", buffering=1)
 sys.stderr = (LOG_DIR / "server-8083.err.log").open("a", encoding="utf-8", buffering=1)
 
-from debripod import runtime  # noqa: E402
+from debripod.app import main  # noqa: E402
 
 
-runtime.main()
+main()

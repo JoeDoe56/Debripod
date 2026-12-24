@@ -11,8 +11,9 @@ from .secrets import get_secret, saved_status, set_secret
 from .storage import settings as settings_repository
 from .storage.legacy_import import read_json as read_legacy_json, retire as retire_legacy
 
-PACKAGE_ROOT = Path(__file__).resolve().parent.parent
-SETTINGS_PATH = PACKAGE_ROOT / "data" / "settings.json"
+from .data_dir import data_dir
+
+SETTINGS_PATH = data_dir() / "settings.json"
 
 STARTUP_CONFIG_KEYS = {"PORT", "USERS", "ENABLE_MCP", "MCP_TOKEN", "SETUP_COMPLETE"}
 REMOTE_TORRENT_SOURCE_IDS = ("knaben", "bitsearch", "magnetz", "torlock", "bt4g", "torrentclaw", "torapi")
@@ -161,7 +162,7 @@ SETTING_DESCRIPTORS: dict[str, dict[str, str]] = {
 def _user_settings_path(username: str) -> Path:
     raw = str(username or "").strip().lower()
     digest = hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()[:16]
-    return PACKAGE_ROOT / "data" / "users" / digest / "settings.json"
+    return data_dir() / "users" / digest / "settings.json"
 
 
 def default_app_settings(user_id: str | None = None, defaults_overrides: dict[str, Any] | None = None) -> dict[str, Any]:

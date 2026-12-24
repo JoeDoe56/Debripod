@@ -7,10 +7,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from ..data_dir import DATABASE_NAME, data_dir
 from .backups import create_backup, restore_backup, storage_report, validate_backup
 from .migrations import migrate
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 _DB_LOCK = threading.RLock()
 _MAINTENANCE = threading.Condition(_DB_LOCK)
 _maintenance_active = False
@@ -21,7 +21,7 @@ _MIGRATED: set[str] = set()
 
 def database_path() -> str:
     override = os.environ.get("DEBRIPOD_DATABASE")
-    path = Path(override).expanduser() if override else PACKAGE_ROOT / "data" / "debripod.sqlite3"
+    path = Path(override).expanduser() if override else data_dir() / DATABASE_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
     return str(path)
 

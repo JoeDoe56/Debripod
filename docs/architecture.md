@@ -44,7 +44,7 @@ Port selection does not create a JSON configuration file. Accounts, opaque serve
 
 ## Runtime data
 
-DebriPod uses one primary database at `data/debripod.sqlite3` for nonsecret structured state: accounts and passkeys, settings and setup, playback, tasks, Last.fm loved tracks, Library indexes and metadata, search history/cache, packed palettes, and visualizer analysis. Normal operation uses SQLite WAL mode. Real secrets stay in the OS keyring.
+DebriPod uses one primary database, `debripod.sqlite3`, in the per-user data folder (`debripod/data_dir.py`, override with `DEBRIPOD_DATA_DIR`) for nonsecret structured state: accounts and passkeys, settings and setup, playback, tasks, Last.fm loved tracks, Library indexes and metadata, search history/cache, packed palettes, and visualizer analysis. Normal operation uses SQLite WAL mode. Real secrets stay in the OS keyring.
 
 Static palettes store exactly three packed RGB bytes per color. Video palette timelines are sampled at 2 Hz, omit adjacent repeats, and store no contrast/UI roles. The browser shares one memoized palette utility for music and video contrast, roles, wheel text, and selected-pill colors, and interpolates neighboring video samples.
 

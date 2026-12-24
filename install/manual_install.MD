@@ -67,7 +67,7 @@ cd debripod
 python -m debripod.app
 ```
 
-Then open `http://127.0.0.1:8083` in a browser. If you changed `PORT` in `config/debripod.local.json`, use that port instead.
+Then open `http://127.0.0.1:8083` in a browser. If you changed `PORT` in `config/debripod.local.json` in the data folder, use that port instead.
 
 ## Updating manually
 

@@ -7,7 +7,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+from ..data_dir import DATABASE_NAME, data_dir
+
 _STARTUP_IMPORT_LOCK = threading.Lock()
 _startup_import_complete = False
 
@@ -58,10 +59,10 @@ def _copy_database(conn: sqlite3.Connection, path: Path, kind: str) -> dict[str,
 
 
 def import_legacy_databases(conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
-    candidates = [PACKAGE_ROOT / "config" / "auth.sqlite3"]
-    candidates.extend(PACKAGE_ROOT.glob("data/**/library.sqlite3"))
+    candidates = [data_dir() / "config" / "auth.sqlite3"]
+    candidates.extend(data_dir().glob("**/library.sqlite3"))
     out: dict[str, dict[str, int]] = {}
-    primary = (PACKAGE_ROOT / "data" / "debripod.sqlite3").resolve()
+    primary = (data_dir() / DATABASE_NAME).resolve()
     for path in dict.fromkeys(Path(p) for p in candidates):
         if path.resolve() == primary:
             continue
@@ -149,7 +150,7 @@ def migrate_runtime_json(cache_path: str | Path) -> dict[str, int]:
         retire(loved_path)
         counts["lastfm_loved"] += 1
     with database() as conn:
-        for manifest in PACKAGE_ROOT.glob("data/**/.debripod-task.json"):
+        for manifest in data_dir().glob("**/.debripod-task.json"):
             value = read_json(manifest)
             if not isinstance(value, dict):
                 continue

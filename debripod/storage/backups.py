@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any
 
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+from ..data_dir import data_dir
+
 AUTOMATIC_BACKUP_RETENTION = 12
 
 
@@ -26,7 +27,7 @@ def backup_directory(database_file: Path | None = None) -> Path:
     elif database_file:
         directory = database_file.parent / "backups"
     else:
-        directory = PACKAGE_ROOT / "data" / "backups"
+        directory = data_dir() / "backups"
     directory.mkdir(parents=True, exist_ok=True)
     return directory
 

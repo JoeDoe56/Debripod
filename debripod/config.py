@@ -11,13 +11,13 @@ from .settings import APP_SETTING_KEYS, DEFAULT_APP_SETTINGS, SECRET_SETTING_KEY
 from .secrets import get_secret, set_secret
 from .storage.database import database_path
 from .storage import settings as settings_repository
+from .data_dir import PACKAGE_ROOT, data_dir
 from .storage.users import bootstrap_legacy_users, list_users
 
-PACKAGE_ROOT = Path(__file__).resolve().parent.parent
-DEFAULTS_CONFIG_PATH = PACKAGE_ROOT / "config" / "debripod.defaults.json"
+DEFAULTS_CONFIG_PATH = data_dir() / "config" / "debripod.defaults.json"
 DEFAULT_CONFIG_PATHS = [
-    PACKAGE_ROOT / "config" / "debripod.local.json",
-    PACKAGE_ROOT / "config" / "debripod.json",
+    data_dir() / "config" / "debripod.local.json",
+    data_dir() / "config" / "debripod.json",
     Path.home() / ".config" / "debripod" / "config.json",
 ]
 

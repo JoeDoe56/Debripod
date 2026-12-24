@@ -21,6 +21,7 @@ Commits use Conventional Commits.
 
 ### Changed
 - The MCP server has new tools that match the app: one search over every source, the library by section, downloads, playlists and smart playlists. Results are short and paged. It speaks MCP 2026-07-28 and the three versions before it. The old tools are gone, and so are the MCP protocol, result limit, keepalive and session settings.
+- The database, backups, logs, caches and old settings files moved out of the program folder into a per-user folder: `%APPDATA%\DebriPod` on Windows, `~/Library/Application Support/DebriPod` on macOS, `~/.config/debripod` on Linux. The first start moves existing data there. `DEBRIPOD_DATA_DIR` picks another folder.
 - MCP settings moved from Advanced, System to Services.
 - Tasks show each file's and each task's progress in a circle on the left, then a check mark. Every download state and the reason for a failure is shown, and paused files can be resumed with Resume selected.
 - Resuming works for YouTube, debrid and Soulseek downloads. Debrid downloads continue from where they stopped when the server allows it.
