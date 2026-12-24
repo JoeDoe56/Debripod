@@ -29,6 +29,7 @@ Commits use Conventional Commits.
 - Soulseek albums no longer take each other's files when the names match, such as `cover.jpg`.
 - Queued search results show their download's progress. Download selected shows when the request is running and when the download has started.
 - New pages keep at least four rows visible, and Back restores the page as it was left.
+- The visualizer keeps the cover's colors at the brightness limit instead of turning light areas gray, and its colors are stronger.
 - On Now Playing the path pill shows only the song, in the larger text size. Long quality lines in the info pill scroll.
 - The README is rewritten, and developer notes moved to `docs/architecture.md`.
 - YouTube, Soulseek and torrents each have a search limit for the app and a lower one for MCP clients. 0 means no limit. The YouTube limit used to have no effect.
