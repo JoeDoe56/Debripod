@@ -7,14 +7,14 @@ name = "debripod"
 version = "1.0.0"
 description = "Local async media app for DebriPod"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-  "aiohttp>=3.14",
-  "aioslsk>=1.6.3",
-  "yt-dlp==2026.8.19",
+  "aiohttp>=3.14.5",
+  "aioslsk>=1.7.4",
+  "yt-dlp==2026.12.12",
   "keyring>=25.7.0",
-  "webauthn>=2.8",
-  "pywebpush>=2.3"
+  "webauthn>=3.1",
+  "pywebpush>=2.5"
 ]
 
 [project.scripts]

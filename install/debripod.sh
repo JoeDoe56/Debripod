@@ -252,6 +252,8 @@ ensure_venv() {
   fi
 
   . "$VENV_DIR/bin/activate"
+  python -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
+    die "Python 3.11 or newer is required. Install it, delete the $VENV_DIR folder, and rerun this script."
   python -m pip install --upgrade pip setuptools wheel
 }
 

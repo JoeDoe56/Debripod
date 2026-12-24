@@ -67,7 +67,7 @@ function Invoke-Python {
     $cmd = Get-PythonCommand
 
     if (-not $cmd) {
-        Die "Python 3.10 or newer is required. Install Python, close this terminal, open a new one, and rerun this script."
+        Die "Python 3.11 or newer is required. Install Python, close this terminal, open a new one, and rerun this script."
     }
 
     if ($cmd.Count -eq 2) {
@@ -147,6 +147,11 @@ function Ensure-Venv {
     $activate = Join-Path $VenvDir "Scripts\Activate.ps1"
     if (Test-Path -LiteralPath $activate) {
         . $activate
+    }
+
+    & $venvPython -c "import sys; sys.exit(sys.version_info < (3, 11))"
+    if ($LASTEXITCODE -ne 0) {
+        Die "Python 3.11 or newer is required. Install it, delete the $VenvDir folder, and rerun this script."
     }
 
     & $venvPython -m pip install --upgrade pip setuptools wheel
