@@ -1036,7 +1036,7 @@ async def api_link_inspect(request: web.Request):
     except DebridProviderError as exc:
         return json_response(ok=False, error=str(exc) or "Failed to inspect link", status=400)
     except Exception as exc:
-        app.logger.warning("Link inspection failed (%s)", type(exc).__name__)
+        logging.warning("Link inspection failed (%s)", type(exc).__name__)
         return json_response(ok=False, error="This link could not be inspected by yt-dlp.", status=400)
 @routes.get("/api/youtube/comments")
 async def api_youtube_comments(request: web.Request):

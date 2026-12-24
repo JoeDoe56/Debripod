@@ -91,6 +91,26 @@ def test_pasted_soundcloud_url_still_uses_generic_ytdlp_inspection(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_failed_link_inspection_logs_a_warning_and_answers_with_an_error(monkeypatch, caplog):
+    async def scenario():
+        client = await _client(monkeypatch)
+        try:
+            def fail(_url):
+                raise RuntimeError("extractor broke")
+            monkeypatch.setattr(routes, "ytdlp_inspect", fail)
+            response = await client.post("/api/link/inspect", json={"value":"https://media.example.test/broken"})
+            assert response.status == 400
+            payload = await response.json()
+            assert payload["ok"] is False
+            assert payload["error"] == "This link could not be inspected by yt-dlp."
+        finally:
+            await client.close()
+
+    with caplog.at_level("WARNING"):
+        asyncio.run(scenario())
+    assert "Link inspection failed (RuntimeError)" in caplog.text
+
+
 def test_format_rows_retain_the_durable_inspected_url_without_cdn_bypass(monkeypatch):
     source_url = "https://media.example.test/watch/42"
     monkeypatch.setattr(youtube, "_yt_dlp_extract_info", lambda _url: {
