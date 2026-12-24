@@ -24,6 +24,7 @@ Commits use Conventional Commits.
 - The database, backups, logs and caches moved out of the program folder into a per-user folder: `%APPDATA%\DebriPod` on Windows, `~/Library/Application Support/DebriPod` on macOS, `~/.config/debripod` on Linux. Data from builds before 1.0 is not imported. `DEBRIPOD_DATA_DIR` picks another folder.
 - MCP settings moved from Advanced, System to Services.
 - Python 3.11 or newer is required. The Python dependencies are updated to current stable versions, and the unused Pillow requirement is gone.
+- yt-dlp's YouTube challenge solver and the Deno runtime it needs are installed with the other requirements, so fewer YouTube formats are missing.
 - Tasks show each file's and each task's progress in a circle on the left, then a check mark. Every download state and the reason for a failure is shown, and paused files can be resumed with Resume selected.
 - Resuming works for YouTube, debrid and Soulseek downloads. Debrid downloads continue from where they stopped when the server allows it.
 - A task's progress covers all of its files, not only those whose size is known.

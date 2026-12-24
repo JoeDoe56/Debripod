@@ -151,7 +151,7 @@ python -m pip install -r requirements.txt
 
 **Debrid downloads don't start.** Check that the provider's token is set and the account is active. Then try another torrent, because not every release is available from every provider.
 
-**YouTube fails.** Sites change often. Update DebriPod first. If that doesn't help, activate the environment as shown above, run `python -m pip install --upgrade yt-dlp`, and restart DebriPod.
+**YouTube fails.** Sites change often. Update DebriPod first. If that doesn't help, activate the environment as shown above, run `python -m pip install --upgrade "yt-dlp[default]"`, and restart DebriPod.
 
 **Remote access fails.** Make sure DebriPod opens on its own computer first, then go through the [remote access guide](install/remote_access.md).
 
@@ -168,6 +168,8 @@ DebriPod is licensed under `GPL-3.0-or-later`. See [LICENSE](LICENSE). The Souls
 | aiohttp | Web server and HTTP client | Apache 2.0 |
 | aioslsk | Soulseek | GPL 3.0 or later |
 | yt-dlp | YouTube and other sites | Unlicense |
+| yt-dlp-ejs | YouTube challenge solver | Unlicense, MIT and ISC |
+| Deno | JavaScript runtime for the solver | MIT |
 | webauthn | Passkeys | BSD 3-Clause |
 | keyring | Secret storage | MIT |
 | pywebpush | Notifications | MIT |
