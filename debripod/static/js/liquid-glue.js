@@ -28,7 +28,7 @@
     const alpha = normalizeTextOpacity(uiSettings.textOpacity == null ? uiSettings.textTransparency : uiSettings.textOpacity);
     const strong = strongerForegroundOpacity(alpha);
     const key = normalizeTextMode(mode);
-    if(key === "white" || group === "selectedRow" || group === "selectedRowPills") return "rgba(255,255,255," + strong.toFixed(3) + ")";
+    if(key === "white" || group === "selectedRow") return "rgba(255,255,255," + strong.toFixed(3) + ")";
     return "rgba(255,255,255," + alpha.toFixed(3) + ")";
   }
 
@@ -43,9 +43,7 @@
       doc.style.setProperty("--dp-text-path-pill", normal);
       doc.style.setProperty("--dp-text-info-pill", normal);
       doc.style.setProperty("--dp-text-rows", normal);
-      doc.style.setProperty("--dp-text-row-pills", normal);
       doc.style.setProperty("--dp-text-selected-row", strong);
-      doc.style.setProperty("--dp-text-selected-row-pills", strong);
       doc.style.setProperty("--dp-text-transparent-alpha", uiSettings.textTransparency.toFixed(3));
       doc.style.setProperty("--ui-text-opacity", uiSettings.textOpacity.toFixed(3));
       doc.style.setProperty("--foreground-opacity", uiSettings.textOpacity.toFixed(3));
@@ -109,7 +107,6 @@
       applyGlassMaterialClass(document.getElementById("wheel"), all.wheel.material);
       applyGlassMaterialClass(document.getElementById("libHeader"), all.pathPill.material);
       applyGlassMaterialClass(document.getElementById("infoPill"), all.infoPill.material);
-      document.querySelectorAll(".ipodPill[data-liquid-row-pill]").forEach((el)=> applyGlassMaterialClass(el, all.listPills.material));
     }catch(e){}
   }
 
@@ -175,7 +172,7 @@
 
   function glassTextUnderColorSignature(style, width, height){
     try{
-      const modeBits = ["wheel-labels", "path-pill", "info-pill", "rows", "row-pills", "selected-row", "selected-row-pills"]
+      const modeBits = ["wheel-labels", "path-pill", "info-pill", "rows", "selected-row"]
         .map((key)=> document.documentElement.getAttribute("data-text-mode-" + key) || "")
         .join(",");
       return [
@@ -281,63 +278,6 @@
     }
   }
 
-  function stableRowPillId(row, pill, index){
-    try{
-      const rowIndex = row && row.dataset ? String(row.dataset.index || "") : "";
-      const item = window.state && state.items ? state.items[Number(rowIndex)] : null;
-      const current = window.state && state.current ? state.current : {};
-      const viewId = [
-        current.kind || "",
-        current.root && current.root.id || current.root_id || "",
-        current.rel || "",
-        current.level || "",
-        current.value || "",
-        current.label || ""
-      ].join("|");
-      const itemId = item && (item.key || item.rel || item.value || item.label || item.kind) || rowIndex;
-      return [viewId, itemId, rowIndex, index || 0].join("::");
-    }catch(e){
-      return "pill::" + String(index || 0);
-    }
-  }
-
-  function rowPillIntersectsListInnerRect(pillRect, innerRect, overscanPx){
-    const pill = pillRect || {};
-    const inner = innerRect || {};
-    const overscan = Math.max(0, Number(overscanPx) || 0);
-    return Number(pill.right) > Number(inner.left) - overscan &&
-      Number(pill.left) < Number(inner.right) + overscan &&
-      Number(pill.bottom) > Number(inner.top) - overscan &&
-      Number(pill.top) < Number(inner.bottom) + overscan;
-  }
-
-  function computeEligibleRowPillElements(){
-    const out = [];
-    try{
-      const list = document.getElementById("libList");
-      if(!list || nowPlayingSurfaceVisible()) return out;
-      const inner = selectedListInnerRect();
-      if(!inner) return out;
-      const pills = Array.from(list.querySelectorAll(".ipodPill[data-liquid-row-pill]"));
-      pills.forEach((pill)=>{
-        try{
-          if(!pill || !pill.isConnected) return;
-          const row = pill.closest(".ipodItem");
-          if(!row || !row.isConnected || !list.contains(row)) return;
-          const rowRect = row.getBoundingClientRect();
-          const pillRect = pill.getBoundingClientRect();
-          if(rowRect.width <= 0 || rowRect.height <= 0 || pillRect.width <= 0 || pillRect.height <= 0) return;
-          if(!rowPillIntersectsListInnerRect(pillRect, inner, 96)) return;
-          pill.style.visibility = "";
-          const rowPills = Array.from(row.querySelectorAll(".ipodPill[data-liquid-row-pill]"));
-          pill.setAttribute("data-liquid-pill-id", stableRowPillId(row, pill, rowPills.indexOf(pill)));
-          out.push(pill);
-        }catch(e){}
-      });
-    }catch(e){}
-    return out;
-  }
-
   // ------------------------------------------------------------------
   // Engine, surface and lens options
   // ------------------------------------------------------------------
@@ -353,7 +293,6 @@
   function debripodGlassLayer(el){
     if(!el) return 0;
     if(el.id === "libListSelectedGlass" || (el.classList && el.classList.contains("libListSelectedGlass"))) return 2;
-    if(el.hasAttribute && el.hasAttribute("data-liquid-row-pill")) return el.closest(".ipodItem.sel") ? 3 : 1;
     if(el.classList && (el.classList.contains("wheelCenterGlass") || el.classList.contains("pathPillGlass") || el.classList.contains("infoPillGlass"))) return 1;
     return 0;
   }
@@ -389,10 +328,6 @@
       options.geometry = "live";
       options.underlay = ()=> (window.DebriPod && window.DebriPod.rowRefraction) || null;
       options.opacity = ()=> Math.max(0, Math.min(1, Number(listSelectionMotion.currentOpacity) || 0)) * libSelectionPageEnter();
-    }else if(key === "listPills"){
-      options.geometry = "dom";
-      options.clip = ()=> document.getElementById("libList");
-      options.clipToPaddingBox = true;
     }else if(key === "wheel"){
       options.geometry = wheelLensLayoutRect;
       options.transform = wheelGlassTransform;
@@ -408,7 +343,6 @@
     if(el && el.classList){
       if(el.classList.contains("infoPillGlass")) return "infoPill";
       if(el.classList.contains("pathPillGlass")) return "pathPill";
-      if(el.classList.contains("ipodPill") && el.hasAttribute("data-liquid-row-pill")) return "listPills";
       if(el.classList.contains("wheelGlassRing") || el.classList.contains("wheelCenterGlass")) return "wheel";
     }
     if(el && el.id === "libListGlass") return "libraryList";
@@ -449,7 +383,6 @@
       wheel:[document.getElementById("wheel")],
       pathPill:[document.getElementById("libHeader")],
       infoPill:[document.getElementById("infoPill")],
-      listPills:Array.from(document.querySelectorAll(".ipodPill[data-liquid-row-pill]")),
       selectedRow:[document.getElementById("libListSelectedGlass")]
     };
     (targets[elementKey] || []).forEach((el)=> applyGlassMaterialClass(el, material));
@@ -678,23 +611,8 @@
 
 
   // ------------------------------------------------------------------
-  // Transient list glass: selected row and row pills
+  // Transient list glass: the selected row
   // ------------------------------------------------------------------
-
-  function destroyLibPillGlassLenses(reason){
-    try{
-      const surface = debripodGlassSurface();
-      if(surface) surface.syncGroup("listPills", [], null);
-      pillGlassTargetIds = [];
-      document.querySelectorAll(".ipodPill[data-liquid-row-pill]").forEach((el)=>{
-        try{
-          el.removeAttribute("data-liquid-pill-id");
-          el.style.visibility = "";
-        }catch(e){}
-      });
-      markFrameWork({render:true});
-    }catch(e){}
-  }
 
   function destroyLibSelectionGlass(reason){
     try{
@@ -712,35 +630,23 @@
 
   function destroyTransientListGlass(reason){
     destroyLibSelectionGlass(reason || "destroy transient list glass");
-    destroyLibPillGlassLenses(reason || "destroy transient list glass");
   }
 
-  var pillGlassTargetIds = [];
-  function reconcileLibPillGlassTargets(reason){
+  function refreshListGlass(reason){
     try{
       if(!liquidGlassReady || !debripodGlassSurface() || document.documentElement.classList.contains("liquidGlassFallback")) return;
       if(nowPlayingSurfaceVisible()){
-        destroyLibPillGlassLenses(reason || "now playing visible");
+        markFrameWork({render:true});
         return;
       }
-      const elements = computeEligibleRowPillElements();
-      const nextIds = elements.map((el)=> String(el.getAttribute("data-liquid-pill-id") || ""));
-      const surface = debripodGlassSurface();
-      const same = pillGlassTargetIds.length === nextIds.length && pillGlassTargetIds.every((id, idx)=> id === nextIds[idx]) &&
-        elements.every((el)=> surface.lenses.some((lens)=> lens.el === el));
-      if(!same){
-        surface.syncGroup("listPills", elements, glassLensOptions("listPills"));
-        pillGlassTargetIds = nextIds;
-        applyElementGlassMaterialClasses();
-      }
-      refreshLiquidGlassVisualizerSources(reason || "lib pills");
-      invalidateLibPillGlass(reason || "lib pills");
+      refreshLiquidGlassVisualizerSources(reason || "list");
+      invalidateListGlass(reason || "list");
     }catch(e){
-      try{ console.error("[DebriPod glass] row-pill reconciliation failed", e); }catch(err){}
+      try{ console.error("[DebriPod glass] list glass refresh failed", e); }catch(err){}
     }
   }
 
-  function invalidateLibPillGlass(reason){
+  function invalidateListGlass(reason){
     try{
       updateLibSelectionGlass(reason || "");
       if(debripodGlass) debripodGlass.invalidate(false);
@@ -750,10 +656,6 @@
 
   function hideTransientListGlass(reason){
     destroyTransientListGlass(reason || "hide transient list glass");
-  }
-
-  function refreshLibPillGlassLenses(reason){
-    reconcileLibPillGlassTargets(reason || "lib pills");
   }
 
   // ------------------------------------------------------------------

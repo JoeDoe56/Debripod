@@ -26,14 +26,12 @@
       --dp-glass-list-engrave-b: rgba(120,190,255,.78);
       --dp-glass-selected-text: #ffffff;
       --dp-glass-selected-pill-text: #ffffff;
-      --dp-text-wheel-labels: rgba(35,35,35,.45);
-      --dp-text-path-pill: rgba(35,35,35,.45);
-      --dp-text-info-pill: rgba(35,35,35,.45);
-      --dp-text-rows: rgba(35,35,35,.45);
-      --dp-text-row-pills: rgba(255,255,255,.45);
+      --dp-text-wheel-labels: rgba(35,35,35,.4);
+      --dp-text-path-pill: rgba(35,35,35,.4);
+      --dp-text-info-pill: rgba(35,35,35,.4);
+      --dp-text-rows: rgba(35,35,35,.4);
       --dp-text-selected-row: #fff;
-      --dp-text-selected-row-pills: #fff;
-      --dp-text-transparent-alpha: .45;
+      --dp-text-transparent-alpha: .4;
       --dp-selected-pill-edge-room: 44px;
       --dp-selected-foreground-base-pct: 0%;
       --dp-selected-foreground-target-pct: 100%;
@@ -700,14 +698,6 @@
       width:0;
       height:0;
     }
-    .ipodPills{
-      display:flex;
-      gap:6px;
-      flex-wrap:wrap;
-      justify-content:flex-end;
-      align-items:center;
-      margin-left:auto;
-    }
 
     .ipodItem.twoLine{
       flex-direction:column;
@@ -718,10 +708,6 @@
       margin-right: 0;
       white-space: nowrap;
       line-height: 1.25;
-    }
-    .ipodItem.twoLine .ipodPills{
-      margin-left: 0;
-      justify-content:flex-start;
     }
     .ipodItem.settingRow{
       min-height: 88px;
@@ -814,35 +800,8 @@
       max-height:56px;
       overflow:hidden;
     }
-    .ipodItem[data-kind="libsearch_status"] .ipodPills,
-    .ipodItem[data-kind="libsearch_filter"] .ipodPills{
-      display:flex;
-      align-items:center;
-      flex-wrap:nowrap;
-      height:34px;
-      min-height:34px;
-      min-width:0;
-      max-width:70%;
-      overflow-x:auto;
-      overflow-y:visible;
-      scrollbar-width:none;
-      white-space:nowrap;
-    }
-    .ipodItem[data-kind="libsearch_status"] .ipodPill,
-    .ipodItem[data-kind="libsearch_filter"] .ipodPill{
-      box-sizing:border-box;
-      flex:0 0 auto;
-      max-height:30px;
-      transform:none;
-    }
     .ipodItem[data-row-layout-key="search-sources"] .ipodLabelWrap{
       display:none;
-    }
-    .ipodItem[data-row-layout-key="search-sources"] .ipodPills{
-      width:100%;
-      max-width:100%;
-      margin-left:0;
-      justify-content:flex-start;
     }
     .ipodItem[data-kind="libsearch_result"] .ipodLabel,
     .ipodItem[data-kind="libsearch_result"] .ipodSubLabel,
@@ -853,27 +812,6 @@
       overflow:hidden;
       text-overflow:ellipsis;
       white-space:nowrap;
-    }
-    .ipodItem[data-kind="libsearch_result"] .ipodPills,
-    .ipodItem[data-kind="libsearch_file"] .ipodPills{
-      display:flex;
-      align-items:center;
-      flex-wrap:nowrap;
-      height:34px;
-      min-height:34px;
-      min-width:0;
-      max-width:48%;
-      overflow-x:auto;
-      overflow-y:visible;
-      scrollbar-width:none;
-      white-space:nowrap;
-    }
-    .ipodItem[data-kind="libsearch_result"] .ipodPill,
-    .ipodItem[data-kind="libsearch_file"] .ipodPill{
-      box-sizing:border-box;
-      flex:0 0 auto;
-      max-height:30px;
-      transform:none;
     }
     .ipodItem.isExpandedRow{
       align-items:stretch;
@@ -899,7 +837,7 @@
       overflow:hidden;
       gap:7px;
       padding-left:4px;
-      color:var(--dp-text-row-pills);
+      color:var(--dp-text-rows);
       font-size:11px;
       transition:max-height .22s ease, opacity .18s ease, transform .22s ease;
     }
@@ -916,96 +854,6 @@
     @media (prefers-reduced-motion: reduce){
       .dpInlineLoader{ animation-duration:1.8s; }
       .ipodExpandedSub{ transition:none; }
-    }
-    .ipodPill{
-      position: relative;
-      display:inline-flex;
-      align-items:center;
-      gap:6px;
-      padding: 4px 8px;
-      border-radius: 999px;
-      border: 0;
-      background: transparent;
-      color: var(--dp-text-row-pills);
-      font-size: 11px;
-      line-height: 1;
-      white-space:nowrap;
-      box-shadow: none;
-      isolation: isolate;
-      overflow: hidden;
-      transition: background .45s ease, border-color .45s ease, box-shadow .45s ease;
-    }
-    .ipodPill.liquidGlass{
-      background: transparent;
-      border-color: transparent;
-    }
-    .ipodPillText{
-      position: relative;
-      z-index: 3;
-      display: inline-block;
-      line-height: inherit;
-      color: inherit;
-    }
-
-    .ipodPill.bar{
-      position: relative;
-      min-width: 140px;
-      padding: 0;
-      height: 18px;
-      overflow: hidden;
-    }
-    .ipodPill.bar .pillBarFill{
-      position:absolute;
-      left:0;
-      top:0;
-      bottom:0;
-      width:0%;
-      display:none !important;
-      background: transparent !important;
-    }
-    .ipodPill.bar.ok .pillBarFill{
-      background: transparent !important;
-    }
-    .ipodPill.bar.warn .pillBarFill{
-      background: transparent !important;
-    }
-    .ipodPill.bar .pillBarText{
-      position: relative;
-      z-index: 1;
-      padding: 0 8px;
-      font-size: 11px;
-      line-height: 18px;
-      color: var(--dp-text-row-pills);
-    }
-    .ipodPill.rangeValueEditing{
-      min-width: 86px;
-      min-height: 18px;
-      padding: 2px 8px;
-    }
-    .ipodPill.rangeValueEditing .libInlineInput{
-      width: 72px;
-      height: 14px;
-      max-height: 14px;
-      flex: 0 0 auto;
-      text-align: center;
-      font-size: 11px;
-      line-height: 14px;
-    }
-    .ipodPill.ok{
-      border-color: transparent;
-      background: transparent;
-      color: var(--dp-text-row-pills);
-    }
-    .ipodPill.warn{
-      border-color: transparent;
-      background: transparent;
-      color: var(--dp-text-row-pills);
-    }
-    .ipodPill.ok .ipodPillText{
-      color: color-mix(in srgb, var(--dp-text-row-pills) 88%, rgb(120,255,170) 12%);
-    }
-    .ipodPill.warn .ipodPillText{
-      color: color-mix(in srgb, var(--dp-text-row-pills) 86%, rgb(255,214,120) 14%);
     }
     .ipodItem{
       display:flex;
@@ -1139,15 +987,13 @@
       z-index:3;
     }
     .ipodItem .hScrollText,
-    .ipodItem .glassText,
-    .ipodItem .ipodPillText{
+    .ipodItem .glassText{
       pointer-events:none;
     }
     .ipodItem input,
     .ipodItem textarea,
     .ipodItem select,
-    .ipodItem button,
-    .ipodItem .ipodPill{
+    .ipodItem button{
       pointer-events:auto;
     }
     .ipodItem:last-child{border-bottom:none}
@@ -1166,15 +1012,6 @@
       z-index: 4;
       position: relative;
       transition: none;
-    }
-    .ipodItem.sel .ipodPillText{
-      color:color-mix(in srgb, var(--dp-text-row-pills) var(--dp-selected-foreground-base-pct), #fff var(--dp-selected-foreground-target-pct));
-    }
-    .ipodItem.sel .ipodPill{
-      color:#fff;
-      transform: translate3d(0, var(--dp-selected-content-offset-y, 0px), 0) scale(var(--dp-selected-pill-scale, 1));
-      transform-origin: center;
-      z-index: 4;
     }
     :is(#libList,.ipodList.liquidOverlayGhost).dpGlassMaterialLight .ipodItem.sel{
       background: transparent;

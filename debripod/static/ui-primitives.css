@@ -62,8 +62,6 @@ html, body, button, input, select, textarea {
    while making the foreground hierarchy follow Text Opacity. */
 .ipodItem .glassText { color: var(--dp-text-rows, rgb(255 255 255 / var(--ui-text-opacity))); }
 .ipodItem.sel .glassText { color: var(--dp-text-selected-row, rgb(255 255 255 / var(--ui-text-strong-opacity))); }
-.ipodItem .ipodPillText { color: var(--dp-text-row-pills, rgb(255 255 255 / var(--ui-text-opacity))); }
-.ipodItem.sel .ipodPillText { color: var(--dp-text-selected-row-pills, rgb(255 255 255 / var(--ui-text-strong-opacity))); }
 .pathPillText, .pathPillNowText { color: var(--dp-text-path-pill, rgb(255 255 255 / var(--ui-text-opacity))); }
 .pathPillText,.pathPillNowText{font-weight:500;letter-spacing:-.01em;}
 .infoPill, .infoPill * { font-family: "Host Grotesk", system-ui, sans-serif; }

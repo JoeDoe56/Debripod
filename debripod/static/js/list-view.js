@@ -378,7 +378,7 @@
     libList.setAttribute("aria-hidden", "true");
     try{ if(typeof hideTransientListGlass === "function") hideTransientListGlass("list suspended"); }catch(e){}
     try{ if(typeof destroyLibSelectionGlass === "function") destroyLibSelectionGlass("list suspended"); }catch(e){}
-    try{ if(typeof invalidateLibPillGlass === "function") invalidateLibPillGlass("list suspended"); }catch(e){}
+    try{ if(typeof invalidateListGlass === "function") invalidateListGlass("list suspended"); }catch(e){}
   }
 
   function restoreListRenderingAfterNowPlaying(){
@@ -543,9 +543,8 @@
       row.classList.toggle("sel", !!selected);
       if(selected) row.setAttribute("data-selected-row", "");
       else row.removeAttribute("data-selected-row");
-      row.querySelectorAll("[data-selected-row-text],[data-selected-row-pill-text]").forEach((el)=>{
+      row.querySelectorAll("[data-selected-row-text]").forEach((el)=>{
         el.removeAttribute("data-selected-row-text");
-        el.removeAttribute("data-selected-row-pill-text");
       });
       if(!selected) return;
       row.querySelectorAll(".ipodLabel, .ipodSubLabel").forEach((el)=> el.setAttribute("data-selected-row-text", ""));
@@ -1204,10 +1203,10 @@
       refreshSelectedHScrollText();
     }catch(e){}
     try{
-      if(typeof refreshLibPillGlassLenses === "function") refreshLibPillGlassLenses("list render");
+      if(typeof refreshListGlass === "function") refreshListGlass("list render");
     }catch(e){}
     try{
-      if(typeof invalidateLibPillGlass === "function") invalidateLibPillGlass("list render settled");
+      if(typeof invalidateListGlass === "function") invalidateListGlass("list render settled");
     }catch(e){}
     try{
       if(typeof updateGlassTextUnderColors === "function") updateGlassTextUnderColors();
@@ -1468,7 +1467,7 @@ function vibeTick(){
         selectionRefreshFrame = 0;
         refreshSelectedHScrollText();
         if(typeof updateLibSelectionGlass === "function") updateLibSelectionGlass("selection target settled");
-        if(typeof reconcileLibPillGlassTargets === "function") reconcileLibPillGlassTargets("selection");
+        if(typeof refreshListGlass === "function") refreshListGlass("selection");
         if(typeof updateGlassTextUnderColors === "function") updateGlassTextUnderColors();
       });
     }catch(e){
@@ -1859,20 +1858,6 @@ function vibeTick(){
   }
 
   try{
-    if(libList && !libList._dpUnifiedSearchDelegated){
-      libList._dpUnifiedSearchDelegated = true;
-      libList.addEventListener("click", function(event){
-        const pill = event.target && event.target.closest ? event.target.closest(".ipodPill[data-filter-kind]") : null;
-        if(pill && libList.contains(pill)){
-          event.preventDefault();
-          event.stopPropagation();
-          if(typeof libUnifiedSearchModel === "function"){
-            libUnifiedSearchModel().toggleFilter(String(pill.dataset.filterKind || ""), String(pill.dataset.filterValue || ""));
-          }
-          return;
-        }
-      });
-    }
     DebriPod.listDiagnostics = {
       rows: function(){
         const virtual = listVirtualWindow();

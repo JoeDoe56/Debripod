@@ -116,7 +116,9 @@ def test_glass_settings_migrate_to_one_signed_material_value_per_target():
     assert migrated["wheel"] == {"label": "Wheel", "material": 0.52}
     assert migrated["pathPill"]["material"] == 1.0
     assert migrated["infoPill"]["material"] == 0.0
-    assert migrated["listPills"]["material"] == -0.52
+    # Rows have no pills anymore; a value saved for them is ignored.
+    assert "listPills" not in migrated
+    assert _coerce_glass_defaults({"wheel": {"mode": "dark"}})["wheel"]["material"] == -0.52
     assert migrated["selectedRow"]["material"] == 0.13
     assert all(set(value) == {"label", "material"} for value in migrated.values())
     assert DEFAULT_UI_SETTINGS["liquidGlassElements"] == {
@@ -124,7 +126,6 @@ def test_glass_settings_migrate_to_one_signed_material_value_per_target():
         "wheel": {"material": -0.20},
         "pathPill": {"material": -0.20},
         "infoPill": {"material": -0.20},
-        "listPills": {"material": 0.0},
         "selectedRow": {"material": -0.50},
     }
 

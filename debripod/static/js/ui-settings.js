@@ -7,11 +7,10 @@
     "wheel": {"label": "Wheel", "material": -0.20},
     "pathPill": {"label": "Path pill", "material": -0.20},
     "infoPill": {"label": "Info pill", "material": -0.20},
-    "listPills": {"label": "List pills", "material": 0.0},
     "selectedRow": {"label": "Selected row", "material": -0.50}
   };
   // GLASS_DEFAULTS_END
-  const GLASS_ELEMENT_KEYS = ["libraryList", "wheel", "pathPill", "infoPill", "listPills", "selectedRow"];
+  const GLASS_ELEMENT_KEYS = ["libraryList", "wheel", "pathPill", "infoPill", "selectedRow"];
   const UI_SETTINGS_KEY = "debripod_device_ui_settings:v3";
   // sfgl quality tiers, best first; "auto" lets the engine choose and adapt.
   const GLASS_QUALITY_LEVELS = ["auto", "superfluid", "glass", "lite", "frost", "static"];
@@ -22,9 +21,7 @@
     pathPill: "transparent",
     infoPill: "transparent",
     rows: "transparent",
-    rowPills: "transparent",
-    selectedRow: "white",
-    selectedRowPills: "white"
+    selectedRow: "white"
   };
   const DEFAULT_ANIMATION_FPS = {
     selectedRow: 60,
@@ -54,9 +51,7 @@
           "pathPill": "transparent",
           "infoPill": "transparent",
           "rows": "transparent",
-          "rowPills": "transparent",
-          "selectedRow": "white",
-          "selectedRowPills": "white"
+          "selectedRow": "white"
       },
       // Text opacity is the single base foreground value. textTransparency is
       // retained as a read/write migration alias for older saved devices.

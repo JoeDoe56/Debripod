@@ -2003,13 +2003,12 @@ async def api_settings_pick_path(request: web.Request):
 
 
 def _coerce_glass_defaults(raw: Any) -> dict[str, Any]:
-    keys = ["libraryList", "wheel", "pathPill", "infoPill", "listPills", "selectedRow"]
+    keys = ["libraryList", "wheel", "pathPill", "infoPill", "selectedRow"]
     labels = {
         "libraryList": "Library list",
         "wheel": "Wheel",
         "pathPill": "Path pill",
         "infoPill": "Info pill",
-        "listPills": "List pills",
         "selectedRow": "Selected row",
     }
     source = raw if isinstance(raw, dict) else {}
@@ -2062,9 +2061,7 @@ def _coerce_advanced_ui_defaults(raw: Any, glass: dict[str, Any]) -> dict[str, A
         "pathPill": "transparent",
         "infoPill": "transparent",
         "rows": "transparent",
-        "rowPills": "transparent",
         "selectedRow": "white",
-        "selectedRowPills": "white",
     }
     text_modes_raw = source.get("textModes") if isinstance(source.get("textModes"), dict) else {}
     text_modes = {}
@@ -2116,7 +2113,7 @@ def _coerce_advanced_ui_defaults(raw: Any, glass: dict[str, Any]) -> dict[str, A
         "visualizerFpsLock": fps_lock,
         "visualizerRotationsPerTrack": rotations,
         "textModes": text_modes,
-        "textTransparency": clamp_num("textTransparency", 0.45, 0.0, 1.0),
+        "textTransparency": clamp_num("textTransparency", 0.4, 0.0, 1.0),
         "animationFps": animation_fps,
         "performanceOverlayText": bool(source.get("performanceOverlayText", False)),
         "liquidGlassElements": "__LIQUID_GLASS_DEFAULTS__",

@@ -158,7 +158,6 @@
         if(this.worker) this.worker.postMessage(message); else this._filterFallback(this.state.allResults.map(compact),message);
       },120);
     }
-    toggleFilter(kind, value){ const set=this.state.filters[kind]; if(!set)return; set.has(value)?set.delete(value):set.add(value); this._serializeFilterText(); this.applyFilters(); }
     clearFilters(){ Object.values(this.state.filters).forEach(set=>set.clear()); this._freeFilterText=""; this.state.filter=""; this.applyFilters(); }
     _applyIds(ids, requestId){
       if(String(requestId || "") !== String(this.latestRequestId || "")) return false;

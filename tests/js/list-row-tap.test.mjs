@@ -6,7 +6,7 @@ import vm from "node:vm";
 const read = (name)=>fs.readFileSync(new URL("../../debripod/static/js/" + name, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const wheel = read("wheel-controls.js");
 const helpers = wheel.slice(wheel.indexOf("  function keyboardInputTarget("), wheel.indexOf("  if(libList && !libList._dpContextMenuBound)"));
-const taps = wheel.slice(wheel.indexOf("  // Pills that do their own thing"), wheel.indexOf("  // rotation scroll on wheel ring"));
+const taps = wheel.slice(wheel.indexOf("  // The only place a tap or click on a list row"), wheel.indexOf("  // rotation scroll on wheel ring"));
 
 function setup(items, {editor = null} = {}){
   const listeners = {};
@@ -28,8 +28,8 @@ function setup(items, {editor = null} = {}){
   c.listeners = listeners;
   return c;
 }
-function target(index, {control = false, tagName = "SPAN"} = {}){
-  return {tagName, closest:(selector)=>selector.startsWith(".ipodItem") ? (index == null ? null : {dataset:{index:String(index)}}) : (control ? {} : null)};
+function target(index, {tagName = "SPAN"} = {}){
+  return {tagName, closest:(selector)=>selector.startsWith(".ipodItem") && index != null ? {dataset:{index:String(index)}} : null};
 }
 // What a browser sends for a tap: the click only follows if touchend was not prevented.
 function tap(c, el, {move = 0, cancelable = true, fingers = 1} = {}){
@@ -70,11 +70,9 @@ test("scrolling and two-finger touches run nothing", ()=>{
   assert.deepEqual(c.ran, []);
 });
 
-test("pills with their own action and text inputs do not run the row", ()=>{
+test("text inputs do not run the row", ()=>{
   const c = setup(rows());
-  for(const el of [target(1, {control:true}), target(1, {tagName:"INPUT"})]){
-    assert.equal(tap(c, el), false, "their own click still arrives");
-  }
+  assert.equal(tap(c, target(1, {tagName:"INPUT"})), false, "its own click still arrives");
   assert.deepEqual(c.ran, []);
 });
 

@@ -36,7 +36,7 @@ function extractFunction(source, name) {
 test("one glass surface draws every lens, including the tilted wheel", () => {
   assert.equal((glue.match(/debripodGlass\.surface\(/g) || []).length, 1);
   for (const group of ["libraryList", "pathPill", "infoPill", "wheel"]) assert.match(glue, new RegExp(`syncGroup\\("${group}"`));
-  assert.match(glue, /syncGroup\("listPills"/);
+  assert.doesNotMatch(glue, /listPills/);
   assert.match(glue, /syncGroup\("selectedRow"/);
   assert.doesNotMatch(glue, /rendererKey/);
   assert.match(glue, /options\.transform = wheelGlassTransform/);
@@ -121,10 +121,9 @@ test("glass composites premultiplied overlap", () => {
   assert.match(visualizer, /visualizerTextureUsesMipmaps/);
 });
 
-test("lens geometry: live for moving glass, function for the wheel, DOM-invalidated for row pills", () => {
+test("lens geometry: live for moving glass, function for the wheel", () => {
   const options = extractFunction(glue, "glassLensOptions");
   assert.match(options, /key === "selectedRow"[\s\S]*?options\.geometry = "live"/);
-  assert.match(options, /key === "listPills"[\s\S]*?options\.geometry = "dom"/);
   assert.match(options, /key === "wheel"[\s\S]*?options\.geometry = wheelLensLayoutRect/);
 });
 
@@ -137,18 +136,16 @@ test("NP teardown removes transient lenses and cancels selection work", () => {
     clearTimeout(id){ context.clearedTimer = id; },
     debripodGlassSurface: () => ({syncGroup(group, elements){ groups.push([group, elements.length]); }}),
     markFrameWork(){},
-    pillGlassTargetIds: ["a"],
     document: {getElementById: () => ({style: {}, classList: {remove(){}}}), querySelectorAll: () => []},
   };
   vm.createContext(context);
   vm.runInContext([
     extractFunction(glue, "cancelLibSelectionMotion"),
     extractFunction(glue, "destroyLibSelectionGlass"),
-    extractFunction(glue, "destroyLibPillGlassLenses"),
     extractFunction(glue, "destroyTransientListGlass"),
   ].join("\n"), context);
   context.destroyTransientListGlass("now playing");
-  assert.deepEqual(groups, [["selectedRow", 0], ["listPills", 0]]);
+  assert.deepEqual(groups, [["selectedRow", 0]]);
   assert.equal(context.cancelled, "lib-selection-motion");
   assert.equal(context.listSelectionMotion.raf, 0);
   context.listSelectionMotion.raf = 17;

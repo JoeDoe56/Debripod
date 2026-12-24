@@ -263,15 +263,10 @@
     });
   }
 
-  // Pills that do their own thing when clicked, instead of activating the row.
-  function rowControlTarget(tgt){
-    return !!(tgt && tgt.closest && tgt.closest("[data-row-control], [data-filter-kind]"));
-  }
-
   // The only place a tap or click on a list row runs its action. Rows must not
   // add their own handlers for that: the action would then run twice.
   function activateListRow(target){
-    if(keyboardInputTarget(target) || rowControlTarget(target)) return false;
+    if(keyboardInputTarget(target)) return false;
     const row = rowFromEventTarget(target);
     if(!row || !row.dataset || row.dataset.index == null) return false;
     const index = Number(row.dataset.index);
@@ -297,7 +292,7 @@
     let tap = null;
     libList.addEventListener("touchstart", (ev)=>{
       const touch = ev.touches.length === 1 ? ev.touches[0] : null;
-      tap = touch && !keyboardInputTarget(ev.target) && !rowControlTarget(ev.target) ? {x:touch.clientX, y:touch.clientY} : null;
+      tap = touch && !keyboardInputTarget(ev.target) ? {x:touch.clientX, y:touch.clientY} : null;
     }, {passive:true});
     libList.addEventListener("touchmove", (ev)=>{
       const touch = ev.touches[0];

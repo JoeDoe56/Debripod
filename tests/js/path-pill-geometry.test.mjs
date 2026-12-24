@@ -56,15 +56,3 @@ test("width changes coalesce glass work into the shared frame scheduler", () => 
   mark();
   assert.deepEqual(calls, [["lens", "pathPillGlass"], ["invalidate", true], ["schedule", true, true]]);
 });
-
-test("list pill remains eligible while partially visible", () => {
-  const match = liquidGlueSource.match(/function rowPillIntersectsListInnerRect\([^)]*\)\{[\s\S]*?\n  \}/);
-  assert.ok(match, "row-pill intersection helper must remain independently testable");
-  const context = {};
-  vm.createContext(context);
-  vm.runInContext(match[0], context, {filename: liquidGluePath});
-  const intersects = context.rowPillIntersectsListInnerRect;
-  const inner = {left: 0, top: 0, right: 100, bottom: 100};
-  assert.equal(intersects({left: 8, top: -10, right: 42, bottom: 4}, inner, 2), true);
-  assert.equal(intersects({left: 8, top: -30, right: 42, bottom: -3}, inner, 2), false);
-});
