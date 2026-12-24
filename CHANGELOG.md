@@ -20,6 +20,15 @@ Commits use Conventional Commits.
 ### Changed
 - The MCP server has new tools that match the app: one search over every source, the library by section, downloads, playlists and smart playlists. Results are short and paged. It speaks MCP 2026-07-28 and the three versions before it. The old tools are gone, and so are the MCP protocol, result limit, keepalive and session settings.
 - MCP settings moved from Advanced, System to Services.
+- Tasks show each file's and each task's progress in a circle on the left, then a check mark. Every download state and the reason for a failure is shown, and paused files can be resumed with Resume selected.
+- Resuming works for YouTube, debrid and Soulseek downloads. Debrid downloads continue from where they stopped when the server allows it.
+- A task's progress covers all of its files, not only those whose size is known.
+- Soulseek files show their real state instead of always "downloading", and a canceled file no longer keeps its task open.
+- Soulseek albums no longer take each other's files when the names match, such as `cover.jpg`.
+- Queued search results show their download's progress. Download selected shows when the request is running and when the download has started.
+- New pages keep at least four rows visible, and Back restores the page as it was left.
+- On Now Playing the path pill shows only the song, in the larger text size. Long quality lines in the info pill scroll.
+- The README is rewritten, and developer notes moved to `docs/architecture.md`.
 - YouTube, Soulseek and torrents each have a search limit for the app and a lower one for MCP clients. 0 means no limit. The YouTube limit used to have no effect.
 - Smart playlist rules match names with accents, such as "Björk".
 - MCP turns on and off right away, without a restart. The setting used to switch itself back off the next time it was read.
