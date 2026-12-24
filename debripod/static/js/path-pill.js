@@ -398,6 +398,30 @@
     }catch(e){}
   }
   try{ window.updatePathPillMaxWidth = updatePathPillMaxWidth; }catch(e){}
+
+  // The quality line scrolls like the path pill lines when it does not fit.
+  let qualityScrollTimer = 0;
+  let qualityScrollKey = "";
+  function syncQualityLineScroll(){
+    clearTimeout(qualityScrollTimer);
+    qualityScrollTimer = setTimeout(()=>{
+      const width = npTech.parentElement ? npTech.parentElement.clientWidth : 0;
+      const key = width + "|" + npTech.textContent;
+      if(key === qualityScrollKey) return;
+      qualityScrollKey = key;
+      stopHScrollTextAuto(npTech);
+      npTech.classList.remove("hScrollTextScrollable");
+      npTech.style.textOverflow = "";
+      npTech.scrollLeft = 0;
+      startHScrollTextAuto(npTech);
+    }, 300);
+  }
+  try{
+    if(npTech){
+      new MutationObserver(syncQualityLineScroll).observe(npTech, {childList:true, characterData:true, subtree:true});
+      if("ResizeObserver" in window && npTech.parentElement) new ResizeObserver(syncQualityLineScroll).observe(npTech.parentElement);
+    }
+  }catch(e){}
   try{
     if("ResizeObserver" in window){
       const pathPillGeometryObserver = new ResizeObserver(()=>updatePathPillMaxWidth());

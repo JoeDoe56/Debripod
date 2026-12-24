@@ -523,6 +523,7 @@
       box-sizing:border-box;
       padding-inline:var(--path-text-fade);
     }
+    .npTechInline.hScrollTextScrollable,
     .hScrollText.hScrollTextScrollable{
       -webkit-mask-image:linear-gradient(to right, transparent 0, #000 var(--path-text-fade), #000 calc(100% - var(--path-text-fade)), transparent 100%);
       mask-image:linear-gradient(to right, transparent 0, #000 var(--path-text-fade), #000 calc(100% - var(--path-text-fade)), transparent 100%);
@@ -1922,6 +1923,10 @@
 .pathPill:not(.pathPillExpanded) .pathPillText{font-size:var(--dp-row-primary-size,15px);}
 .pathPill.pathPillExpanded .pathPillRows{grid-template-rows:auto auto;row-gap:var(--playbackPillRowGap);}
 .pathPill.pathPillExpanded .pathPillText,.pathPillNowText,.pathPillNowTextSmall{font-size:12px;}
+.pathPill.pathPillExpanded.pathPillNowPlaying .pathPillPathRow{display:none;}
+.pathPill.pathPillExpanded.pathPillNowPlaying .pathPillRows{grid-template-rows:auto;row-gap:0;align-content:center;}
+.pathPill.pathPillExpanded.pathPillNowPlaying .pathPillNowText{font-size:var(--dp-row-primary-size,15px);}
+.pathPillNowPlaying .pathPillSongName{color:var(--dp-text-selected-row);}
 .infoPill .npBarArea{flex-shrink:0;}
 
 /* Match the CSS surface and optical mask, with semicircular pill ends. */

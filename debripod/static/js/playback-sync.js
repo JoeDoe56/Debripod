@@ -436,6 +436,12 @@
       return;
     }
     npPageFadeTarget = !!on;
+    // On Now Playing the path pill shows only the song, in the larger size.
+    try{
+      libHeader.classList.toggle("pathPillNowPlaying", !!on);
+      updatePathPillMaxWidth();
+      setTimeout(()=>startHScrollTextAuto(pathPillNowText), 350);
+    }catch(e){}
     try{ if(libList) libList.style.display = "block"; }catch(e){}
     // m16494: the rows (and the selected row) fade out as Now Playing fades in, and back as it leaves.
     try{ if(libList) libList.classList.toggle("dpUnderNowPlaying", !!on); }catch(e){}

@@ -45,7 +45,8 @@ function playbackTitleHtml(meta, fallbackLabel){
   const title = String((m && m.title) || fallbackLabel || "Track").trim();
   const artist = String((m && m.artist) || "").trim();
   const album = String((m && m.album) || "").trim();
-  const main = artist ? (escapeHtml(title) + " - " + escapeHtml(artist)) : escapeHtml(title);
+  const song = '<span class="pathPillSongName">' + escapeHtml(title) + "</span>";
+  const main = artist ? (song + " - " + escapeHtml(artist)) : song;
   return "<strong>" + main + "</strong>" + (album ? " <em>" + escapeHtml(album) + "</em>" : "");
 }
 
