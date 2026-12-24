@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 import struct
 import time
@@ -79,27 +78,3 @@ def load_palette(palette_key: str = "", *, root_id: str = "", rel: str = "") -> 
         return None
     colors = unpack_colors(decode_envelope(row["colors_blob"]))
     return {"version": int(row["encoding_version"]), "colors": colors, "paletteKey": str(row["palette_key"])}
-
-
-def migrate_legacy_palette_data(conn) -> dict[str, int]:
-    counts = {"static": 0}
-    marker = "__palette-v1__"
-    if conn.execute("SELECT 1 FROM legacy_imports WHERE source_path=?", (marker,)).fetchone():
-        return counts
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='art_palette_cache'").fetchone():
-        for row in conn.execute("SELECT cache_key,root_id,rel,source_kind,source_identity,palette_json,saved_at FROM art_palette_cache").fetchall():
-            try:
-                palette = json.loads(row["palette_json"] or "{}")
-                colors = source_colors(palette)
-                raw = pack_colors(colors)
-                envelope, codec_name, raw_len = encode_envelope(raw)
-                conn.execute("INSERT OR REPLACE INTO media_palettes VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    (row["cache_key"], row["root_id"], row["rel"], row["source_kind"], row["source_identity"], len(colors),
-                     envelope, PALETTE_ENCODING_VERSION, codec_name, raw_len, row["saved_at"] or time.time()))
-                counts["static"] += 1
-            except Exception:
-                continue
-        conn.execute("DELETE FROM art_palette_cache")
-    conn.execute("INSERT INTO legacy_imports(source_path,source_kind,imported_at,row_counts_json,backup_path) VALUES(?,?,?,?,?)",
-        (marker, "palette", time.time(), json.dumps(counts, sort_keys=True), ""))
-    return counts

@@ -7,27 +7,6 @@ import pytest
 from debripod.storage import backups, database, migrations
 
 
-def test_migration_creates_verified_backup_before_advancing(tmp_path, monkeypatch):
-    db_path = tmp_path / "debripod.sqlite3"
-    backup_dir = tmp_path / "backups"
-    monkeypatch.setenv("DEBRIPOD_BACKUP_DIRECTORY", str(backup_dir))
-    conn = sqlite3.connect(db_path)
-    try:
-        all_migrations = migrations.MIGRATIONS
-        monkeypatch.setattr(migrations, "MIGRATIONS", all_migrations[:9])
-        assert migrations.migrate(conn) == 9
-        monkeypatch.setattr(migrations, "MIGRATIONS", all_migrations)
-        assert migrations.migrate(conn) == migrations.MIGRATIONS[-1][0]
-    finally:
-        conn.close()
-
-    created = backups.list_backups(db_path)
-    assert len(created) == 1
-    assert created[0]["automatic"] is True
-    assert created[0]["schema_version"] == 9
-    assert created[0]["integrity"].lower() == "ok"
-
-
 def test_backup_validation_restore_and_storage_report(tmp_path, monkeypatch):
     db_path = tmp_path / "debripod.sqlite3"
     backup_dir = tmp_path / "backups"
@@ -68,19 +47,6 @@ def test_list_backups_uses_metadata_without_opening_the_database(tmp_path, monke
     assert listed[0]["integrity"].lower() == "ok"
 
 
-def test_runtime_json_import_runs_once(tmp_path, monkeypatch):
-    import json as _json
-    from debripod.storage import legacy_import
-    monkeypatch.setenv("DEBRIPOD_DATABASE", str(tmp_path / "rtjson.sqlite3"))
-    database.initialize_database()
-    cache = tmp_path / "cache"
-    cache.mkdir()
-    legacy_import.migrate_runtime_json(cache)
-    (cache / "lastfm_loved.json").write_text(_json.dumps({"tracks": {"a": 1}}), encoding="utf-8")
-    assert legacy_import.migrate_runtime_json(cache)["lastfm_loved"] == 0
-    assert (cache / "lastfm_loved.json").exists()
-
-
 def test_connect_migrates_once_and_again_for_a_new_file(tmp_path, monkeypatch):
     calls = []
     real = database.migrate
@@ -98,3 +64,62 @@ def test_connect_migrates_once_and_again_for_a_new_file(tmp_path, monkeypatch):
     finally:
         conn.close()
     assert len(calls) == 2
+
+
+def test_new_step_backs_up_the_database_first(tmp_path, monkeypatch):
+    db_path = tmp_path / "debripod.sqlite3"
+    monkeypatch.setenv("DEBRIPOD_BACKUP_DIRECTORY", str(tmp_path / "backups"))
+    conn = sqlite3.connect(db_path)
+    try:
+        baseline = migrations.migrate(conn)
+        assert baseline == migrations.BASELINE_VERSION
+        step = (baseline + 1, "next", lambda c: c.execute("CREATE TABLE added(id INTEGER)"))
+        monkeypatch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS, step))
+        assert migrations.migrate(conn) == baseline + 1
+        assert conn.execute("SELECT count(*) FROM added").fetchone()[0] == 0
+    finally:
+        conn.close()
+    created = backups.list_backups(db_path)
+    assert [item["schema_version"] for item in created] == [baseline]
+    assert created[0]["automatic"] is True
+
+
+def test_up_to_date_database_is_left_alone(tmp_path):
+    conn = sqlite3.connect(tmp_path / "current.sqlite3")
+    try:
+        migrations.migrate(conn)
+        before = list(conn.iterdump())
+        assert migrations.migrate(conn) == migrations.BASELINE_VERSION
+        assert list(conn.iterdump()) == before
+    finally:
+        conn.close()
+
+
+def test_database_from_before_the_baseline_is_refused_unchanged(tmp_path):
+    conn = sqlite3.connect(tmp_path / "old.sqlite3")
+    try:
+        conn.execute("CREATE TABLE keep(id INTEGER)")
+        conn.execute("PRAGMA user_version=18")
+        with pytest.raises(migrations.UnsupportedDatabaseError):
+            migrations.migrate(conn)
+        assert [row[0] for row in conn.execute("SELECT name FROM sqlite_master")] == ["keep"]
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
+    finally:
+        conn.close()
+
+
+def test_restoring_an_old_backup_keeps_the_current_database(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEBRIPOD_DATABASE", str(tmp_path / "live.sqlite3"))
+    monkeypatch.setenv("DEBRIPOD_BACKUP_DIRECTORY", str(tmp_path / "backups"))
+    with database.database() as conn:
+        conn.execute("INSERT INTO app_settings VALUES('','MARK','1',0)")
+    old = tmp_path / "old.sqlite3"
+    conn = sqlite3.connect(old)
+    conn.execute("CREATE TABLE keep(id INTEGER)")
+    conn.execute("PRAGMA user_version=18")
+    conn.commit()
+    conn.close()
+    with pytest.raises(migrations.UnsupportedDatabaseError):
+        database.restore_database_backup(str(old))
+    with database.database(write=False) as conn:
+        assert conn.execute("SELECT value_json FROM app_settings WHERE key='MARK'").fetchone()[0] == "1"

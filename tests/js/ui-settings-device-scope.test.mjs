@@ -26,20 +26,6 @@ function loadUiSettings(storage) {
   return context.window.DebriPod.uiSettings;
 }
 
-test("legacy local values migrate once into the first immutable user namespace", () => {
-  const storage = makeStorage({
-    debripod_ui_settings: JSON.stringify({liquidGlassElements: {wheel: {material: 0.73}}}),
-  });
-  const settings = loadUiSettings(storage);
-  const alice = settings.setDeviceSettingsUserId("user-alice");
-  assert.equal(alice.liquidGlassElements.wheel.material, 0.73);
-  assert.ok(storage.getItem("debripod_device_ui_settings:v3:user-alice"));
-
-  const bob = settings.setDeviceSettingsUserId("user-bob");
-  assert.equal(bob.liquidGlassElements.wheel.material, -0.2);
-  assert.equal(bob.liquidGlassElements.selectedRow.material, -0.5);
-});
-
 test("two users on one browser retain separate device settings", () => {
   const storage = makeStorage();
   const settings = loadUiSettings(storage);
@@ -116,7 +102,7 @@ test("opacity migration preserves legacy transparency ahead of an injected redes
     [{textTransparency:.31}, .31],
     [{textOpacity:.45, textTransparency:.45, textOpacityVersion:1}, .45],
   ]){
-    const storage = makeStorage({debripod_ui_settings:JSON.stringify(saved)});
+    const storage = makeStorage({"debripod_device_ui_settings:v3:opacity-user":JSON.stringify(saved)});
     const api = loadUiSettings(storage);
     const settings = api.setDeviceSettingsUserId("opacity-user");
     assert.equal(settings.textOpacity, expected);

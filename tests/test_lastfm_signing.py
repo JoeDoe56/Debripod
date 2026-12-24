@@ -149,24 +149,6 @@ def test_bad_signer_never_reaches_lastfm(make_client, reply):
     assert http.sent == []
 
 
-def test_old_personal_credentials_are_retired(monkeypatch):
-    secrets = {"LASTFM_API_KEY": "k", "LASTFM_API_SECRET": "s", "LASTFM_SESSION_KEY": "old", "SOULSEEK_USERNAME": "keep"}
-    store = {"LASTFM_USERNAME": "joe", "APP_NAME": "DebriPod"}
-    monkeypatch.setattr(settings_module, "saved_status", lambda user_id: {k: {"saved": bool(v)} for k, v in secrets.items()})
-    monkeypatch.setattr(settings_module, "set_secret", lambda user_id, key, value: secrets.__setitem__(key, value))
-    monkeypatch.setattr(settings_module.settings_repository, "load", lambda user_id: dict(store))
-    monkeypatch.setattr(settings_module.settings_repository, "save", lambda values, user_id: store.update(values))
-
-    assert settings_module.retire_user_lastfm_credentials("u1") is True
-    assert secrets == {"LASTFM_API_KEY": "", "LASTFM_API_SECRET": "", "LASTFM_SESSION_KEY": "", "SOULSEEK_USERNAME": "keep"}
-    assert store["LASTFM_USERNAME"] == "" and store["APP_NAME"] == "DebriPod"
-
-    # A session made with the new sign-in is never touched.
-    secrets["LASTFM_SESSION_KEY"] = "new"
-    assert settings_module.retire_user_lastfm_credentials("u1") is False
-    assert secrets["LASTFM_SESSION_KEY"] == "new"
-
-
 def test_personal_credentials_are_no_longer_settings():
     for key in ("LASTFM_API_KEY", "LASTFM_API_SECRET", "LASTFM_CALLBACK_URL"):
         assert key not in settings_module.APP_SETTING_KEYS

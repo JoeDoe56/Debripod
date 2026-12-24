@@ -152,22 +152,8 @@ def _security_config() -> dict[str, Any]:
     return ensure_startup_security_config()
 
 
-def _users() -> list[dict[str, Any]]:
-    users = _security_config().get("USERS") or []
-    return users if isinstance(users, list) else []
-
-
 def _valid_users() -> list[dict[str, Any]]:
-    stored = user_repository.list_users()
-    if stored:
-        return [user for user in stored if str(user.get("username") or "").strip()]
-    out: list[dict[str, Any]] = []
-    for user in _users():
-        if not isinstance(user, dict):
-            continue
-        if str(user.get("username") or "").strip():
-            out.append(user)
-    return user_repository.bootstrap_legacy_users(out) if out else []
+    return [user for user in user_repository.list_users() if str(user.get("username") or "").strip()]
 
 
 def _setup_needed() -> bool:
@@ -197,12 +183,6 @@ def current_user(request: web.Request) -> UserContext | None:
     session = session_for(request)
     user_id = str(session.get("user_id") or "").strip()
     user = user_repository.get_user_by_id(user_id) if user_id else None
-    if not user:
-        # Upgrade only a pre-1.0 server session; normal authorization always uses user_id.
-        legacy_username = str(session.get("username") or "").strip()
-        user = _find_user(legacy_username) if legacy_username else None
-        if user and user.get("user_id"):
-            session["user_id"] = str(user["user_id"])
     if not user:
         return None
     return UserContext(str(user.get("user_id") or user.get("id") or ""), str(user.get("username") or ""), str(user.get("role") or "user"))
@@ -286,16 +266,9 @@ def _issue_and_announce_login_token(user: dict[str, Any]) -> str:
     return raw
 
 
-def _initialize_new_user_settings(user: dict[str, Any] | str) -> None:
-    """Create settings under the immutable ID, importing old JSON once."""
-    if isinstance(user, str):
-        # Compatibility for maintenance callers that predate immutable IDs.
-        ensure_app_settings(user_id=user)
-        return
-    ensure_app_settings(
-        user_id=str(user.get("user_id") or ""),
-        legacy_username=str(user.get("username") or ""),
-    )
+def _initialize_new_user_settings(user: dict[str, Any]) -> None:
+    """Create settings under the immutable ID."""
+    ensure_app_settings(user_id=str(user.get("user_id") or ""))
 
 
 async def _delete_current_user(request: web.Request) -> tuple[bool, str, bool]:

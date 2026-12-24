@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-import sqlite3
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,47 +14,10 @@ from debripod.Library.library_db import clear_search_history, load_search_histor
 from debripod.playback.state import load_playback_runtime, playback_update_from_client
 from debripod.runtime_routes import USER_RUNTIME_KEY, _hls_access_allowed, _new_hls_access_token, stream
 from debripod.settings import ensure_app_settings, save_app_settings
-from debripod.storage import database, migrations, users
+from debripod.storage import database, users
 from debripod.storage.account_deletion import delete_user_owned_data
 from debripod.storage.media_likes import list_media_likes, set_media_like
 from debripod.storage.push_subscriptions import save_subscription, subscriptions_for_client
-
-
-def test_v12_migrates_legacy_username_owned_rows_to_user_ids(tmp_path, monkeypatch):
-    db_path = tmp_path / "legacy.sqlite3"
-    monkeypatch.setenv("DEBRIPOD_DATABASE", str(db_path))
-    conn = sqlite3.connect(db_path)
-    try:
-        all_migrations = migrations.MIGRATIONS
-        monkeypatch.setattr(migrations, "MIGRATIONS", all_migrations[:11])
-        assert migrations.migrate(conn) == 11
-        conn.execute("INSERT INTO users(user_id,username,password_hash,role,created_at,updated_at) VALUES(?,?,?,?,?,?)", ("user-alice", "alice", "hash", "owner", 1, 1))
-        conn.execute("INSERT INTO app_settings(user_id,key,value_json,updated_at) VALUES(?,?,?,?)", ("alice", "DOWNLOAD_DIR", json.dumps("D:/alice"), 1))
-        conn.execute("INSERT INTO service_status(user_id,service,saved,keyring_ref,provider_identity,updated_at) VALUES(?,?,?,?,?,?)", ("alice", "SOULSEEK_PASSWORD", 1, "legacy", "", 1))
-        conn.execute("INSERT INTO playback_state(user_id,state_json,updated_at) VALUES(?,?,?)", ("alice", json.dumps({"now": {"rel": "alice.mp3"}}), 1))
-        conn.execute("INSERT INTO tasks(task_id,owner,source,state_json,created_at,updated_at) VALUES(?,?,?,?,?,?)", ("task-a", "alice", "youtube", "{}", 1, 1))
-        conn.execute("INSERT INTO search_history(query,engine,cache_key,ts) VALUES(?,?,?,?)", ("alice search", "combined", "cache-a", 1))
-        conn.execute("""INSERT INTO media_likes(username,media_key,media_type,source,metadata_json,liked,updated_at)
-                        VALUES(?,?,?,?,?,?,?)""", ("alice", "music::a", "music", "library", "{}", 1, 1))
-        conn.execute("""INSERT INTO push_subscriptions(username,client_id,endpoint,p256dh,auth,created_at,updated_at,revoked)
-                        VALUES(?,?,?,?,?,?,?,?)""", ("alice", "phone", "https://push.example/a", "key", "auth", 1, 1, 0))
-        conn.execute("""INSERT INTO notification_deliveries(task_id,username,client_id,event,delivered_at,status)
-                        VALUES(?,?,?,?,?,?)""", ("task-a", "alice", "phone", "done", 1, "sent"))
-        conn.execute("INSERT INTO lastfm_loved_tracks(user_id,track_key,loved,metadata_json,updated_at) VALUES(?,?,?,?,?)", ("alice", "artist\\ntrack\\n", 1, "{}", 1))
-        conn.commit()
-        monkeypatch.setattr(migrations, "MIGRATIONS", all_migrations)
-        assert migrations.migrate(conn) == migrations.MIGRATIONS[-1][0]
-
-        assert conn.execute("SELECT value_json FROM app_settings WHERE user_id='user-alice'").fetchone()[0] == json.dumps("D:/alice")
-        assert conn.execute("SELECT user_id FROM playback_state WHERE user_id='user-alice'").fetchone()[0] == "user-alice"
-        assert conn.execute("SELECT owner_user_id FROM tasks WHERE task_id='task-a'").fetchone()[0] == "user-alice"
-        assert conn.execute("SELECT user_id FROM search_history WHERE query='alice search'").fetchone()[0] == "user-alice"
-        assert conn.execute("SELECT user_id FROM media_likes WHERE media_key='music::a'").fetchone()[0] == "user-alice"
-        assert conn.execute("SELECT user_id FROM push_subscriptions WHERE client_id='phone'").fetchone()[0] == "user-alice"
-        assert conn.execute("SELECT user_id FROM notification_deliveries WHERE task_id='task-a'").fetchone()[0] == "user-alice"
-        assert conn.execute("SELECT user_id FROM lastfm_loved_tracks WHERE track_key='artist\\ntrack\\n'").fetchone()[0] == "user-alice"
-    finally:
-        conn.close()
 
 
 def test_user_owned_settings_playback_history_likes_and_push_are_isolated(tmp_path, monkeypatch):
@@ -88,81 +49,6 @@ def test_user_owned_settings_playback_history_likes_and_push_are_isolated(tmp_pa
     save_subscription(alice["user_id"], "phone", subscription)
     assert subscriptions_for_client(alice["user_id"], "phone")
     assert not subscriptions_for_client(bob["user_id"], "phone")
-
-
-def test_v13_migrates_each_users_existing_library_and_download_roots(tmp_path, monkeypatch):
-    db_path = tmp_path / "legacy-roots.sqlite3"
-    media = tmp_path / "media"
-    downloads = tmp_path / "downloads"
-    media.mkdir()
-    downloads.mkdir()
-    monkeypatch.setenv("DEBRIPOD_DATABASE", str(db_path))
-    conn = sqlite3.connect(db_path)
-    try:
-        all_migrations = migrations.MIGRATIONS
-        monkeypatch.setattr(migrations, "MIGRATIONS", all_migrations[:12])
-        assert migrations.migrate(conn) == 12
-        conn.execute("INSERT INTO users(user_id,username,password_hash,role,created_at,updated_at) VALUES(?,?,?,?,?,?)", ("user-alice", "alice", "hash", "owner", 1, 1))
-        conn.execute("INSERT INTO app_settings(user_id,key,value_json,updated_at) VALUES(?,?,?,?)", ("user-alice", "LIBRARY_FOLDERS", json.dumps([{ "path": str(media) }]), 1))
-        conn.execute("INSERT INTO app_settings(user_id,key,value_json,updated_at) VALUES(?,?,?,?)", ("user-alice", "DOWNLOAD_DIR", json.dumps(str(downloads)), 1))
-        conn.commit()
-
-        monkeypatch.setattr(migrations, "MIGRATIONS", all_migrations)
-        assert migrations.migrate(conn) == migrations.MIGRATIONS[-1][0]
-        rows = conn.execute("SELECT display_name,source FROM user_library_roots WHERE user_id=? ORDER BY source", ("user-alice",)).fetchall()
-        assert rows == [("Debrid", "debrid"), (media.name, "library")]
-    finally:
-        conn.close()
-
-
-def test_v16_preserves_setup_for_existing_library_users(tmp_path, monkeypatch):
-    db_path = tmp_path / "legacy-setup.sqlite3"
-    monkeypatch.setenv("DEBRIPOD_DATABASE", str(db_path))
-    conn = sqlite3.connect(db_path)
-    try:
-        all_migrations = migrations.MIGRATIONS
-        monkeypatch.setattr(migrations, "MIGRATIONS", all_migrations[:15])
-        assert migrations.migrate(conn) == 15
-        conn.execute(
-            "INSERT INTO users(user_id,username,password_hash,role,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-            ("returning-id", "returning", "hash", "owner", 1, 1),
-        )
-        conn.execute(
-            "INSERT INTO users(user_id,username,password_hash,role,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-            ("new-id", "new", "hash", "user", 1, 1),
-        )
-        conn.execute(
-            "INSERT INTO app_settings(user_id,key,value_json,updated_at) VALUES(?,?,?,?)",
-            ("returning-id", "LIBRARY_FOLDERS", json.dumps([{"path": "D:/Music"}]), 1),
-        )
-        conn.execute(
-            "INSERT INTO app_settings(user_id,key,value_json,updated_at) VALUES(?,?,?,?)",
-            ("returning-id", "SETUP_WIZARD_COMPLETE", "false", 1),
-        )
-        conn.execute(
-            "INSERT INTO app_settings(user_id,key,value_json,updated_at) VALUES(?,?,?,?)",
-            ("new-id", "LIBRARY_FOLDERS", "[]", 1),
-        )
-        conn.execute(
-            "INSERT INTO app_settings(user_id,key,value_json,updated_at) VALUES(?,?,?,?)",
-            ("new-id", "SETUP_WIZARD_COMPLETE", "false", 1),
-        )
-        conn.commit()
-
-        monkeypatch.setattr(migrations, "MIGRATIONS", all_migrations)
-        assert migrations.migrate(conn) == migrations.MIGRATIONS[-1][0]
-        returning = conn.execute(
-            "SELECT value_json FROM app_settings WHERE user_id=? AND key='SETUP_WIZARD_COMPLETE'",
-            ("returning-id",),
-        ).fetchone()
-        new_user = conn.execute(
-            "SELECT value_json FROM app_settings WHERE user_id=? AND key='SETUP_WIZARD_COMPLETE'",
-            ("new-id",),
-        ).fetchone()
-        assert returning[0] == "true"
-        assert new_user[0] == "false"
-    finally:
-        conn.close()
 
 
 def test_account_deletion_removes_only_the_target_users_records(tmp_path, monkeypatch):

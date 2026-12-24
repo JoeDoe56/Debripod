@@ -121,7 +121,6 @@ Playlists are saved in your library folder, under `DebriPod-Playlists` and `Debr
 ## Your data and security
 
 - Accounts, settings, the library index, logs, and caches are stored in your user folder, not in the program folder: `%APPDATA%\DebriPod` on Windows, `~/Library/Application Support/DebriPod` on macOS, and `~/.config/debripod` on Linux. The database there is `debripod.sqlite3`. Set `DEBRIPOD_DATA_DIR` to use another folder.
-- Versions before 1.0 kept this in `data` and `config` inside the program folder. DebriPod moves it the first time it starts.
 - Passwords and tokens for connected services are stored in your operating system's keyring, not in the database. DebriPod won't save them without a secure keyring.
 - To back up, stop DebriPod and copy the database. Back up the keyring entries separately with your system's own tools.
 - Use a strong password for the owner account. If a token ever ends up in a screenshot, chat, or issue, replace it.

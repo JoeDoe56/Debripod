@@ -14,8 +14,6 @@
   const UI_SETTINGS_KEY = "debripod_device_ui_settings:v3";
   // sfgl quality tiers, best first; "auto" lets the engine choose and adapt.
   const GLASS_QUALITY_LEVELS = ["auto", "superfluid", "glass", "lite", "frost", "static"];
-  const LEGACY_UI_SETTINGS_KEY = "debripod_ui_settings";
-  const LEGACY_UI_MIGRATION_KEY = "debripod_device_ui_settings:v3:migrated";
   const DEFAULT_TEXT_MODES = {
     wheelLabels: "transparent",
     pathPill: "transparent",
@@ -93,20 +91,8 @@
     return Math.max(min, Math.min(max, n));
   }
 
-  function normalizeVisualizerStrength(value){
-    const k = String(value || "medium").trim().toLowerCase();
-    return (k === "low" || k === "medium" || k === "high") ? k : "medium";
-  }
-
   function normalizeVisualizerMaxBrightnessPct(value){
     return clampNumber(value, 60, 0, 200);
-  }
-
-  function legacyVisualizerBrightnessPct(value){
-    const k = normalizeVisualizerStrength(value);
-    if(k === "low") return 35;
-    if(k === "medium") return 50;
-    return 60;
   }
 
   function normalizeVisualizerFpsLock(value){
@@ -173,33 +159,15 @@
     return clampNumber(value, 1, 0, 2);
   }
 
-  function migrateLegacyGlassMaterial(src, fallback){
-    if(src && Number.isFinite(Number(src.material))){
-      return normalizeLiquidGlassMaterial(src.material, fallback);
-    }
-    const tint = src && Number.isFinite(Number(src.glassTint)) ? Math.max(0, Math.min(2, Number(src.glassTint))) : 1;
-    let material = tint < 1 ? -(1 - tint) * 0.52 : (tint > 1 ? (tint - 1) * 0.52 : fallback);
-    const legacyMode = String((src && src.mode) || "").trim().toLowerCase();
-    if(material === 0 && legacyMode === "dark") material = -0.52;
-    if(material === 0 && legacyMode === "light") material = 0.52;
-    if(src && Number.isFinite(Number(src.transparency))){
-      const opacityScale = 1 - Math.max(0, Math.min(1, Number(src.transparency)));
-      material *= opacityScale;
-    }
-    return normalizeLiquidGlassMaterial(material, fallback);
-  }
-
   function cloneGlassElementSettings(value){
     const out = {};
     const input = value && typeof value === "object" ? Object.assign({}, value) : {};
-    if(!input.infoPill && input.pathPill) input.infoPill = input.pathPill;
-    else if(!input.infoPill && input.nowPlayingPill) input.infoPill = input.nowPlayingPill;
     GLASS_ELEMENT_KEYS.forEach((key)=>{
       const def = DEFAULT_LIQUID_GLASS_ELEMENT_SETTINGS[key];
       const src = input[key] && typeof input[key] === "object" ? input[key] : {};
       out[key] = {
         label: def.label,
-        material: migrateLegacyGlassMaterial(src, normalizeLiquidGlassMaterial(def.material, 0))
+        material: normalizeLiquidGlassMaterial(src.material, normalizeLiquidGlassMaterial(def.material, 0))
       };
     });
     return out;
@@ -209,7 +177,6 @@
     if(!out || !saved || typeof saved !== "object") return out;
     if(Object.prototype.hasOwnProperty.call(saved, "visualizer")) out.visualizer = !!saved.visualizer;
     if(saved.visualizerMaxBrightnessPct != null) out.visualizerMaxBrightnessPct = normalizeVisualizerMaxBrightnessPct(saved.visualizerMaxBrightnessPct);
-    else if(saved.visualizerStrength != null) out.visualizerMaxBrightnessPct = legacyVisualizerBrightnessPct(saved.visualizerStrength);
     if(saved.visualizerFpsLock != null) out.visualizerFpsLock = normalizeVisualizerFpsLock(saved.visualizerFpsLock);
     if(saved.visualizerRotationsPerTrack != null) out.visualizerRotationsPerTrack = normalizeVisualizerRotationsPerTrack(saved.visualizerRotationsPerTrack);
     if(saved.visualizerFrequencyResponse != null) out.visualizerFrequencyResponse = cloneVisualizerResponse(saved.visualizerFrequencyResponse, out.visualizerFrequencyResponse);
@@ -277,29 +244,6 @@
     return out;
   }
 
-  function legacyDeviceSettings(){
-    const legacy = {};
-    try{
-      const raw = localStorage.getItem(LEGACY_UI_SETTINGS_KEY) || "";
-      if(raw){
-        const parsed = JSON.parse(raw);
-        if(parsed && typeof parsed === "object") Object.assign(legacy, parsed);
-      }
-      const visualizer = localStorage.getItem("debripod_visualizer");
-      if(visualizer !== null) legacy.visualizer = visualizer === "1";
-      const strength = localStorage.getItem("debripod_visualizer_strength");
-      if(strength !== null) legacy.visualizerMaxBrightnessPct = legacyVisualizerBrightnessPct(strength);
-      const fps = localStorage.getItem("debripod_visualizer_fps_lock");
-      if(fps !== null) legacy.visualizerFpsLock = fps;
-      const mode = String(localStorage.getItem("debripod_liquid_gl_mode") || "").trim().toLowerCase();
-      if(mode === "dark" || mode === "light"){
-        legacy.liquidGlassElements = legacy.liquidGlassElements || {};
-        GLASS_ELEMENT_KEYS.forEach((key)=>{ legacy.liquidGlassElements[key] = {material:mode === "dark" ? -0.52 : 0.52}; });
-      }
-    }catch(e){}
-    return legacy;
-  }
-
   function setDeviceSettingsUserId(userId){
     const next = String(userId || "").trim();
     if(!next) return root.uiSettings ? root.uiSettings.settings : loadUiSettings();
@@ -311,14 +255,6 @@
       return current;
     }
     deviceSettingsUserId = next;
-    const targetKey = deviceSettingsKey(next);
-    try{
-      if(!localStorage.getItem(targetKey) && localStorage.getItem(LEGACY_UI_MIGRATION_KEY) !== "1"){
-        const migrated = normalizeUiSettings(applyUiSettingsObject(Object.assign({}, DEFAULT_UI_SETTINGS), legacyDeviceSettings()));
-        localStorage.setItem(targetKey, JSON.stringify(migrated));
-        localStorage.setItem(LEGACY_UI_MIGRATION_KEY, "1");
-      }
-    }catch(e){}
     const loaded = loadUiSettings();
     if(root.uiSettings) root.uiSettings.settings = loaded;
     return loaded;
@@ -373,8 +309,8 @@
     };
   }
 
-  // Bootstrap already knows the authenticated immutable user ID, so migrate
-  // an old browser-local payload before the first visual frame is rendered.
+  // Bootstrap already knows the authenticated immutable user ID, so load
+  // that user's settings before the first visual frame is rendered.
   if(deviceSettingsUserId) setDeviceSettingsUserId(deviceSettingsUserId);
 
   root.uiSettings = {
@@ -387,7 +323,6 @@
     UI_SETTINGS_KEY,
     VISUALIZER_BAND_LABELS,
     clampNumber,
-    normalizeVisualizerStrength,
     normalizeVisualizerMaxBrightnessPct,
     normalizeVisualizerFpsLock,
     normalizeVisualizerRotationsPerTrack,
@@ -400,7 +335,6 @@
     cloneAnimationFps,
     normalizeLiquidGlassMaterial,
     normalizeGlassMotionEffectMultiplier,
-    migrateLegacyGlassMaterial,
     cloneGlassElementSettings,
     cloneVisualizerResponse,
     cloneVideoAmbientSettings,

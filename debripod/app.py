@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .data_dir import DataMoveError, prepare_data_dir
+from .storage.migrations import UnsupportedDatabaseError
 
 
 async def create_app():
@@ -9,13 +9,12 @@ async def create_app():
 
 
 def main() -> None:
-    # Importing the runtime opens the database, so the data has to be in place first.
     try:
-        prepare_data_dir()
-    except DataMoveError as exc:
+        # Importing the runtime opens the database.
+        from .runtime import main as run
+        run()
+    except UnsupportedDatabaseError as exc:
         raise SystemExit(str(exc)) from exc
-    from .runtime import main as run
-    run()
 
 
 if __name__ == "__main__":

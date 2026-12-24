@@ -21,7 +21,7 @@ Commits use Conventional Commits.
 
 ### Changed
 - The MCP server has new tools that match the app: one search over every source, the library by section, downloads, playlists and smart playlists. Results are short and paged. It speaks MCP 2026-07-28 and the three versions before it. The old tools are gone, and so are the MCP protocol, result limit, keepalive and session settings.
-- The database, backups, logs, caches and old settings files moved out of the program folder into a per-user folder: `%APPDATA%\DebriPod` on Windows, `~/Library/Application Support/DebriPod` on macOS, `~/.config/debripod` on Linux. The first start moves existing data there. `DEBRIPOD_DATA_DIR` picks another folder.
+- The database, backups, logs and caches moved out of the program folder into a per-user folder: `%APPDATA%\DebriPod` on Windows, `~/Library/Application Support/DebriPod` on macOS, `~/.config/debripod` on Linux. Data from builds before 1.0 is not imported. `DEBRIPOD_DATA_DIR` picks another folder.
 - MCP settings moved from Advanced, System to Services.
 - Tasks show each file's and each task's progress in a circle on the left, then a check mark. Every download state and the reason for a failure is shown, and paused files can be resumed with Resume selected.
 - Resuming works for YouTube, debrid and Soulseek downloads. Debrid downloads continue from where they stopped when the server allows it.
@@ -37,7 +37,7 @@ Commits use Conventional Commits.
 - Smart playlist rules match names with accents, such as "Björk".
 - MCP turns on and off right away, without a restart. The setting used to switch itself back off the next time it was read.
 - Resetting the MCP token asks Yes or No, then returns to the MCP settings page with the new token on the clipboard. Copying also works over plain http, for login tokens and settings exports too.
-- The Last.fm API key, secret, session key and callback URL settings are gone, along with the separate authorize page in setup. Personal Last.fm keys saved by older versions are removed from the keyring once a signing server is set, and those users connect again.
+- The Last.fm API key, secret, session key and callback URL settings are gone, along with the separate authorize page in setup.
 - The glass engine moved to the sfgl repository, with its history, and is vendored in `static/vendor/sfgl`. One surface now draws every lens. The wheel's tilt is projected in the shader instead of on a second canvas. The backdrop is prepared at most once per frame and only when it changes. Idle, still-tilt and playback frames do far less GPU and main-thread work.
 - Mouse movement moves the glass light on devices without tilt sensors.
 - Native list scrolling owns touch and momentum, hides the selected glass until settling, and selects the row beneath its previous screen position.
@@ -65,7 +65,7 @@ Commits use Conventional Commits.
 - Songs Random resolves cached library references for every queue entry, retains its chosen item through async navigation, and prevents overlapping playback starts.
 - Lyrics browsing now preserves offscreen reading positions, recenters small scrolls, and supports seeking by click or keyboard. Full-height blur feathers toward the cover's midpoint, leaving right-side artwork taps available to pin playback pills.
 - Short inward pulls from the Next Track region open the information panel without conflicting wheel scrolling.
-- Selected row labels, secondary text, and indicators move together; default and migrated foreground opacity uses 40% normal and 80% emphasis.
+- Selected row labels, secondary text, and indicators move together; default foreground opacity uses 40% normal and 80% emphasis.
 - Neighboring row text retains glass refraction with synchronous native cutouts and cached text textures, avoiding repeatedly decoded SVG masks and clipped glyph edges.
 - Replaced approximate symbol SVGs with the requested upstream SF Symbol glyphs, restored MENU text, and included imported assets in offline shell caching.
 - Pointer capture handoffs, center-origin panel dismissal, action cancellation, and restoration of normal wheel icons.

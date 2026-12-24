@@ -1,19 +1,14 @@
 from __future__ import annotations
 
 import os
-import hashlib
 import shutil
 import sys
-from pathlib import Path
 from typing import Any
 
 from .secrets import get_secret, saved_status, set_secret
 from .storage import settings as settings_repository
-from .storage.legacy_import import read_json as read_legacy_json, retire as retire_legacy
 
-from .data_dir import data_dir
 
-SETTINGS_PATH = data_dir() / "settings.json"
 
 STARTUP_CONFIG_KEYS = {"PORT", "USERS", "ENABLE_MCP", "MCP_TOKEN", "SETUP_COMPLETE"}
 REMOTE_TORRENT_SOURCE_IDS = ("knaben", "bitsearch", "magnetz", "torlock", "bt4g", "torrentclaw", "torapi")
@@ -157,13 +152,6 @@ SETTING_DESCRIPTORS: dict[str, dict[str, str]] = {
 }
 
 
-
-def _user_settings_path(username: str) -> Path:
-    raw = str(username or "").strip().lower()
-    digest = hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()[:16]
-    return data_dir() / "users" / digest / "settings.json"
-
-
 def default_app_settings(user_id: str | None = None, defaults_overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     out = dict(DEFAULT_APP_SETTINGS)
     for key, value in (defaults_overrides or {}).items():
@@ -204,47 +192,6 @@ def save_server_settings(
             raw[key_upper] = _coerce_setting(key_upper, value)
     settings_repository.save(raw, "")
     return load_server_settings(defaults_overrides)
-
-
-def migrate_owner_server_settings(
-    user_id: str,
-    defaults_overrides: dict[str, Any] | None = None,
-) -> bool:
-    """Move meaningful pre-scope owner settings into shared server storage.
-
-    Earlier releases stored these machine-wide values with the owner account.
-    Only non-default legacy values can win over an untouched shared default,
-    which prevents a normal per-user default from replacing owner intent.
-    """
-    legacy = settings_repository.load(str(user_id or ""))
-    shared_raw = settings_repository.load("")
-    shared = load_server_settings(defaults_overrides)
-    defaults = {
-        key: _coerce_setting(key, (defaults_overrides or {}).get(key, DEFAULT_APP_SETTINGS[key]))
-        for key in SERVER_SETTING_KEYS
-    }
-    changed = False
-    for key in SERVER_SETTING_KEYS:
-        if key not in legacy:
-            continue
-        candidate = _coerce_setting(key, legacy[key])
-        if candidate != defaults[key] and shared.get(key) == defaults[key]:
-            shared_raw[key] = candidate
-            changed = True
-    if changed:
-        settings_repository.save(shared_raw, "")
-    return changed
-
-
-
-
-def _settings_path(user_id: str | None = None) -> Path:
-    user_id = str(user_id or "").strip()
-    if user_id:
-        # This path is only retained to import pre-database JSON settings. New
-        # user-owned settings live in SQLite under the immutable user ID.
-        return _user_settings_path(user_id)
-    return SETTINGS_PATH
 
 
 def settings_fingerprint(user_id: str | None = None) -> tuple[int, int]:
@@ -362,129 +309,15 @@ def _save_secret_updates(updates: dict[str, Any], current: dict[str, Any], user_
         current[key_upper] = clean
 
 
-def migrate_user_secrets(legacy_username: str, user_id: str) -> None:
-    """Copy legacy username-keyed secrets to a stable user ID once.
-
-    Keyring contents cannot be migrated by an SQLite schema transaction, so
-    this deliberately best-effort bridge runs when a user runtime is created.
-    A failed or unavailable keyring never destroys the legacy secret.
-    """
-    old_scope = str(legacy_username or "").strip()
-    new_scope = str(user_id or "").strip()
-    if not old_scope or not new_scope or old_scope == new_scope:
-        return
-    services = {_secret_service(key, {}) for key in SECRET_SETTING_KEYS}
-    try:
-        services.update(saved_status(old_scope).keys())
-    except Exception:
-        pass
-    for service in services:
-        try:
-            value = get_secret(old_scope, service)
-            if value:
-                set_secret(new_scope, service, value)
-                set_secret(old_scope, service, "")
-        except Exception:
-            continue
-
-
-# Per-user secrets that older single-user releases saved under the shared
-# "global" scope. The owner inherits them once if their own scope has none.
-_OWNER_INHERITED_GLOBAL_SECRETS = ("SOULSEEK_USERNAME", "SOULSEEK_PASSWORD")
-
-
-def adopt_global_secrets_for_owner(user_id: str) -> list[str]:
-    """Copy legacy global-scope Soulseek credentials to the owner's scope.
-
-    Without this, an owner upgraded from a single-user install has Soulseek
-    credentials saved only under "global", their runtime loads none, the
-    Soulseek service never starts and search silently omits Soulseek.
-    The global copy is kept so a failed keyring write never loses it.
-    """
-    scope = str(user_id or "").strip()
-    if not scope or scope == "global":
-        return []
-    adopted: list[str] = []
-    try:
-        mine = saved_status(scope)
-        legacy = saved_status("global")
-    except Exception:
-        return []
-    for service in _OWNER_INHERITED_GLOBAL_SECRETS:
-        if (mine.get(service) or {}).get("saved") or not (legacy.get(service) or {}).get("saved"):
-            continue
-        try:
-            value = get_secret("global", service)
-            if value:
-                set_secret(scope, service, value)
-                adopted.append(service)
-        except Exception:
-            continue
-    return adopted
-
-
-def retire_user_lastfm_credentials(user_id: str) -> bool:
-    """Remove a personal Last.fm API key and secret saved by older releases.
-
-    Requests are now signed by the signing server with DebriPod's own key. A
-    Last.fm session only works with the key that created it, so the session
-    made with the old key goes too and the user connects again.
-    """
-    scope = str(user_id or "").strip()
-    if not scope:
-        return False
-    try:
-        saved = saved_status(scope)
-        old = [key for key in ("LASTFM_API_KEY", "LASTFM_API_SECRET") if (saved.get(key) or {}).get("saved")]
-        if not old:
-            return False
-        # The session goes first: if the keyring fails partway, the old key is
-        # still marked as saved and the next start tries again.
-        for key in ("LASTFM_SESSION_KEY", *old):
-            set_secret(scope, key, "")
-    except Exception:
-        return False
-    stored = settings_repository.load(scope)
-    stored.update({"LASTFM_USERNAME": "", "LASTFM_SESSION_UPDATED": 0})
-    settings_repository.save(stored, scope)
-    return True
-
-
 def ensure_app_settings(
     startup_config: dict[str, Any] | None = None,
     user_id: str | None = None,
     defaults_overrides: dict[str, Any] | None = None,
-    *,
-    legacy_username: str | None = None,
-    username: str | None = None,
 ) -> dict[str, Any]:
-    """Load settings for a stable user ID.
-
-    ``username`` is an intentionally narrow compatibility input for callers
-    upgrading from the old API. Runtime request paths pass only ``user_id``.
-    ``legacy_username`` is used solely to import a retired JSON settings file.
-    """
-    if user_id is None and username is not None:
-        user_id = username
+    """Load settings for a stable user ID."""
     scope = str(user_id or "").strip()
-    path = _settings_path(scope)
-    legacy_path = path
     raw = settings_repository.load(scope)
     changed = not bool(raw)
-    legacy_value = read_legacy_json(path)
-    if not legacy_value and legacy_username:
-        legacy_path = _user_settings_path(str(legacy_username))
-        legacy_value = read_legacy_json(legacy_path)
-    legacy = legacy_value if isinstance(legacy_value, dict) else {}
-    if legacy and not raw:
-        raw = dict(legacy)
-        changed = True
-    old_ui_defaults = raw.pop("ADVANCED_UI_SETTINGS_DEFAULTS", None)
-    old_ui_settings = raw.pop("UI_SETTINGS", None)
-    # UI visual and performance preferences are device-local now.  Retire
-    # legacy server payloads rather than copying them into app_settings.
-    if isinstance(old_ui_settings, dict) or isinstance(old_ui_defaults, dict):
-        changed = True
     merged = dict(raw)
     if not scope:
         for key, value in (startup_config or {}).items():
@@ -511,11 +344,6 @@ def ensure_app_settings(
         persisted.update({key: raw[key] for key in ("ENABLE_MCP", "SETUP_COMPLETE") if key in raw})
     if changed or persisted != raw:
         settings_repository.save(persisted, scope)
-    if legacy and legacy_path.is_file():
-        try:
-            retire_legacy(legacy_path)
-        except OSError:
-            pass
     _load_saved_secrets(normalized, scope)
     return normalized
 
@@ -524,11 +352,7 @@ def save_app_settings(
     updates: dict[str, Any],
     user_id: str | None = None,
     defaults_overrides: dict[str, Any] | None = None,
-    *,
-    username: str | None = None,
 ) -> dict[str, Any]:
-    if user_id is None and username is not None:
-        user_id = username
     scope = str(user_id or "").strip()
     current = ensure_app_settings(user_id=scope, defaults_overrides=defaults_overrides)
     _save_secret_updates(updates, current, scope)
@@ -570,8 +394,6 @@ def executable_status(name_or_path: str) -> dict[str, Any]:
         "platform": sys.platform,
         "install_hint": install_hint,
     }
-
-
 
 
 def pick_system_path(kind: str = "directory") -> str:

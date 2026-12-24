@@ -1017,18 +1017,8 @@ def load_visualizer_analysis(analysis_key: str, *, decoder_settings_hash: str = 
     stored_blob = bytes(row["feature_blob"] or b"")
     try:
         feature_blob = decode_blob(stored_blob)
-        storage_compression = "envelope"
     except CodecError:
-        # Ordered migration of pre-envelope analysis values.
-        if str(row["compression"] or "") == "zlib":
-            import zlib
-            feature_blob = zlib.decompress(stored_blob)
-        else:
-            feature_blob = stored_blob
-        envelope, storage_compression, _ = encode_blob(feature_blob)
-        with library_db() as migrate_conn:
-            migrate_conn.execute("UPDATE visualizer_analysis SET feature_blob=?,compression=? WHERE analysis_key=?",
-                (envelope, "none", str(analysis_key or "")))
+        return None
     compression = str(row["compression"] or "none")
     if compression == ANALYSIS_DELTA_ENCODING:
         try:
@@ -1055,7 +1045,7 @@ def load_visualizer_analysis(analysis_key: str, *, decoder_settings_hash: str = 
         "analysis_rate_hz": int(row["analysis_rate_hz"] or 15),
         "band_count": int(row["band_count"] or ANALYSIS_BAND_COUNT),
         "compression": "none",
-        "storage_compression": storage_compression,
+        "storage_compression": "envelope",
         "decoder_settings_hash": str(row["decoder_settings_hash"] or ""),
         "algorithm_version": int(row["algorithm_version"] or ANALYSIS_ALGORITHM_VERSION),
         "frame_count": frame_count,

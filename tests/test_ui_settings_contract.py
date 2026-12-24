@@ -1,8 +1,7 @@
 from pathlib import Path
 
 from debripod.runtime_routes import _coerce_advanced_ui_defaults, _coerce_glass_defaults
-from debripod import settings as settings_module
-from debripod.settings import DEVICE_SETTING_KEYS, SETTING_DESCRIPTORS, DEFAULT_UI_SETTINGS, migrate_owner_server_settings, normalize_settings
+from debripod.settings import DEVICE_SETTING_KEYS, SETTING_DESCRIPTORS, DEFAULT_UI_SETTINGS, normalize_settings
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -42,19 +41,6 @@ def test_remote_torrent_setting_accepts_only_the_seven_fixed_adapters():
         {"TORRENT_SEARCH_ENABLED_SOURCES": ["Knaben", "TorAPI", "cardigann", "torrents_csv", "unknown"]}
     )
     assert settings["TORRENT_SEARCH_ENABLED_SOURCES"] == ["knaben", "torapi"]
-
-
-def test_owner_server_setting_migration_keeps_meaningful_legacy_value(monkeypatch):
-    rows = {
-        "owner-id": {"YTDLP_CMD": "D:/tools/yt-dlp.exe", "DOWNLOAD_DIR": "D:/owner"},
-        "": {},
-    }
-    writes = []
-    monkeypatch.setattr(settings_module.settings_repository, "load", lambda scope="": dict(rows.get(scope, {})))
-    monkeypatch.setattr(settings_module.settings_repository, "save", lambda values, scope="": writes.append((dict(values), scope)))
-
-    assert migrate_owner_server_settings("owner-id") is True
-    assert writes == [({"YTDLP_CMD": "D:/tools/yt-dlp.exe"}, "")]
 
 
 def test_ui_offers_one_text_opacity_setting_and_keeps_navigation_stable():

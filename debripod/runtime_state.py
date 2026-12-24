@@ -75,7 +75,6 @@ from .paths import (
     art_cache_dir,
     cache_dir,
     ensure_runtime_cache_dirs,
-    migrate_legacy_runtime_caches,
 )
 from .Routes import icons as icons_module
 from .Routes.icons import register_icon_routes
@@ -150,7 +149,6 @@ from .playback.state import (
 from .playback.hls import configure_hls
 from .playback.probe import configure_probe, ffprobe_json, run_cmd
 from .storage.library import finish_full_reindex
-from .storage.legacy_import import migrate_runtime_json, run_startup_import_once
 
 # =========================
 # Runtime config
@@ -252,10 +250,7 @@ def ensure_dirs() -> None:
     if YOUTUBE_DOWNLOAD_DIR and not os.path.isabs(YOUTUBE_DOWNLOAD_DIR):
         raise ValueError("YOUTUBE_DOWNLOAD_DIR must be an absolute path")
     ensure_runtime_cache_dirs()
-    migrate_legacy_runtime_caches([DOWNLOAD_DIR, SOULSEEK_DOWNLOAD_DIR, YOUTUBE_DOWNLOAD_DIR])
 
-    run_startup_import_once()
-    migrate_runtime_json(cache_dir())
 
     
 

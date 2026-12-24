@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import json
 import os
 import secrets
-import warnings
 from pathlib import Path
 from typing import Any, MutableMapping
 
@@ -11,15 +9,8 @@ from .settings import APP_SETTING_KEYS, DEFAULT_APP_SETTINGS, SECRET_SETTING_KEY
 from .secrets import get_secret, set_secret
 from .storage.database import database_path
 from .storage import settings as settings_repository
-from .data_dir import PACKAGE_ROOT, data_dir
-from .storage.users import bootstrap_legacy_users, list_users
-
-DEFAULTS_CONFIG_PATH = data_dir() / "config" / "debripod.defaults.json"
-DEFAULT_CONFIG_PATHS = [
-    data_dir() / "config" / "debripod.local.json",
-    data_dir() / "config" / "debripod.json",
-    Path.home() / ".config" / "debripod" / "config.json",
-]
+from .data_dir import PACKAGE_ROOT
+from .storage.users import list_users
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "PORT": 8083,
@@ -34,22 +25,8 @@ CONFIG_KEYS = {"PORT", "USERS", "ENABLE_MCP", "MCP_TOKEN", "SETUP_COMPLETE"} | A
 
 
 
-def load_default_app_config_overrides(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
-    candidate = Path(path) if path else DEFAULTS_CONFIG_PATH
-    candidate = Path(os.path.expandvars(os.path.expanduser(str(candidate))))
+def load_default_app_config_overrides() -> dict[str, Any]:
     data = settings_repository.load("__defaults__")
-    if not data and candidate.is_file():
-        try:
-            with candidate.open("r", encoding="utf-8") as handle:
-                data = json.load(handle)
-            settings_repository.save(data if isinstance(data, dict) else {}, "__defaults__")
-            candidate.replace(candidate.with_name(candidate.name + ".migrated.local"))
-        except Exception as exc:
-            warnings.warn(f"DebriPod defaults config is unreadable: {candidate}: {exc}", RuntimeWarning)
-            return {}
-    if not isinstance(data, dict):
-        warnings.warn(f"DebriPod defaults config must contain a JSON object: {candidate}", RuntimeWarning)
-        return {}
     out: dict[str, Any] = {}
     for key, value in data.items():
         key_upper = str(key).upper()
@@ -92,24 +69,7 @@ def _coerce_library_folders(value: Any) -> list[dict[str, str]]:
     return out
 
 
-def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
-    candidates: list[Path] = []
-    if path:
-        candidates.append(Path(path))
-    env_path = os.environ.get("DEBRIPOD_CONFIG")
-    if env_path:
-        candidates.append(Path(env_path))
-    candidates.extend(DEFAULT_CONFIG_PATHS)
-
-    for candidate in candidates:
-        candidate = Path(os.path.expandvars(os.path.expanduser(str(candidate))))
-        if candidate.is_file():
-            with candidate.open("r", encoding="utf-8") as handle:
-                data = json.load(handle)
-            if not isinstance(data, dict):
-                raise TypeError(f"Config file must contain a JSON object: {candidate}")
-            data["_LEGACY_CONFIG_PATH"] = str(candidate)
-            return data
+def load_config() -> dict[str, Any]:
     stored = settings_repository.load("")
     data = {key: stored[key] for key in STARTUP_CONFIG_KEYS if key in stored}
     users = list_users()
@@ -121,7 +81,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
 
 
 
-def save_config(data: dict[str, Any], path: str | os.PathLike[str] | None = None) -> Path:
+def save_config(data: dict[str, Any]) -> Path:
     current = settings_repository.load("")
     for key in ("ENABLE_MCP", "SETUP_COMPLETE"):
         if key in data:
@@ -129,20 +89,11 @@ def save_config(data: dict[str, Any], path: str | os.PathLike[str] | None = None
     settings_repository.save(current, "")
     if "MCP_TOKEN" in data:
         set_secret("global", "MCP_TOKEN", str(data.get("MCP_TOKEN") or ""))
-    legacy_path = str(data.get("_LEGACY_CONFIG_PATH") or "")
-    if legacy_path:
-        source = Path(legacy_path)
-        try:
-            source.replace(source.with_name(source.name + ".migrated.local"))
-        except OSError:
-            pass
     return Path(database_path())
 
 
-def ensure_startup_security_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
-    data = load_config(path)
-    legacy_users = data.get("USERS") if isinstance(data.get("USERS"), list) else []
-    bootstrap_legacy_users(legacy_users)
+def ensure_startup_security_config() -> dict[str, Any]:
+    data = load_config()
     canonical_users = list_users()
     data["USERS"] = [{"username": user["username"], "id": user["user_id"], "role": user.get("role", "user")} for user in canonical_users]
     ensure_app_settings(data, defaults_overrides=load_default_app_config_overrides())
@@ -169,7 +120,7 @@ def ensure_startup_security_config(path: str | os.PathLike[str] | None = None) -
         data["SETUP_COMPLETE"] = setup_complete
         changed = True
     if changed:
-        save_config(data, path)
+        save_config(data)
     return data
 
 
@@ -181,8 +132,8 @@ def _coerce_config_value(key_upper: str, value: Any) -> Any:
     return value
 
 
-def apply_config_to_module(module_globals: MutableMapping[str, Any], path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
-    startup_config = load_config(path)
+def apply_config_to_module(module_globals: MutableMapping[str, Any]) -> dict[str, Any]:
+    startup_config = load_config()
     default_overrides = load_default_app_config_overrides()
     app_settings = ensure_app_settings(startup_config, defaults_overrides=default_overrides)
     config = dict(DEFAULT_CONFIG)

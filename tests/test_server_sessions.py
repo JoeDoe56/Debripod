@@ -134,6 +134,7 @@ def test_session_middleware_preserves_http_redirects_and_original_errors(monkeyp
 
 def test_passkey_login_uses_the_same_rotating_server_session(monkeypatch, tmp_path):
     monkeypatch.setenv("DEBRIPOD_DATABASE", str(tmp_path / "passkey-session.sqlite3"))
+    alice = auth.user_repository.create_user("alice", "", role="owner")
     monkeypatch.setattr(auth, "_setup_needed", lambda: False)
     monkeypatch.setattr(auth, "_webauthn_available", lambda: True)
     monkeypatch.setattr(
@@ -147,6 +148,7 @@ def test_passkey_login_uses_the_same_rotating_server_session(monkeypatch, tmp_pa
         lambda credential_id: {
             "credential_id": credential_id,
             "username": "alice",
+            "user_id": alice["user_id"],
             "public_key": "AA",
             "sign_count": 0,
         },
@@ -158,7 +160,6 @@ def test_passkey_login_uses_the_same_rotating_server_session(monkeypatch, tmp_pa
         lambda **_kwargs: SimpleNamespace(new_sign_count=1),
     )
     monkeypatch.setattr(auth, "update_passkey_sign_count", lambda *_args: None)
-    monkeypatch.setattr(auth, "_valid_users", lambda: [{"username": "alice", "password_hash": "unused"}])
 
     async def scenario():
         app = web.Application(middlewares=[session_middleware, auth.auth_middleware])
@@ -254,12 +255,12 @@ def test_account_initialization_preserves_existing_user_settings(monkeypatch, tm
     folders = [{"path": str(tmp_path / "music"), "mode": "meta"}]
     save_app_settings(
         {"SETUP_WIZARD_COMPLETE": True, "LIBRARY_FOLDERS": folders},
-        username="returning-user",
+        user_id="returning-user",
     )
 
-    auth._initialize_new_user_settings("returning-user")
+    auth._initialize_new_user_settings({"user_id": "returning-user"})
 
-    restored = ensure_app_settings(username="returning-user")
+    restored = ensure_app_settings(user_id="returning-user")
     assert restored["SETUP_WIZARD_COMPLETE"] is True
     assert restored["LIBRARY_FOLDERS"] == folders
 
@@ -267,8 +268,8 @@ def test_account_initialization_preserves_existing_user_settings(monkeypatch, tm
 def test_account_initialization_uses_first_run_defaults_for_new_username(monkeypatch, tmp_path):
     monkeypatch.setenv("DEBRIPOD_DATABASE", str(tmp_path / "new-user-settings.sqlite3"))
 
-    auth._initialize_new_user_settings("new-user")
+    auth._initialize_new_user_settings({"user_id": "new-user"})
 
-    created = ensure_app_settings(username="new-user")
+    created = ensure_app_settings(user_id="new-user")
     assert created["SETUP_WIZARD_COMPLETE"] is False
     assert created["LIBRARY_FOLDERS"] == []

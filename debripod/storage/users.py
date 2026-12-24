@@ -37,13 +37,9 @@ def create_user(username: str, password_hash: str, *, role: str = "user") -> dic
     return item
 
 
-
-
 def update_username(user_id: str, username: str) -> None:
     with database() as conn:
         conn.execute("UPDATE users SET username=?,updated_at=? WHERE user_id=?", (str(username or "").strip(), time.time(), str(user_id or "")))
-
-
 
 
 def delete_user(user_id: str) -> None:
@@ -59,33 +55,3 @@ def transfer_ownership(owner_user_id: str, recipient_user_id: str) -> None:
             raise ValueError("Invalid ownership transfer")
         conn.execute("UPDATE users SET role='user',updated_at=? WHERE user_id=?", (time.time(), str(owner_user_id)))
         conn.execute("UPDATE users SET role='owner',updated_at=? WHERE user_id=?", (time.time(), str(recipient_user_id)))
-
-
-def bootstrap_legacy_users(users: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    existing = list_users()
-    if existing:
-        return existing
-    now = time.time()
-    prepared: list[dict[str, Any]] = []
-    for index, item in enumerate(users or []):
-        username = str(item.get("username") or "").strip()
-        password_hash = str(item.get("password_hash") or "").strip()
-        if not username or not password_hash:
-            continue
-        prepared.append({"user_id": str(item.get("id") or item.get("user_id") or uuid.uuid4()), "username": username, "password_hash": password_hash, "role": "owner" if not prepared else "user", "created_at": float(item.get("created_at") or now + index / 1000), "updated_at": now})
-    if prepared:
-        replace_users(prepared)
-    return list_users()
-
-
-def replace_users(users: list[dict[str, Any]]) -> None:
-    now = time.time()
-    with database() as conn:
-        conn.execute("DELETE FROM users")
-        for index, item in enumerate(users):
-            username = str(item.get("username") or "").strip()
-            if not username:
-                continue
-            conn.execute("INSERT INTO users(user_id,username,password_hash,role,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                (str(item.get("id") or item.get("user_id") or username), username,
-                 str(item.get("password_hash") or item.get("password") or ""), str(item.get("role") or ("owner" if index == 0 else "user")), float(item.get("created_at") or now), now))

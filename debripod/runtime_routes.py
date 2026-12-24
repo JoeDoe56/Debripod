@@ -63,8 +63,8 @@ from .Tasks.manager import task_belongs_to_user
 from .user_runtime import USER_RUNTIME_KEY, UserRuntime, UserRuntimeRegistry, user_runtime_for
 from .runtime_state import *
 from .runtime_downloads import *
-from .settings import APP_SETTING_KEYS, DEFAULT_UI_SETTINGS, DEVICE_SETTING_KEYS, SECRET_SETTING_KEYS, SERVER_SETTING_KEYS, SETTING_DESCRIPTORS, executable_status, ensure_app_settings, masked_settings, migrate_owner_server_settings, migrate_user_secrets, pick_system_path, save_app_settings, save_server_settings, settings_fingerprint
-from .settings import adopt_global_secrets_for_owner, load_server_settings, retire_user_lastfm_credentials
+from .settings import APP_SETTING_KEYS, DEFAULT_UI_SETTINGS, DEVICE_SETTING_KEYS, SECRET_SETTING_KEYS, SERVER_SETTING_KEYS, SETTING_DESCRIPTORS, executable_status, ensure_app_settings, masked_settings, pick_system_path, save_app_settings, save_server_settings, settings_fingerprint
+from .settings import load_server_settings
 from .playback.state import load_playback_runtime, set_media_watched
 from .playback import hls as hls_play
 
@@ -419,16 +419,8 @@ async def _create_soulseek_service(user_id: str, settings: dict[str, Any]) -> An
 async def _create_user_runtime(services: AppServices, user: Any) -> UserRuntime:
     user_id = str(getattr(user, "user_id", "") or "").strip()
     username = str(getattr(user, "username", "") or "").strip()
-    migrate_user_secrets(username, user_id)
-    if str(getattr(user, "role", "") or "") == "owner":
-        migrate_owner_server_settings(user_id, _default_app_overrides())
-        adopt_global_secrets_for_owner(user_id)
-    # Only once the signing server can take over, so nothing is lost before then.
-    if lastfm_module.signer_endpoint(load_server_settings(_default_app_overrides()).get("LASTFM_SIGNER_URL") or ""):
-        retire_user_lastfm_credentials(user_id)
     settings = ensure_app_settings(
         user_id=user_id,
-        legacy_username=username,
         defaults_overrides=_default_app_overrides(),
     )
     _sync_user_library_roots(user_id, settings)
@@ -2088,12 +2080,10 @@ def _coerce_advanced_ui_defaults(raw: Any, glass: dict[str, Any]) -> dict[str, A
             value = fallback
         animation_fps[key] = value if value in {30, 60, 120} else fallback
 
-    legacy_strength = str(source.get("visualizerStrength") or "high").strip().lower()
-    legacy_brightness = {"low": 35, "medium": 50, "high": 60}.get(legacy_strength, 60)
     try:
-        brightness = int(source.get("visualizerMaxBrightnessPct", legacy_brightness))
+        brightness = int(source.get("visualizerMaxBrightnessPct", 60))
     except Exception:
-        brightness = legacy_brightness
+        brightness = 60
     brightness = max(0, min(200, brightness))
     try:
         fps_lock = int(source.get("visualizerFpsLock", 60))

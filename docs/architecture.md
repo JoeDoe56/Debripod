@@ -8,9 +8,9 @@ Background for people working on DebriPod. For using the app, see the [README](.
 debripod/
   __main__.py             package runner for python -m debripod
   app.py                  compatibility entry point
-  config.py               startup state migration and runtime configuration helpers
+  config.py               runtime configuration helpers
   media_types.py          media extension and playlist constants
-  paths.py                cache, art, and transcode path helpers
+  paths.py                cache and art path helpers
   runtime.py              app startup and runtime facade
   runtime_*.py            split runtime state, routes, and workers
   Library/                library index, metadata, and search helpers

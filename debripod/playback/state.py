@@ -2,16 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional
 
-from ..paths import cache_dir
 from ..storage import playback as playback_repository
-from ..storage.legacy_import import read_json as read_legacy_json, retire as retire_legacy
 
 _search_stream_root_id_provider: Callable[[], str] = lambda: "__search_stream__"
 _search_stream_get_or_restore_provider: Callable[[str], Optional[Dict[str, Any]]] = lambda _rel: None
@@ -34,14 +31,6 @@ def _search_stream_root_id() -> str:
 def _search_stream_get_or_restore(rel: str) -> Optional[Dict[str, Any]]:
     return _search_stream_get_or_restore_provider(rel)
 
-# Playback state (server-side)
-# =========================
-# Stored in cache folder so it persists across restarts and is shared across devices.
-# This keeps:
-#   - now_playing (audio or video) with last known position and navigation context
-#   - recently_played list (videos always resume, audio grouped into sessions)
-def playback_state_path() -> str:
-    return os.path.join(cache_dir(), "incoming", "playback_state.json")
 
 def _default_playback_state() -> dict:
     return {
@@ -151,25 +140,12 @@ def load_playback_runtime(user_id: str) -> PlaybackRuntime:
 
 
 def load_playback_state() -> None:
-    """Load the retired shared state only for legacy non-request integrations."""
-    global PLAYBACK_STATE
-    p = playback_state_path()
+    """Load the shared state used by callers without their own runtime."""
     try:
-        js = playback_repository.load()
-        legacy = False
-        if not js and os.path.exists(p):
-            js = read_legacy_json(p)
-            legacy = True
-        base = _normalized_playback_state(js)
+        base = _normalized_playback_state(playback_repository.load())
         with PLAYBACK_STATE_LOCK:
             PLAYBACK_STATE.clear()
             PLAYBACK_STATE.update(base)
-        if legacy:
-            playback_repository.save(base)
-            try:
-                retire_legacy(p)
-            except OSError:
-                pass
     except Exception:
         with PLAYBACK_STATE_LOCK:
             PLAYBACK_STATE.clear()

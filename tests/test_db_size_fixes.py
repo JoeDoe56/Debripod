@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 import time
 
 import pytest
@@ -73,26 +72,6 @@ def test_expired_search_cache_rows_are_deleted(db):
     ldb.save_search_cache("fresh2", "youtube", "new", {}, {"b": 2}, ttl_seconds=3600)
     with ldb.library_db() as conn:
         assert conn.execute("SELECT COUNT(*) FROM search_cache WHERE cache_key='stale2'").fetchone()[0] == 0
-
-
-def test_v17_drops_non_fifteen_hz_analysis_and_expired_search_cache():
-    from debripod.storage import migrations
-
-    conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE visualizer_analysis(analysis_key TEXT PRIMARY KEY, analysis_rate_hz INTEGER NOT NULL DEFAULT 30)")
-    conn.executemany("INSERT INTO visualizer_analysis VALUES(?,?)", [("old", 30), ("new", 15)])
-    conn.execute("CREATE TABLE search_cache(cache_key TEXT PRIMARY KEY, expires_at REAL)")
-    now = time.time()
-    conn.executemany(
-        "INSERT INTO search_cache VALUES(?,?)",
-        [("expired", now - 3600), ("live", now + 3600), ("forever", None)],
-    )
-    migrations._v17(conn)
-    assert [r[0] for r in conn.execute("SELECT analysis_key FROM visualizer_analysis")] == ["new"]
-    assert {r[0] for r in conn.execute("SELECT cache_key FROM search_cache")} == {"live", "forever"}
-    assert any(version == 17 and name == "fifteen_hz_visualizer_analysis" for version, name, _fn in migrations.MIGRATIONS)
-    assert [n for v, n, _f in migrations.MIGRATIONS if v == 17] == ["fifteen_hz_visualizer_analysis"]
-    conn.close()
 
 
 def test_youtube_stream_prune_removes_only_files_older_than_seven_days(tmp_path):

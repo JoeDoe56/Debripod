@@ -9,7 +9,7 @@ from typing import Iterator
 
 from ..data_dir import DATABASE_NAME, data_dir
 from .backups import create_backup, restore_backup, storage_report, validate_backup
-from .migrations import migrate
+from .migrations import check_supported, migrate
 
 _DB_LOCK = threading.RLock()
 _MAINTENANCE = threading.Condition(_DB_LOCK)
@@ -142,7 +142,8 @@ def database_storage_report() -> dict[str, object]:
 
 
 def restore_database_backup(source: str) -> dict[str, object]:
-    validate_backup(source)
+    # Checked before anything is replaced: a backup from before 1.0 could not be opened afterwards.
+    check_supported(int(validate_backup(source)["schema_version"]))
     path = database_path()
     with maintenance():
         current = connect()
