@@ -126,6 +126,16 @@ def test_resuming_one_file_of_a_paused_task_leaves_the_rest_paused(fake_youtube)
     assert task.youtube_files[0]["state"] == "paused"
 
 
+def test_pausing_a_finished_file_does_nothing(fake_youtube):
+    task = add("youtube", [file("a", "complete"), file("b", "failed", error="x")], state="error")
+    for file_id in ("a", "b"):
+        manager.task_file_action(task.id, file_id, "pause")
+        manager.task_file_action(task.id, file_id, "resume")
+    manager.task_file_action(task.id, "a", "cancel")
+    assert [f["state"] for f in task.youtube_files] == ["complete", "failed"]
+    assert fake_youtube == []
+
+
 def test_canceling_a_paused_task_without_worker_finishes_it():
     task = add("youtube", [file("a", "paused", paused=True)], state="paused")
     manager.cancel_task(task.id)

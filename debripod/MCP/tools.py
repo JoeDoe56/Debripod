@@ -304,9 +304,10 @@ class Tools:
 
     @staticmethod
     def _task_row(task: Any) -> dict[str, Any]:
+        from ..Tasks.manager import task_percent
         state = "paused" if getattr(task, "paused", False) and task.state not in FINISHED else task.state
         return compact({"id": task.id[:12], "title": task.title, "source": "torrents" if task.source == "debrid" else task.source, "state": state,
-                        "percent": 100 if state == "done" else _percent(task.overall_done, task.overall_total),
+                        "percent": task_percent(task),
                         "size": size_label(task.overall_total), "message": str(task.message or "")[:160]})
 
     async def downloads(self, args: dict) -> dict[str, Any]:

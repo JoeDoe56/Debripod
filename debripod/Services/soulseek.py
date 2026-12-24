@@ -789,6 +789,12 @@ def _slsk_normalize_state(raw_state: str, paused: bool, canceled: bool, done: in
 
 
 
+def _slsk_state_token(tr: Any) -> str:
+    """The state of a transfer; aioslsk keeps it as an enum in ``state.VALUE``."""
+    state = getattr(tr, "state", "")
+    return _slsk_clean_state_token(getattr(state, "VALUE", state))
+
+
 def _slsk_extract_transfer_progress(tr: Any) -> Tuple[int, int, float, str]:
     """Best-effort extraction of (done_bytes, total_bytes, speed_bps, state_str) from aioslsk transfer objects."""
     done = 0
@@ -798,20 +804,7 @@ def _slsk_extract_transfer_progress(tr: Any) -> Tuple[int, int, float, str]:
     if tr is None:
         return done, total, speed, state
 
-    # state
-    try:
-        st = getattr(tr, "state", "")
-        if hasattr(st, "name"):
-            state = str(getattr(st, "name", "")).lower()
-        else:
-            s = str(st or "")
-            if "." in s:
-                s = s.split(".")[-1]
-            state = s.lower()
-    except Exception:
-        state = ""
-
-    state = _slsk_clean_state_token(state) if state else ""
+    state = _slsk_state_token(tr)
 
     # total
     for attr in ("filesize", "file_size", "size", "total", "total_bytes", "bytes_total", "expected_size"):
@@ -872,7 +865,7 @@ def _slsk_extract_transfer_progress(tr: Any) -> Tuple[int, int, float, str]:
 def _slsk_extract_transfer_error(tr: Any) -> str:
     if tr is None:
         return ""
-    for attr in ("error", "exception", "reason", "failure_reason", "last_error", "message"):
+    for attr in ("fail_reason", "error", "exception", "reason", "failure_reason", "last_error", "message"):
         try:
             v = getattr(tr, attr, None)
             if v:
@@ -907,15 +900,7 @@ def _slsk_transfer_is_paused(tr: Any) -> bool:
                 return v
         except Exception:
             continue
-    # state string sometimes includes paused
-    try:
-        st = getattr(tr, "state", "")
-        s = str(getattr(st, "name", st) or "").lower()
-        if "pause" in s:
-            return True
-    except Exception:
-        pass
-    return False
+    return "pause" in _slsk_state_token(tr)
 
 
 def _slsk_as_mapping(x: Any) -> Optional[Dict[str, Any]]:
@@ -2366,34 +2351,25 @@ class SoulseekService:
             pass
         return False
 
-    async def _resume_transfer(self, tr) -> bool:
-        if not self._client or tr is None:
+    async def _resume_transfer(self, tr, user: str, entry: Dict[str, Any]) -> bool:
+        """Continue a paused transfer, or request the file if the client has none."""
+        tm = getattr(self._client, "transfers", None) if self._client else None
+        if tm is None:
             return False
         try:
-            tm = getattr(self._client, "transfers", None)
-            if tm is not None and hasattr(tm, "resume"):
-                res = tm.resume(tr)
-                if asyncio.iscoroutine(res):
-                    await res
+            if tr is None:
+                if str(entry.get("state") or "").lower() != "queued":
+                    return False
+                await tm.download(user, str(entry.get("remote_path") or ""))
                 return True
+            # aioslsk has no resume: queue() continues a paused transfer, but
+            # would download a finished one again.
+            if not _slsk_transfer_is_paused(tr):
+                return False
+            await tm.queue(tr)
+            return True
         except Exception:
-            pass
-        try:
-            tm_old = getattr(self._client, "transfer_manager", None)
-            if tm_old is not None and hasattr(tm_old, "resume"):
-                res = tm_old.resume(tr)
-                if asyncio.iscoroutine(res):
-                    await res
-                return True
-        except Exception:
-            pass
-        try:
-            if hasattr(tr, "paused"):
-                setattr(tr, "paused", False)
-                return True
-        except Exception:
-            pass
-        return False
+            return False
 
     async def _pause_task_coro(self, task_id: str) -> None:
         t = get_task(task_id)
@@ -2431,7 +2407,7 @@ class SoulseekService:
             if not user or not rp:
                 continue
             tr = await self._find_transfer(user, rp)
-            await self._resume_transfer(tr)
+            await self._resume_transfer(tr, user, f)
 
     async def _pause_file_coro(self, task_id: str, file_id: str) -> None:
         t = get_task(task_id)
@@ -2462,7 +2438,7 @@ class SoulseekService:
                 return
             _set_file_control(task_id, file_id, paused=False)
             tr = await self._find_transfer(user, rp)
-            await self._resume_transfer(tr)
+            await self._resume_transfer(tr, user, f)
             return
 
     async def _cancel_file_coro(self, task_id: str, file_id: str) -> None:
@@ -2639,11 +2615,6 @@ class SoulseekService:
                     f["speed"] = float(speed)
                     f["done"] = int(done)
 
-                    if tr is not None:
-                        try:
-                            tr_state = getattr(getattr(tr, "state", ""), "name", str(getattr(tr, "state", "")))
-                        except Exception:
-                            tr_state = ""
                     # Prefer transfer-provided numbers when available (filesize/bytes received/speed)
                     tr_done, tr_total, tr_speed, tr_state2 = _slsk_extract_transfer_progress(tr)
                     if tr_total > 0:
@@ -2668,8 +2639,7 @@ class SoulseekService:
                     err = _slsk_extract_transfer_error(tr)
                     if err:
                         f["error"] = str(err)
-                    if paused_ctl or paused_tr:
-                        f["paused"] = True
+                    f["paused"] = paused_ctl or paused_tr
                     if canceled_ctl:
                         f["canceled"] = True
 
@@ -2702,38 +2672,43 @@ class SoulseekService:
                         except Exception:
                             pass
 
-                    if state in {"failed", "incomplete"}:
+                    if state == "failed":
                         any_failed = True
-                    if state not in {"complete"}:
+                    if state not in {"complete", "aborted"}:
                         all_complete = False
-                    if state in {"queued", "downloading", "requesting", "initializing", "connecting"}:
+                    # aioslsk tries an incomplete download again by itself.
+                    if state in {"queued", "downloading", "requesting", "initializing", "connecting", "incomplete"}:
                         any_active = True
                         if not current_file:
                             current_file = rp_norm.split("\\")[-1] if rp_norm else ""
                             current_done = done
                             current_total = total if total > 0 else None
 
-                    overall_done += done
-                    overall_total += total
+                    if state != "aborted":
+                        overall_done += done
+                        overall_total += total
 
                 # Write updates back
                 set_task(t.id, slsk_files=files, overall_done=overall_done, overall_total=(overall_total if overall_total > 0 else None), current_file=current_file, current_done=current_done, current_total=current_total)
 
-                if all_complete and files:
-                    # mark done
+                states = {str(f.get("state") or "") for f in files}
+                if all_complete and "complete" in states and not (t.cancel_event.is_set() and "aborted" in states):
+                    # mark done; files canceled one by one do not hold it back
                     saved = []
                     for f in files:
+                        if f.get("state") != "complete":
+                            continue
                         lp = f.get("local_path") or ""
                         if lp:
                             saved.append(lp)
                     set_task(t.id, state="done", message="Soulseek download complete", downloaded_files=saved, downloads_complete=True)
                 else:
-                    if t.cancel_event.is_set():
+                    if t.cancel_event.is_set() or states == {"aborted"}:
                         # If canceled, consider it canceled once nothing is active
                         if not any_active:
                             set_task(t.id, state="canceled", message="Canceled", downloads_complete=False)
                     else:
-                        any_paused = any(bool(ff.get("paused")) for ff in files)
+                        any_paused = "paused" in states
                         if t.pause_event.is_set() or bool(getattr(t, "paused", False)) or (any_paused and not any_active and not all_complete):
                             set_task(t.id, state="paused", message="Paused")
                         elif any_failed and not any_active:

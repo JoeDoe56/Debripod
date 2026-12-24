@@ -593,7 +593,13 @@ def task_file_action(task_id: str, file_id: str, action: str) -> bool:
         if not t:
             return False
         src = (t.source or "debrid").lower()
+        state = next((_file_state(f) for f in _task_files(t) if first_identifier(f, "file_id", "id") == file_id), "")
 
+    # A finished file has nothing to stop, and resuming it would download it again.
+    if (action in {"pause", "cancel"} and state == "complete") or (
+        action == "pause" and state in _CANCELED_FILE_STATES | {"failed"}
+    ):
+        return True
     if action == "resume":
         _resume_one_file(t, file_id)
     else:
@@ -602,6 +608,10 @@ def task_file_action(task_id: str, file_id: str, action: str) -> bool:
         _update_task_file_entry(task_id, _files_field(src), file_id, **update)
 
     if src == "soulseek":
+        if action == "retry" and t.state in {"done", "error", "canceled"}:
+            # Finished tasks are no longer polled, so the retry would go unseen.
+            t.cancel_event.clear()
+            set_task(task_id, state="downloading", message="Soulseek downloading", downloads_complete=False)
         svc = _soulseek_service_for_task(t)
         if svc:
             try:

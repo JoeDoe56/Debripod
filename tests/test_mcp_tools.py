@@ -80,7 +80,8 @@ def test_search_then_download(tools, monkeypatch):
 
 
 def test_downloads_and_recents_are_short(tools, monkeypatch):
-    files = [{"name": f"{n}.mkv", "state": "complete", "done": 10, "total": 10, "raw": "x" * 5000} for n in range(60)]
+    files = [{"name": f"{n}.mkv", "state": "complete" if n < 30 else "failed", "done": 10 if n < 30 else 0, "total": 10, "raw": "x" * 5000}
+             for n in range(60)]
     task = SimpleNamespace(id="b" * 32, title="Show", source="debrid", state="error", paused=False, created=1.0, overall_done=5, overall_total=10,
                            message="Some files failed", debrid_files=files, slsk_files=[], youtube_files=[])
     monkeypatch.setattr(tools, "_tasks", lambda: [task])
