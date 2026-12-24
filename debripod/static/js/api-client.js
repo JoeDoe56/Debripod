@@ -8,6 +8,8 @@
   const recentTimings = [];
   const MEMORY_TTL_MS = 2000;
   const LIVE_PREFIXES = [
+    // A saved sign-in status would bring back the passkey screen after signing in.
+    "/api/auth",
     "/api/client-state",
     "/api/library/building",
     "/api/playback/state"

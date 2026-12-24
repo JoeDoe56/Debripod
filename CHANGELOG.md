@@ -10,6 +10,11 @@ Commits use Conventional Commits.
 ### Fixed
 - Creating a passkey on a new local install no longer fails with "The operation is insecure". Browsers refuse passkeys on an IP address, so the installers, startup message and guides now give `http://localhost:8083`, and the login page moves from `127.0.0.1` to `localhost` by itself. On any other IP address, DebriPod explains the problem.
 - The system folder and file picker opens on macOS. It uses the Mac's own dialog, so Tkinter isn't needed there.
+- Creating the first passkey opens the app. The passkey screen could come back after the page reloaded, because the browser reused a saved sign-in status.
+- A library folder can be typed as `~/Music`. A path that isn't complete or doesn't exist shows an error instead of being saved and ignored, and Add folder in Settings lets you type a path when the system picker doesn't return one.
+- Settings lists show a change right after it is saved, such as a new library folder.
+- Text inputs no longer have a blue highlight or a box around them. Only the typing cursor shows on the row.
+- First-run setup has one Debrid token row that detects the service, like Settings, instead of a row for each service.
 - The app reports its release number instead of `vdev`.
 - The Python tests pass from a fresh clone and no longer use the system password store.
 

@@ -50,7 +50,7 @@ from .Library.video_parse import duration_text, normalize_show_key, parse_video_
 from .Library.library_db import load_show_aliases, save_show_aliases
 from .Library.search_ranker import infer_query_intent, normalize_search_text
 from .Library.search_cache import SEARCH_CACHE_SCHEMA
-from .Library.roots import path_allowed_for_user, sync_user_roots
+from .Library.roots import clean_library_folders, new_library_folder_problem, path_allowed_for_user, sync_user_roots
 from .Library.index import stop_index_watcher
 from .storage.tasks import save_task_metadata
 from .storage.users import get_user_by_id
@@ -1901,8 +1901,15 @@ async def api_settings_save(request: web.Request):
             return json_response({"ok": False, "error": "Device settings stay in this browser and cannot be saved to the server."}, status=400)
         if key_upper in _OWNER_ONLY_SETTING_KEYS and not server_controls_owner:
             return json_response({"ok": False, "error": "Only the owner can change server endpoint settings."}, status=403)
+        if key_upper == "LIBRARY_FOLDERS":
+            value = clean_library_folders(value)
         if _disallowed_folder_setting(key_upper, value, server_controls_owner):
             return json_response({"ok": False, "error": "That folder is outside the folders the owner allows for users."}, status=403)
+        if key_upper == "LIBRARY_FOLDERS":
+            current = await asyncio.to_thread(ensure_app_settings, user_id=_settings_scope(request), defaults_overrides=_default_app_overrides())
+            problem = await asyncio.to_thread(new_library_folder_problem, value, current.get("LIBRARY_FOLDERS"))
+            if problem:
+                return json_response({"ok": False, "error": problem}, status=400)
         if key_upper not in APP_SETTING_KEYS:
             continue
         if key_upper in SERVER_SETTING_KEYS:
