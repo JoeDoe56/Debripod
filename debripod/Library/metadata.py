@@ -4,7 +4,6 @@ import os
 import math
 import json
 import subprocess
-import struct
 import sys
 import threading
 import zlib

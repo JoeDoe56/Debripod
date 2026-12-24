@@ -6,7 +6,6 @@ import threading
 import time
 from collections import deque
 
-from aiohttp import web
 
 from ..auth import require_owner
 from ..event_log import CATEGORIES, HUB, emit, style_payload

@@ -14,7 +14,7 @@ from ..runtime_route_state import *
 from ..storage.tasks import save_task_metadata
 from ..Services.debrid import get_active_provider
 from ..Library.roots import path_allowed_for_user
-from ..auth import UserContext, current_user
+from ..auth import UserContext
 from ..storage import users as user_repository
 from ..user_runtime import UserRuntime
 from ..event_log import emit as _emit_event

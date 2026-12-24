@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import re
 import base64
-import zlib
 import secrets
 import time
 import asyncio
@@ -21,7 +20,6 @@ from . import runtime_downloads as downloads_module
 from . import runtime_route_state as route_state_module
 from . import runtime_state as state_module
 from .Services import lastfm as lastfm_module
-from .Services import soulseek as soulseek_module
 from .Services import youtube as youtube_module
 from .Services.youtube import ytdlp_comments, ytdlp_inspect
 from .Services.ytdlp_runner import run_flat_entries_async
@@ -39,17 +37,17 @@ from .Services.safe_outbound import UnsafeOutboundUrl, request_public_url, valid
 from .Library import tvmaze as tvmaze_module
 from .Library.row_metadata import enrich_browsing_payload
 from .Library.tvmaze import normalized_episode_information
-from .factory import AppServices, SERVICES_KEY, json_response, security_headers_middleware, session_for, session_middleware
+from .factory import AppServices, SERVICES_KEY, json_response, security_headers_middleware, session_middleware
 from .auth import _csrf_token, auth_middleware, current_user, is_owner, register_auth_routes
 from .Routes.notifications import register_notification_routes
 from .Routes.lyrics import register_lyrics_routes
-from .config import ensure_startup_security_config, load_default_app_config_overrides, save_config, save_default_app_config_overrides
+from .config import ensure_startup_security_config, load_default_app_config_overrides, save_config
 from .Library.library_db import clear_search_history, load_folder_entries, load_palette, load_palette_for_media, load_search_history, load_visualizer_analysis_for_media, record_search_history_row, save_folder_entries, save_palette
 from .Library.index import build_index_for_root, queue_audio_analysis_warm, set_index_cache
 from .Library.metadata import art_identity_for_media, file_meta_cached, load_visualizer_art, warm_visualizer_art
 from .Library.video_parse import duration_text, normalize_show_key, parse_video_filename, show_keys_close
 from .Library.library_db import load_show_aliases, save_show_aliases
-from .Library.search_ranker import infer_query_intent, normalize_search_text, rank_combined_results, source_priority_for_intent
+from .Library.search_ranker import infer_query_intent, normalize_search_text
 from .Library.search_cache import SEARCH_CACHE_SCHEMA
 from .Library.roots import path_allowed_for_user, sync_user_roots
 from .Library.index import stop_index_watcher
@@ -64,7 +62,7 @@ from .Tasks.manager import task_belongs_to_user
 from .user_runtime import USER_RUNTIME_KEY, UserRuntime, UserRuntimeRegistry, user_runtime_for
 from .runtime_state import *
 from .runtime_downloads import *
-from .settings import APP_SETTING_KEYS, DEFAULT_APP_SETTINGS, DEFAULT_UI_SETTINGS, DEVICE_SETTING_KEYS, SECRET_SETTING_KEYS, SERVER_SETTING_KEYS, SETTING_DESCRIPTORS, default_app_settings, executable_status, ensure_app_settings, masked_settings, migrate_owner_server_settings, migrate_user_secrets, pick_system_path, save_app_settings, save_server_settings, settings_fingerprint
+from .settings import APP_SETTING_KEYS, DEFAULT_UI_SETTINGS, DEVICE_SETTING_KEYS, SECRET_SETTING_KEYS, SERVER_SETTING_KEYS, SETTING_DESCRIPTORS, executable_status, ensure_app_settings, masked_settings, migrate_owner_server_settings, migrate_user_secrets, pick_system_path, save_app_settings, save_server_settings, settings_fingerprint
 from .settings import adopt_global_secrets_for_owner, load_server_settings, retire_user_lastfm_credentials
 from .playback.state import load_playback_runtime, set_media_watched
 from .playback import hls as hls_play

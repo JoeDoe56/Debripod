@@ -11,7 +11,7 @@ from typing import Any, Iterable, List
 
 from ...media_types import AUDIO_EXTS, VIDEO_EXTS
 from ..http import HttpClient
-from .base import DebridAuthError, DebridProviderBase, DebridProviderError, request_text
+from .base import DebridProviderBase, DebridProviderError, request_text
 from .models import DebridFile, DebridPreview, DebridResolvedLink
 from .identifiers import first_identifier, normalize_identifier, normalize_identifier_list
 

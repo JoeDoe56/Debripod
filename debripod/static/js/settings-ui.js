@@ -962,7 +962,7 @@
     if(view){
       view._fileStatus = msg ? String(msg) : "";
       view._fileStatusTone = tone ? String(tone) : "";
-      const target = (view._searchResult || view._slsk || view._slskbrowse || null);
+      const target = (view._searchResult || view._slskbrowse || null);
       if(target && typeof target.buildItems === "function"){
         try{ libSearchRebuildFilesList(target.buildItems()); }catch(e){}
       }
@@ -1362,7 +1362,7 @@ function searchDownloadTouched(target){
 
 function searchDownloadTarget(){
   const view = state.current || {};
-  const target = view._searchResult || view._slsk || view._slskbrowse;
+  const target = view._searchResult || view._slskbrowse;
   return target && typeof target.buildItems === "function" ? target : null;
 }
 
@@ -2056,55 +2056,6 @@ async function libDoSearch(engine, q){
         [["sampleFps", "Video ambient sample FPS", 1, 30, true], ["brightness", "Video ambient brightness", 0, 2], ["saturation", "Video ambient saturation", 0, 2], ["audioEnergyBrightness", "Video ambient audio brightness", 0, 2], ["smoothing", "Video ambient smoothing", 0, 0.99]].forEach((entry)=>{
           items.push({kind:"libui_action", label:entry[1], action:"set_video_ambient:" + entry[0], pills:[entry[4] ? String(Math.round(Number(ambient[entry[0]] || 0))) + " FPS" : String(Math.round(Number(ambient[entry[0]] || 0) * 100)) + "%"], forceTwoLine:true, settingRow:true});
         });
-        resetList(items);
-      }
-    }, push);
-  }
-
-  async function viewPerformancePanel(push){
-    showNowPlaying(false);
-    await setView({
-      kind:"performance",
-      label:"Performance",
-      load: async function(){
-        libControlsHide();
-        const items = [];
-        let backend = null;
-        try{ backend = await apiGet("/api/performance", {networkOnly:true, skipMirror:true}); }catch(e){ backend = null; }
-        const schedulerStats = (window.DebriPod && DebriPod.frameScheduler && DebriPod.frameScheduler.stats) ? DebriPod.frameScheduler.stats() : {};
-        items.push({kind:"info", label:"FPS", pills:[String(Math.round(Number(schedulerStats.fps || 0))), "long " + String(Number(schedulerStats.longFrames || 0))]});
-        const glassStats = (window.DebriPod && DebriPod.glass && DebriPod.glass.stats) ? DebriPod.glass.stats() : null;
-        if(glassStats){
-          items.push({kind:"info", label:"Glass", pills:[String(glassStats.tier || ""), "scale " + Number(glassStats.renderScale || 0).toFixed(2), String(glassStats.lenses || 0) + " lenses"]});
-          items.push({kind:"info", label:"Glass frames", pills:[String(glassStats.renders || 0) + " drawn", String(glassStats.prepares || 0) + " backdrops", String(glassStats.copies || 0) + " copies"]});
-        }
-        const rows = (window.DebriPod && DebriPod.listDiagnostics && DebriPod.listDiagnostics.rows) ? DebriPod.listDiagnostics.rows() : {visible:0,total:(state.items || []).length};
-        items.push({kind:"info", label:"Rows", pills:[String(rows.visible || 0) + " visible", String(rows.total || 0) + " total"]});
-        const sync = (window.DebriPod && DebriPod.clientSync && DebriPod.clientSync.getStateSummary) ? DebriPod.clientSync.getStateSummary() : null;
-        const versions = (backend && backend.library_versions) || (sync && sync.library_versions) || {};
-        Object.keys(versions).forEach((rootId)=>{
-          items.push({kind:"info", label:"Library root " + rootId, pills:["v" + String(versions[rootId] || 0)]});
-        });
-        if(sync) items.push({kind:"info", label:"Last sync", pills:[sync.server_version ? String(new Date(Number(sync.server_version) * 1000).toLocaleTimeString()) : "Unknown"]});
-        const indexing = (backend && backend.indexing) || {};
-        items.push({kind:"info", label:"Indexing", pills:[indexing.any_building ? "building" : "idle"]});
-        const services = (backend && backend.services) || {};
-        Object.keys(services).forEach((name)=>{
-          const svc = services[name] || {};
-          const pills = [svc.connected ? "connected" : (svc.configured ? "configured" : (svc.status || "not configured"))];
-          if(svc.error) pills.push({text:String(svc.error), tone:"warn"});
-          items.push({kind:"info", label:"Service " + name, pills:pills});
-        });
-        const clientTimings = (window.DebriPod && DebriPod.apiClient && DebriPod.apiClient.recentTimings) ? DebriPod.apiClient.recentTimings().slice(-8).reverse() : [];
-        clientTimings.forEach((t)=>{
-          items.push({kind:"info", label:String(t.method || "GET") + " " + String(t.url || ""), pills:[String(Math.round(Number(t.ms || 0))) + " ms", String(t.status || "")]});
-        });
-        const serverTimings = (backend && Array.isArray(backend.api_timings)) ? backend.api_timings.slice(-8).reverse() : [];
-        serverTimings.forEach((t)=>{
-          items.push({kind:"info", label:"Server " + String(t.path || ""), pills:[String(t.ms || 0) + " ms", String(t.status || "")]});
-        });
-        const version = (backend && backend.version) || APP_INFO || {};
-        items.push({kind:"info", label:"Version", pills:[String(version.display || version.display_version || "vdev"), String(version.source || ""), String(version.short_commit || ""), version.dirty ? {text:"dirty", tone:"warn"} : "clean"]});
         resetList(items);
       }
     }, push);

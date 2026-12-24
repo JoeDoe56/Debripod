@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
-from ..playback.probe import run_cmd
 
 
 _ytdlp_cmd_provider: Callable[[], str] = lambda: "yt-dlp"

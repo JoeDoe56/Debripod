@@ -3,7 +3,6 @@ from __future__ import annotations
 import html
 import re
 import xml.etree.ElementTree as ET
-from typing import Any
 
 from .base import TorrentHit
 from .normalize import infohash, integer, magnet_for_hash

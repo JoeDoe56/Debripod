@@ -5,7 +5,7 @@ import os
 import time
 from typing import Any
 
-from .codec import decode, encode
+from .codec import encode
 from .database import database
 from ..Services.debrid.identifiers import first_identifier, normalize_identifier, normalize_identifier_list
 

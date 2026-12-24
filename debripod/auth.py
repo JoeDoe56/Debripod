@@ -16,7 +16,6 @@ from .factory import SERVICES_KEY, json_response, session_for
 from .settings import ensure_app_settings
 from .event_log import emit as _emit_event
 from .security import client_ip, external_scheme
-from .storage import sessions as session_repository
 from .storage import users as user_repository
 from .storage import login_tokens
 from .storage.account_deletion import delete_user_owned_data

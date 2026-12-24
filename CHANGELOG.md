@@ -5,6 +5,8 @@ Commits use Conventional Commits.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-23
+
 ### Added
 - One-click Last.fm sign-in. Connect Last.fm opens the approval page and finishes by itself, and the same row disconnects. Requests are signed by a signing server, so users no longer need an API key.
 - Glass quality setting (Auto, Superfluid, Glass, Lite, Frost, Solid). Auto adapts render scale and tier to the device. Frost and Solid draw with CSS only, and a lost WebGL context falls back to Frost.

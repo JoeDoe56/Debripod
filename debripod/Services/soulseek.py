@@ -6,7 +6,6 @@ from logging.handlers import RotatingFileHandler
 import math
 import os
 import re
-import shutil
 import threading
 import time
 import uuid
@@ -14,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..media_types import AUDIO_EXTS, VIDEO_EXTS
 from ..paths import cache_dir
-from ..utils import sanitize_filename, sanitize_folder_name
+from ..utils import sanitize_filename
 
 SOULSEEK_DOWNLOAD_DIR = ""
 SOULSEEK_SEARCH_IDLE_STOP_SEC = 0.0
@@ -2161,7 +2160,6 @@ class SoulseekService:
     async def _enqueue_coro(self, task_id: str, username: str, remote_paths: List[str]) -> None:
         if not self._client:
             raise RuntimeError("Soulseek client not started")
-        from aioslsk.transfer.model import TransferDirection
 
         user = (username or "").strip()
         paths = [p for p in (remote_paths or []) if (p or "").strip()]

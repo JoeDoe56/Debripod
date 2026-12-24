@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import os
-import threading
 import time
 import asyncio
 import aiohttp
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 from .storage.tasks import save_task_metadata
 from .Tasks.manager import claim_worker, recompute_task_progress, release_worker

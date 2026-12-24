@@ -1868,26 +1868,14 @@ if(it.kind === "libsearch_history_action"){
           return;
         }
       }
-      if(it.action === "slsk_browse_user" && view._slsk){
-        view._slsk.loadingBrowse = true;
-        libSearchRebuildFilesList(view._slsk.buildItems());
-        try{
-          await viewLibSearchSlskBrowse(true, view._slsk.user || "", view._slsk.directory || "");
-        }catch(e){
-          view._slsk.loadingBrowse = false;
-          libSearchRebuildFilesList(view._slsk.buildItems());
-          throw e;
-        }
-        return;
-      }
       if(it.action === "slsk_browse_up" && view._slskbrowse){
         view._slskbrowse.current_dir = slskBrowseParentPath(view._slskbrowse.current_dir || "");
         view._slskbrowse.selected_path = "";
         libSearchRebuildFilesList(view._slskbrowse.buildItems());
         return;
       }
-      if(it.action === "slsk_selectall" && (view._slsk || view._slskbrowse)){
-        const target = view._slsk || view._slskbrowse;
+      if(it.action === "slsk_selectall" && view._slskbrowse){
+        const target = view._slskbrowse;
         searchDownloadTouched(target);
         const visible = (state.items || []).filter(x=>x && x.kind === "libsearch_file");
         let anyUnsel = false;
@@ -1912,15 +1900,15 @@ if(it.kind === "libsearch_history_action"){
         libSearchRebuildFilesList(target.buildItems());
         return;
       }
-      if(it.action === "slsk_clear" && (view._slsk || view._slskbrowse)){
-        const target = view._slsk || view._slskbrowse;
+      if(it.action === "slsk_clear" && view._slskbrowse){
+        const target = view._slskbrowse;
         target.selected = new Map();
         searchDownloadTouched(target);
         libSearchRebuildFilesList(target.buildItems());
         return;
       }
-      if(it.action === "slsk_download" && (view._slsk || view._slskbrowse)){
-        const target = view._slsk || view._slskbrowse;
+      if(it.action === "slsk_download" && view._slskbrowse){
+        const target = view._slskbrowse;
         if(!target.selected || target.selected.size === 0){
           libSetFileStatus("Select files", "warn");
           return;
@@ -1929,7 +1917,7 @@ if(it.kind === "libsearch_history_action"){
         const request = searchDownloadBegin(target);
         try{
           const sel = Array.from(target.selected.values()).map(x=>({remote_path: x.remote_path, size: x.size || 0}));
-          const dirPath = String((target.directory || target.current_dir) || "");
+          const dirPath = String(target.current_dir || "");
           const dirBase = dirPath.split("\\").filter(Boolean).slice(-1)[0] || "";
           const title = "Soulseek: " + (target.user || "") + " " + dirBase;
           const res = await apiPost("/api/soulseek/enqueue", {user: target.user || "", directory: dirPath, title: title, files: sel});
@@ -1955,8 +1943,6 @@ if(it.kind === "libsearch_history_action"){
         const view = state.current || {};
         if(view._searchResult && typeof view._searchResult.buildItems === "function"){
           libSearchRebuildFilesList(view._searchResult.buildItems());
-        }else if(view._slsk && typeof view._slsk.buildItems === "function"){
-          libSearchRebuildFilesList(view._slsk.buildItems());
         }else if(view._slskbrowse && typeof view._slskbrowse.buildItems === "function"){
           libSearchRebuildFilesList(view._slskbrowse.buildItems());
         }else{
