@@ -522,7 +522,11 @@
     // A new key press (not auto-repeat) ends a pending Shift hold; a chord key decides below.
     if(!ev.repeat) cancelKeyboardHold();
     const binding = keyboardChord ? keyboardChord.keydown(ev.key, keyFlags) : (api && api.resolveKeyboardBinding ? api.resolveKeyboardBinding(ev.key, keyFlags) : null);
-    if(!binding) return;
+    if(!binding){
+      // A held Space repeats without a binding. Block it, or a focused video toggles itself (m23601).
+      if(ev.key === " " && !ev.ctrlKey && !ev.altKey && !ev.metaKey) ev.preventDefault();
+      return;
+    }
     ev.preventDefault();
     // Shift + direction starts a chord; its hold runs after 320 ms unless a chord key arrives first.
     if(binding.type === "chord_start"){ startKeyboardHold(binding.control); return; }
@@ -537,6 +541,15 @@
     if(control === "scroll_forward" || control === "scroll_back") queueSelectionStep(control, binding.steps).catch(()=>{});
     else dispatchControl("keyboard", control).catch(()=>{});
   });
+
+  // A focused video's own controls toggle it when Space is released (m23601). They act before the
+  // event bubbles up to window, so this has to run in the capture phase.
+  window.addEventListener("keyup", (ev)=>{
+    if(ev.key !== " " || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+    const tgt = ev.target;
+    if(keyboardInputTarget(tgt) || (tgt && tgt.closest && tgt.closest(".npLyrics"))) return;
+    ev.preventDefault();
+  }, {capture:true, passive:false});
 
   window.addEventListener("keyup", (ev)=>{
     if(ev.key === "q" || ev.key === "Q" || ev.key === "e" || ev.key === "E") cancelSelectionStepQueue();

@@ -33,6 +33,13 @@ test("Shift+S opens action mode; repeats and modified keys are ignored", () => {
   assert.equal(resolveKeyboardBinding("d", {meta: true}), null);
 });
 
+test("a held Space never repeats play/pause, with or without Shift", () => {
+  assert.equal(resolveKeyboardBinding(" ", {shift: true, repeat: true}), null);
+  // Shift released before Space: the remaining repeats are plain Space.
+  assert.equal(resolveKeyboardBinding(" ", {repeat: true}), null);
+  assert.deepEqual(resolveKeyboardBinding("e", {repeat: true}), {type: "tap", control: "scroll_forward"});
+});
+
 test("while action mode is open, Shift+W/A/D/Space pick and Escape cancels", () => {
   assert.deepEqual(resolveKeyboardBinding("W", {shift: true, actionOpen: true}), {type: "action_pick", position: "top"});
   assert.deepEqual(resolveKeyboardBinding(" ", {shift: true, actionOpen: true}), {type: "action_pick", position: "bottom"});

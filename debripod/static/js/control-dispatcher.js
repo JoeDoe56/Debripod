@@ -106,6 +106,8 @@
     if(lower === "c" && !f.shift) return f.repeat ? null : {type: "toggle", name: "pills"};
     const control = ownValue(PLAIN_TAP_KEYS, k);
     if(!control) return null;
+    // Play/pause runs once per press, also when Shift is released before Space.
+    if(control === "bottom" && f.repeat) return null;
     if(f.shift && (control === "scroll_forward" || control === "scroll_back")) return {type: "tap", control, steps: SHIFT_STEP_MULTIPLIER};
     return {type: "tap", control};
   }

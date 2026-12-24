@@ -326,12 +326,8 @@ function updateWheelLabels(){
       }
       setWheelLabel(lRev, "back15", false, {seekMode:true});
       setWheelLabel(lFwd, "forward15", false, {seekMode:true});
-      if(isVideoActive()){
-        const m = wheelMedia();
-        setWheelLabel(lPlay, (m && m.paused) ? "play" : "pause", !(m && m.paused), {seekMode:true});
-      }else{
-        setWheelLabel(lPlay, "shuffle", !!state.shuffleEnabled, {seekMode:true});
-      }
+      // Shuffle is one setting for music and shows (m23631), so both get its button here.
+      setWheelLabel(lPlay, "shuffle", !!state.shuffleEnabled, {seekMode:true});
     }else{
       setWheelLabel(lMenu, "menu");
       setWheelLabel(lRev, "prev");
