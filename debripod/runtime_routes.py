@@ -35,7 +35,8 @@ from .Services.search.runtime import build_search_runtime
 from .Services.link_intake import classify_link_input
 from .Services.safe_outbound import UnsafeOutboundUrl, request_public_url, validate_public_http_url, validate_ytdlp_target
 from .Library import tvmaze as tvmaze_module
-from .Library.row_metadata import enrich_browsing_payload
+from .Library.playlists import get_index as playlist_index, playlist_totals, playlists_overview
+from .Library.row_metadata import enrich_browsing_payload, video_totals
 from .Library.tvmaze import normalized_episode_information
 from .factory import AppServices, SERVICES_KEY, json_response, security_headers_middleware, session_middleware
 from .auth import _csrf_token, auth_middleware, current_user, is_owner, register_auth_routes
@@ -2746,15 +2747,18 @@ async def api_library_metadata(request: web.Request):
         items = []
         if aggregate:
             for root in root_objects(_current_user_id(request)):
-                for item in scan_root_playlists(str(root.get("path") or "")):
+                root_path = str(root.get("path") or "")
+                root_data = playlist_index(str(root.get("id") or ""))
+                for item in scan_root_playlists(root_path):
                     if isinstance(item, dict):
-                        row = dict(item)
+                        row = {**item, **playlist_totals(root_path, item, root_data, is_loved=lastfm.is_loved)}
                         row["root_id"] = str(root.get("id") or "")
                         row["sub_label"] = str(root.get("name") or "")
                         row["forceTwoLine"] = True
                         items.append(row)
         else:
-            items = scan_root_playlists(root_abs)
+            root_data = playlist_index(root_id)
+            items = [{**item, **playlist_totals(root_abs, item, root_data, is_loved=lastfm.is_loved)} for item in scan_root_playlists(root_abs)]
         if not items:
             items = [{"kind": "info", "label": "No playlists found"}]
         return json_response({"items": items, "version": (sum(_request_library_versions(request).values()) if aggregate else library_root_version(root_id)), "stale": False})
@@ -2788,6 +2792,11 @@ async def api_library_metadata(request: web.Request):
     else:
         data = await asyncio.to_thread(_ensure_and_get_index, root_id, root_abs, mode)
         building = bool(index_building_status()[1].get(root_id))
+    async def with_playlists_overview(categories: list[dict]) -> list[dict]:
+        paths = [str(root.get("path") or "") for root in root_objects(_current_user_id(request))] if aggregate else [root_abs]
+        overview = await asyncio.to_thread(playlists_overview, paths)
+        return [{**row, **overview} if row["key"] == "playlists" else row for row in categories]
+
     if data is None:
         if level == "top":
             cats = [
@@ -2801,7 +2810,7 @@ async def api_library_metadata(request: web.Request):
                 {"key": "videos", "label": "Videos"},
                 {"key": "folders", "label": "Folders"},
             ]
-            return json_response({"categories": cats, "building": True, "version": 0, "stale": True})
+            return json_response({"categories": await with_playlists_overview(cats), "building": True, "version": 0, "stale": True})
         return json_response({"items": [{"kind": "info", "label": "Indexing media files..."}], "building": True, "version": 0, "stale": True})
 
     tracks = data.get("tracks") or []
@@ -2894,7 +2903,7 @@ async def api_library_metadata(request: web.Request):
             {"key": "videos", "label": "Videos"},
             {"key": "folders", "label": "Folders"},
         ]
-        return metadata_response({"categories": cats, **response_meta})
+        return metadata_response({"categories": await with_playlists_overview(cats), **response_meta})
 
     if level == "artists":
         items = facet_items("artists", "No artist tags found")
@@ -3123,6 +3132,8 @@ async def api_library_metadata(request: web.Request):
             items.append({
                 "kind": "show", "label": str(show.get("label") or "Show"), "show_key": str(show.get("show_key") or ""),
                 "episode_count": count, "completion_percent": percent, "pills": [f"{count} episode" + ("" if count == 1 else "s"), f"{percent}%"],
+                "season_count": len({int((item.get("parse") or {}).get("season") or 0) for item in episodes} - {0}),
+                **video_totals(episodes),
             })
         if not items:
             items = [{"kind": "info", "label": "No shows found"}]
@@ -3142,7 +3153,7 @@ async def api_library_metadata(request: web.Request):
             percent = math.floor(sum(percentages) / len(percentages)) if percentages else 0
             count = len(episodes)
             label = "Specials" if season == 0 else f"Season {season}"
-            items.append({"kind": "show_season", "label": label, "show_key": value, "season": season, "episode_count": count, "completion_percent": percent, "pills": [f"{count} episode" + ("" if count == 1 else "s"), f"{percent}%"]})
+            items.append({"kind": "show_season", "label": label, "show_key": value, "season": season, "episode_count": count, "completion_percent": percent, "pills": [f"{count} episode" + ("" if count == 1 else "s"), f"{percent}%"], **video_totals(episodes)})
         return metadata_response({"items": items or [{"kind": "info", "label": "No seasons found"}], **response_meta})
 
     if level == "show_episodes":

@@ -1023,7 +1023,7 @@
       inset:0;
       z-index:80;
       list-style:none;
-      padding: calc(var(--screenFrame) + var(--dp-selected-pill-edge-room)) var(--screenFrame);
+      padding: var(--screenFrame) var(--screenFrame) calc(var(--screenFrame) + var(--dp-selected-pill-edge-room));
       scroll-padding: calc(var(--screenFrame) + var(--dp-selected-pill-edge-room)) var(--screenFrame);
       margin: 0;
       overflow:auto;

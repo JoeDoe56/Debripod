@@ -46,26 +46,35 @@ function list(current, liveY) {
 const rows = (n, first = 0) => Array.from({length: n}, (_, i) => ({kind: "track", rel: "t" + (i + first)}));
 const LOWEST = HEIGHT - PAD - ROW;
 
-test("a new page moves up only as far as its first four rows need", () => {
-  for (const [count, expected] of [[1, LOWEST], [2, LOWEST - ROW], [4, LOWEST - 3 * ROW], [40, LOWEST - 3 * ROW]]) {
-    const page = list({kind: "metalist"}, LOWEST);
-    page.reset(rows(count));
-    assert.equal(page.rowTop(), expected, count + " rows");
+test("a new page starts at the top, wherever the old selected row was", () => {
+  for (const liveY of [PAD, 120, LOWEST]) {
+    for (const count of [1, 4, 40]) {
+      const page = list({kind: "metalist", entryAnchorY: liveY}, liveY);
+      page.reset(rows(count));
+      assert.deepEqual([page.state.sel, page.state.pageAnchorOffset, page.libList.scrollTop, page.rowTop()],
+        [0, 0, 0, PAD], count + " rows, opened from " + liveY);
+    }
   }
 });
 
-test("a new page opened from the upper half leaves the pill where it is", () => {
-  const page = list({kind: "metalist"}, 120);
-  page.reset(rows(40));
-  assert.equal(page.rowTop(), 120);
-});
-
-test("rows that replace a loading row follow the same rule", () => {
+test("rows that replace a loading row start at the top too", () => {
   const page = list({kind: "metalist"}, LOWEST);
   page.reset([{kind: "loading"}]);
-  assert.equal(page.rowTop(), LOWEST);
+  assert.equal(page.rowTop(), PAD);
   page.reset(rows(12));
-  assert.equal(page.rowTop(), LOWEST - 3 * ROW);
+  assert.equal(page.rowTop(), PAD);
+});
+
+test("a refresh around a row further down keeps that row at its height", () => {
+  const page = list({kind: "metalist", savedSel: 10}, 200);
+  page.reset(rows(40));
+  assert.deepEqual([page.state.sel, page.rowTop()], [10, 200]);
+});
+
+test("a refresh never pushes the rows down to reach the old height", () => {
+  const page = list({kind: "metalist", savedSel: 1}, 300);
+  page.reset(rows(40));
+  assert.deepEqual([page.state.pageAnchorOffset, page.rowTop()], [0, PAD + ROW]);
 });
 
 const left = () => ({

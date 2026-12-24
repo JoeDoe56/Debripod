@@ -1,5 +1,13 @@
   const DEFAULT_AGGREGATE_ROOT = {id:"__all__", name:"Library", mode:"metadata"};
 
+  // The Playlists row also names the playlists inside it in the info panel.
+  function applyPlaylistsOverview(items){
+    const overview = state.rootPlaylistsOverview;
+    if(!overview) return items;
+    (items || []).forEach(item=>{if(item && item.cat === "playlists") Object.assign(item, overview);});
+    return items;
+  }
+
   // Builds the top-level Library rows. counts is a Map of category key -> count
   // (may be empty); counts only feed item.count, shown in the info panel.
   function rootItems(roots, counts, aggregateRoot){
@@ -46,7 +54,7 @@
     const aggregateRoot = state.aggregateRoot || DEFAULT_AGGREGATE_ROOT;
     const drawnEmpty = !(state.roots || []).length;
     // Draw immediately from the roots already known; counts fill in below.
-    resetList(rootItems(state.roots || [], state.rootCategoryCounts || new Map(), aggregateRoot));
+    resetList(applyPlaylistsOverview(rootItems(state.roots || [], state.rootCategoryCounts || new Map(), aggregateRoot)));
     await Promise.allSettled([
       firstLoad ? Promise.resolve() : loadConfig(),
       syncPlaybackFromServer(),
@@ -56,17 +64,20 @@
       if(summaryResult && summaryResult.status === "fulfilled"){
         const summary = summaryResult.value || {};
         state.rootCategoryCounts = new Map((summary.categories || []).map(category=>[category.key,category.count]));
+        const playlists = (summary.categories || []).find(category=>category.key === "playlists");
+        state.rootPlaylistsOverview = playlists ? {smart_count:playlists.smart_count, playlist_names:playlists.playlist_names} : null;
       }
       if(state.current !== state.rootView) return;
       const counts = state.rootCategoryCounts || new Map();
       const nowEmpty = !(state.roots || []).length;
       if(nowEmpty !== drawnEmpty){
-        resetList(rootItems(state.roots || [], counts, aggregateRoot));
+        resetList(applyPlaylistsOverview(rootItems(state.roots || [], counts, aggregateRoot)));
         return;
       }
       (state.items || []).forEach(item=>{
         if(item && item.cat && counts.get(item.cat) != null) item.count = counts.get(item.cat);
       });
+      applyPlaylistsOverview(state.items);
       try{ if(window.DebriPod && DebriPod.rowSystem && DebriPod.rowSystem.updatePanel) DebriPod.rowSystem.updatePanel(); }catch(e){}
     });
     try{ await maybeStartSetupWizard(); }catch(e){}
@@ -1416,6 +1427,18 @@ async function searchDownloadsPollTick(){
   searchDownloadsRefresh();
 }
 
+// Combined speed, in bytes per second, of the files transferring now.
+function taskFilesSpeed(files){
+  let total = 0;
+  for(const f of files || []){
+    const st = String((f && f.state) || "").toLowerCase();
+    if(["complete", "done", "paused", "canceled", "failed", "error"].indexOf(st) >= 0) continue;
+    const speed = Number((f && f.speed) || 0);
+    if(isFinite(speed) && speed > 0) total += speed;
+  }
+  return total;
+}
+
 function libTasksBuildItems(){
   var tasks = Array.isArray(state.libTasks.tasks) ? state.libTasks.tasks : [];
   var items = [];
@@ -1431,7 +1454,10 @@ function libTasksBuildItems(){
     const shown = t.paused && !finished ? "paused" : stLower;
     pills.push(downloadStateLabel(shown));
     if(stLower === "error" && t.message) pills.push(String(t.message));
+    const taskFiles = libTaskFilesForTask(t) || [];
     items.push({kind:"libtask_entry", label:title, task_id:id, pills:pills,
+      panelInfo:{status:downloadStateLabel(shown), source:pills[0], file_count:taskFiles.length, size:Number(t.overall_total || 0),
+        speed:shown === "downloading" ? taskFilesSpeed(taskFiles) : 0},
       downloadProgress:downloadProgressFor(shown, t.overall_percent == null ? null : Number(t.overall_percent))});
   }
   if(tasks.length === 0){
@@ -1518,14 +1544,7 @@ function libTaskBuildItemsForView(view){
     // Soulseek tasks: show the combined speed of the files transferring now.
     // Kept in the label so in-place task updates patch it every poll.
     if(String((t && t.source) || "").toLowerCase() === "soulseek" && taskState === "downloading"){
-      var bps = 0;
-      files.forEach(function(f){
-        var st = String((f && f.state) || "").toLowerCase();
-        if(st === "complete" || st === "done" || st === "paused" || st === "canceled" || st === "failed" || st === "error") return;
-        var s = Number((f && f.speed) || 0);
-        if(isFinite(s) && s > 0) bps += s;
-      });
-      msg += " · " + humanBytes(bps) + "/s";
+      msg += " · " + humanBytes(taskFilesSpeed(files)) + "/s";
     }
     items.push({kind:"info", label: msg});
   }
@@ -1551,6 +1570,7 @@ function libTaskBuildItemsForView(view){
       selectable:true,
       selected:(view && view.selected && fid) ? view.selected.has(fid) : false,
       pills:pills,
+      panelInfo:{status:pills[0], size:total, speed:taskFilesSpeed([f])},
       downloadProgress:progress
     };
     item.onToggle = ()=>{

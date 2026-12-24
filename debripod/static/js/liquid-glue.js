@@ -352,7 +352,7 @@
   // Optical depth. Higher layers refract the glass below them.
   function debripodGlassLayer(el){
     if(!el) return 0;
-    if(el.id === "libListSelectedGlass") return 2;
+    if(el.id === "libListSelectedGlass" || (el.classList && el.classList.contains("libListSelectedGlass"))) return 2;
     if(el.hasAttribute && el.hasAttribute("data-liquid-row-pill")) return el.closest(".ipodItem.sel") ? 3 : 1;
     if(el.classList && (el.classList.contains("wheelCenterGlass") || el.classList.contains("pathPillGlass") || el.classList.contains("infoPillGlass"))) return 1;
     return 0;
@@ -388,7 +388,7 @@
     }else if(key === "selectedRow"){
       options.geometry = "live";
       options.underlay = ()=> (window.DebriPod && window.DebriPod.rowRefraction) || null;
-      options.opacity = ()=> Math.max(0, Math.min(1, Number(listSelectionMotion.currentOpacity) || 0));
+      options.opacity = ()=> Math.max(0, Math.min(1, Number(listSelectionMotion.currentOpacity) || 0)) * libSelectionPageEnter();
     }else if(key === "listPills"){
       options.geometry = "dom";
       options.clip = ()=> document.getElementById("libList");
@@ -412,7 +412,7 @@
       if(el.classList.contains("wheelGlassRing") || el.classList.contains("wheelCenterGlass")) return "wheel";
     }
     if(el && el.id === "libListGlass") return "libraryList";
-    if(el && el.id === "libListSelectedGlass") return "selectedRow";
+    if(el && (el.id === "libListSelectedGlass" || (el.classList && el.classList.contains("libListSelectedGlass")))) return "selectedRow";
     return "pathPill";
   }
 
@@ -929,6 +929,83 @@
     if(refraction) refraction.clear();
     applyLibSelectionForeground();
     markFrameWork({metrics:true, render:true});
+  }
+
+  // m23243: on a page change the selected row fades with its page (the same
+  // curves and timing as sfgl's content replace). A copy of the old glass stays
+  // in place and fades out; the real one fades in on the new page's row.
+  const PAGE_FADE_MS = 325, PAGE_ENTER_DELAY_MS = 165;
+  const PAGE_FADE_OUT = [1, 0.97, 0.9, 0.75, 0.45, 0];
+  const PAGE_FADE_IN = [0, 0.6, 0.85, 0.94, 0.99, 1];
+  const libSelectionPageFade = {enterAt:0, leaving:[], count:0};
+
+  function pageFadeValue(curve, elapsed){
+    const at = Math.max(0, Math.min(1, elapsed / PAGE_FADE_MS)) * (curve.length - 1);
+    const i = Math.min(curve.length - 2, Math.floor(at));
+    return curve[i] + (curve[i + 1] - curve[i]) * (at - i);
+  }
+
+  function libSelectionPageEnter(){
+    if(!libSelectionPageFade.enterAt) return 1;
+    return pageFadeValue(PAGE_FADE_IN, performance.now() - libSelectionPageFade.enterAt);
+  }
+
+  function dropLeavingSelection(ghost){
+    const at = libSelectionPageFade.leaving.indexOf(ghost);
+    if(at < 0) return;
+    libSelectionPageFade.leaving.splice(at, 1);
+    try{
+      const surface = debripodGlassSurface();
+      if(surface) surface.syncGroup(ghost.group, [], null);
+    }catch(e){}
+    ghost.el.remove();
+  }
+
+  function stepLibSelectionPageFade(){
+    const now = performance.now();
+    libSelectionPageFade.leaving.slice().forEach((ghost)=>{
+      if(now - ghost.startedAt >= PAGE_FADE_MS) dropLeavingSelection(ghost);
+    });
+    if(libSelectionPageFade.enterAt && now - libSelectionPageFade.enterAt >= PAGE_FADE_MS) libSelectionPageFade.enterAt = 0;
+    markFrameWork({render:true});
+    if(libSelectionPageFade.enterAt || libSelectionPageFade.leaving.length) scheduleLibSelectionPageFade();
+  }
+
+  function scheduleLibSelectionPageFade(){
+    const scheduler = frameScheduler();
+    if(scheduler && scheduler.request){
+      scheduler.request("lib-selection-page-fade", stepLibSelectionPageFade);
+      scheduler.mark({render:true, keepAlive:true});
+    }else{
+      requestAnimationFrame(stepLibSelectionPageFade);
+    }
+  }
+
+  // Returns a function that ends the fade at once, for a swap that did not animate.
+  function fadeOutLibSelectionVisual(){
+    const el = document.getElementById("libListSelectedGlass");
+    const surface = debripodGlassSurface();
+    const from = listSelectionMotion.suppressed ? 0 : Math.max(0, Math.min(1, listSelectionMotion.currentOpacity || 0)) * libSelectionPageEnter();
+    let ghost = null;
+    if(el && surface && from > 0.02 && el.classList.contains("isVisible")){
+      const copy = el.cloneNode(false);
+      copy.removeAttribute("id");
+      el.after(copy);
+      ghost = {el:copy, group:"selectedRowLeaving" + (++libSelectionPageFade.count), startedAt:performance.now()};
+      const options = glassLensOptions("selectedRow");
+      delete options.underlay;
+      options.opacity = ()=> from * pageFadeValue(PAGE_FADE_OUT, performance.now() - ghost.startedAt);
+      libSelectionPageFade.leaving.push(ghost);
+      surface.syncGroup(ghost.group, [copy], options);
+    }
+    suspendLibSelectionVisual();
+    libSelectionPageFade.enterAt = performance.now() + PAGE_ENTER_DELAY_MS;
+    scheduleLibSelectionPageFade();
+    return ()=>{
+      libSelectionPageFade.enterAt = 0;
+      if(ghost) dropLeavingSelection(ghost);
+      markFrameWork({render:true});
+    };
   }
 
   function noteLibSelectionInput(now){

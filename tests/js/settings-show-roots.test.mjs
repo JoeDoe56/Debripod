@@ -29,6 +29,7 @@ function makeContext({roots, loadConfig, sync, summary, updates}) {
   vm.createContext(context);
   const code = [
     'const DEFAULT_AGGREGATE_ROOT = {id:"__all__", name:"Library", mode:"metadata"};',
+    functionSource(settings, "applyPlaylistsOverview"),
     functionSource(settings, "rootItems"),
     functionSource(settings, "showRoots"),
     "this.showRoots = showRoots;",
@@ -45,7 +46,7 @@ test("showRoots draws immediately from known roots and fills counts after settle
     roots: [{id: "r1"}],
     loadConfig: async () => ({roots: [{id: "r1"}]}),
     sync: () => syncDone,
-    summary: {categories: [{key: "artists", count: 5}]},
+    summary: {categories: [{key: "artists", count: 5}, {key: "playlists", count: 2, smart_count: 1, playlist_names: ["Mix", "Night"]}]},
     updates,
   });
   const pending = context.showRoots(false);
@@ -56,6 +57,10 @@ test("showRoots draws immediately from known roots and fills counts after settle
   assert.equal(drawn.length, 1, "no redraw when the empty state is unchanged");
   assert.equal(context.state.rootCategoryCounts.get("artists"), 5);
   assert.equal(context.state.items.find(item => item.cat === "artists").count, 5);
+  const playlists = context.state.items.find(item => item.cat === "playlists");
+  assert.equal(playlists.count, 2);
+  assert.equal(playlists.smart_count, 1);
+  assert.deepEqual(playlists.playlist_names, ["Mix", "Night"]);
   assert.deepEqual(updates, ["panel"]);
 });
 

@@ -312,21 +312,56 @@
     return panel;
   }
 
-  // Panel sections, in display order. Each line belongs to one group; the group heading is drawn once per run.
-  const PANEL_GROUP_ORDER = ["Setting","Track","Album","File","Source","Status","Details"];
+  // Groups only decide the order of the lines; no group heading is drawn.
+  const PANEL_GROUP_ORDER = ["Setting","About","Track","Album","Status","File","Source","Details"];
   const PANEL_GROUP_OF = {
-    Track:"Track", Disc:"Track", Episode:"Track", Duration:"Track",
-    Artist:"Album", Album:"Album", "Album artist":"Album", Year:"Album", Genre:"Album", Items:"Album",
-    Quality:"File", Codec:"File", "Audio codec":"File", "Sample rate":"File", "Bit depth":"File", Bitrate:"File", Resolution:"File", Container:"File", "File size":"File", Files:"File", Filename:"File", Playback:"File",
-    Library:"Source", Provider:"Source", Indexer:"Source", Source:"Source", Category:"Source", Availability:"Source", Folders:"Source",
-    Progress:"Status", Task:"Status", Download:"Status", Status:"Status", State:"Status", Speed:"Status", Seeders:"Status", Leechers:"Status"
+    Description:"About", Title:"Track", Published:"Album", Formats:"File",
+    Show:"Track", Episode:"Track", Track:"Track", Disc:"Track", Duration:"Track",
+    Seasons:"Track", Episodes:"Track", Albums:"Track", Songs:"Track", Items:"Track", "Smart playlists":"Track", Includes:"Track", Length:"Track",
+    Artist:"Album", Album:"Album", "Album artist":"Album", Year:"Album", Genre:"Album",
+    Quality:"File", Codec:"File", "Audio codec":"File", "Sample rate":"File", "Bit depth":"File", Bitrate:"File", Resolution:"File", Container:"File", Size:"File", Files:"File", Filename:"File", Playback:"File",
+    Type:"Source", Folder:"Source", Location:"Source", Provider:"Source", Indexer:"Source", Source:"Source", Category:"Source", Availability:"Source", Folders:"Source",
+    Watched:"Status", Progress:"Status", Task:"Status", Download:"Status", Status:"Status", State:"Status", Speed:"Status", Seeders:"Status", Leechers:"Status"
   };
+  // Rows whose pills and second line only repeat facts the panel already lists.
+  const PANEL_COMPLETE_KINDS = new Set(["show","show_season","show_episode","movie","playlist","album","artist","genre","track","metacat","libsearch_result"]);
+
+  // "16h 12m", "42m" or "35s".
+  function lengthText(value){
+    const seconds = Math.round(Number(value));
+    if(!Number.isFinite(seconds) || seconds <= 0) return null;
+    if(seconds < 60) return seconds+"s";
+    const minutes = Math.round(seconds/60);
+    const hours = Math.floor(minutes/60);
+    if(!hours) return minutes+"m";
+    return hours+"h"+(minutes%60 ? " "+(minutes%60)+"m" : "");
+  }
+  // Numbers become KB, MB or GB; text that is already formatted stays as it is.
+  function sizeText(value){
+    if(value === undefined || value === null || value === "") return null;
+    const bytes = Number(value);
+    if(!Number.isFinite(bytes)) return String(value);
+    return bytes > 0 && typeof global.humanBytes === "function" ? global.humanBytes(bytes) : null;
+  }
+  function wordText(value){
+    if(typeof value !== "string") return value;
+    const text = value.trim().replace(/_/g, " ");
+    const names = {youtube:"YouTube", ytdlp:"yt-dlp", "yt-dlp":"yt-dlp"};
+    return names[text.toLowerCase()] || text.charAt(0).toUpperCase()+text.slice(1);
+  }
+  function codecText(value){
+    if(!value) return null;
+    const names = {h264:"H.264", avc:"H.264", hevc:"HEVC", h265:"HEVC", opus:"Opus", vorbis:"Vorbis", eac3:"E-AC-3", ac3:"AC-3", truehd:"TrueHD"};
+    return names[String(value).toLowerCase()] || String(value).toUpperCase();
+  }
+
   const PANEL_MAX_LINES = 10;
 
   // Entries are [label, text, group, current]. Empty values, values that repeat the title or an earlier line are dropped.
   // An item.panel (settings contract) replaces the generic lines with a Setting group.
   function panelEntries(item, current){
-    item = Object.assign({}, item && item.raw || {}, item && item.queueItem || {}, item || {});
+    // panelInfo holds facts meant only for this panel, so they never change how the row is drawn.
+    item = Object.assign({}, item && item.raw || {}, item && item.queueItem || {}, item || {}, item && item.panelInfo || {});
     const seen = new Set();
     const titleKey = String(item.label || item.title || "").trim().toLowerCase();
     if(titleKey) seen.add(titleKey);
@@ -336,7 +371,8 @@
       const text = String(value).trim();
       if(!text) return;
       const key = text.toLowerCase();
-      if(seen.has(key)) return;
+      // Two different facts may share a number, such as 2 seasons and disc 2.
+      if(seen.has(key) && !/^\d+$/.test(key)) return;
       seen.add(key);
       pairs.push([label, text, group, !!isCurrent]);
     };
@@ -348,7 +384,9 @@
     const settingFields = setting && (setting.description || setting.current || (Array.isArray(setting.options) && setting.options.length) || (setting.range && typeof setting.range === "object") || setting.accepts);
     if(settingFields){
       push("Description", setting.description, "Setting");
-      push("Current", setting.current, "Setting");
+      // The option list already marks the current choice.
+      const marked = (Array.isArray(setting.options) ? setting.options : []).some(option=>option && option.current && String(option.label == null ? "" : option.label).trim());
+      if(!marked) push("Current", setting.current, "Setting");
       for(const option of Array.isArray(setting.options) ? setting.options : []){
         const label = option ? String(option.label == null ? "" : option.label).trim() : "";
         if(label) pairs.push(["", (option.current ? "✓ " : "") + label, "Setting", !!option.current]);
@@ -361,57 +399,114 @@
       push("Note", setting.note, "Setting");
       return pairs;
     }
-    add("Artist", item && (item.artist || item.artist_name));
-    add("Album", item && (item.album || item.album_name));
-    add("Year", item && (item.year || item.release_year));
-    const duration = value => {const seconds=Number(value);return Number.isFinite(seconds) ? Math.floor(seconds/60)+":"+String(Math.floor(seconds%60)).padStart(2,"0") : value;};
-    add("Duration", item.duration_text || (item.duration != null ? duration(item.duration) : null));
+    const kind = String(item.kind || "");
+    const isVideo = item.media === "video" || /^(show|show_season|show_episode|movie)$/.test(kind);
+    add("Description", itemDescription(Object.assign({}, item, {sub_label:""})));
+    add("Show", item.show_title);
+    if(item.episode != null && item.episode !== ""){
+      const episode = item.episode+(item.episode_end ? "–"+item.episode_end : "");
+      add("Episode", Number(item.season) > 0 ? "Season "+item.season+", episode "+episode : episode);
+    }else add("Episode", item.episode_number);
+    add("Artist", item.artist || item.artist_name);
+    add("Album", item.album || item.album_name);
+    add("Year", item.year || item.release_year);
+    add("Seasons", item.season_count || null);
+    add("Episodes", item.episode_count);
+    add("Albums", item.album_count);
+    add("Songs", item.track_count);
+    add("Items", item.item_count ?? item.count ?? item.child_count);
+    add("Smart playlists", item.smart_count || null);
+    if(Array.isArray(item.playlist_names) && item.playlist_names.length){
+      const more = Number(item.count || 0)-item.playlist_names.length;
+      add("Includes", item.playlist_names.join(", ")+(more > 0 ? " and "+more+" more" : ""));
+    }
+    const missing = Number(item.unknown_duration_count || 0);
+    const total = lengthText(item.total_duration ?? (kind === "album" ? item.duration : null));
+    add("Length", total && missing ? total+" ("+missing+" of unknown length not counted)" : total);
+    const clock = value => {const seconds=Number(value);if(!Number.isFinite(seconds)) return value;return seconds > 0 ? Math.floor(seconds/60)+":"+String(Math.floor(seconds%60)).padStart(2,"0") : null;};
+    if(kind !== "album") add("Duration", item.duration_text || (item.duration == null ? null : isVideo ? lengthText(item.duration) : clock(item.duration)));
     add("Track", item.track_number ?? item.track_no ?? item.track);
-    add("Episode", item && (item.episode_number || item.episode));
-    add("Quality", item && (item.quality_label || item.quality));
-    add("Codec", item && (item.video_codec || item.codec || item.codec_name));
-    if(item.video_codec) add("Audio codec", item.audio_codec);
-    const sampleRate = item.sample_rate ?? item.sampleRate;
-    add("Sample rate", sampleRate != null ? (Number(sampleRate)/1000).toLocaleString()+" kHz" : null);
-    const bitrate = item.bitrate ?? item.bit_rate;
-    add("Bitrate", bitrate != null ? Math.round(Number(bitrate)>1536?Number(bitrate)/1000:Number(bitrate))+" kb/s" : null);
-    add("Bit depth", (item.bit_depth ?? item.bitDepth) != null ? (item.bit_depth ?? item.bitDepth)+" bit" : null);
-    add("Resolution", item && (item.resolution || item.video_resolution));
-    add("Container", item && (item.container || item.container_format || item.format));
-    add("Source", item && item.source);
-    add("Library", item.root && item.root.name);
-    add("Provider", item && (item.provider || item.service));
-    add("Indexer", item && item.indexer);
-    add("Files", item.file_count ?? item.files_count);
-    add("Items", item.item_count ?? item.track_count ?? item.episode_count ?? item.count ?? item.child_count);
-    const size = item.file_size ?? item.filesize ?? item.size ?? item.total_size;
-    add("File size", size != null ? (typeof global.fmtBytes === "function" ? global.fmtBytes(size) : Number(size).toLocaleString()+" bytes") : null);
-    add("Category", item && item.category);
-    add("Availability", item.availability ?? (item.available != null ? (item.available ? "Available" : "Unavailable") : null));
-    if(item.browser_friendly != null) add("Playback", item.browser_friendly ? "Browser compatible" : "Conversion may be required");
-    const progress = itemProgress(item);
-    add("Progress", item.watch_progress_text || (progress != null ? Math.round(progress*100)+"%" : null));
-    add("Task", item && (item.task_state || item.task_status));
-    add("Download", item && (item.download_state || item.download_status));
-    add("Status", item.status);
-    add("Speed", item.speed);
-    add("Seeders", item.seeders);
-    add("Leechers", item.leechers);
     // Disc 1 of a single-disc album is the default, so only show a disc that says something.
     const disc = item.disc_number ?? item.disc;
     add("Disc", disc != null && String(disc).split("/")[0].trim() !== "1" ? disc : null);
+    const progress = itemProgress(item);
+    const progressText = item.watch_progress_text || (progress != null ? Math.round(progress*100)+"%" : null);
+    if(isVideo) add("Watched", progressText === "0%" ? "Not started" : progressText);
+    else{
+      const download = item.downloadProgress;
+      add("Progress", progressText || (download && download.state === "active" && download.percent != null ? Math.round(download.percent)+"%" : null));
+    }
+    add("Task", wordText(item.task_state || item.task_status));
+    add("Download", wordText(item.download_state || item.download_status));
+    add("Status", wordText(item.status));
+    add("Speed", typeof item.speed === "number" ? (item.speed > 0 ? sizeText(item.speed)+"/s" : null) : item.speed);
+    const isSearchResult = kind === "libsearch_result";
+    const searchSource = isSearchResult ? String(item.source || "").toLowerCase() : "";
+    if(isSearchResult){
+      // The row is named after the user or artist when there is one.
+      add(searchSource === "soulseek" ? "Folder" : "Title", item.title);
+      if(item.duration == null && !item.duration_text) add("Duration", item.length);
+      add("Published", item.published);
+      if(isVideo && Number(item.completion) > 0) add("Watched", Math.round(Number(item.completion))+"%");
+      const formats = new Set((Array.isArray(item.files) ? item.files : []).map(file=>String(file && (file.quality || file.ext) || "").trim()).filter(Boolean));
+      if(!item.quality) add("Formats", Array.from(formats).slice(0, 3).join(", "));
+    }
+    if(!isSearchResult || searchSource === "torrent"){
+      add("Seeders", item.seeders);
+      add("Leechers", item.leechers);
+    }
+    add("Quality", item.quality_label || item.quality);
+    add("Size", sizeText(item.total_size ?? item.file_size ?? item.filesize ?? item.size));
+    add("Codec", codecText(item.video_codec || item.codec || item.codec_name));
+    if(item.video_codec) add("Audio codec", codecText(item.audio_codec));
+    const sampleRate = Number(item.sample_rate ?? item.sampleRate);
+    add("Sample rate", sampleRate > 0 ? (sampleRate/1000).toLocaleString()+" kHz" : null);
+    // Stored in kb/s or in b/s. High resolution audio passes 9,000 kb/s, so only larger numbers are b/s.
+    const bitrate = Number(item.bitrate ?? item.bit_rate);
+    add("Bitrate", bitrate > 0 ? Math.round(bitrate >= 32000 ? bitrate/1000 : bitrate).toLocaleString()+" kb/s" : null);
+    const bitDepth = Number(item.bit_depth ?? item.bitDepth);
+    add("Bit depth", bitDepth > 0 ? bitDepth+" bit" : null);
+    add("Resolution", item.resolution || item.video_resolution);
+    const container = String(item.container || item.container_format || item.format || "");
+    if(!container.includes(",")) add("Container", codecText(container));
+    // In search results and tasks, zero files means the count is not known yet.
+    const fileCount = item.file_count ?? item.files_count;
+    add("Files", isSearchResult || kind === "libtask_entry" ? fileCount || null : fileCount);
+    if(item.browser_friendly === false) add("Playback", "May need converting");
+    const location = item.path || item.rel;
+    if(location && kind !== "album" && (item.media || kind === "track")) add("Filename", String(location).split(/[\\/]/).pop());
     add("Genre", item.genre);
     add("Album artist", item.album_artist);
-    const location = item.path || item.rel;
-    if(location && (item.media || item.kind === "track" || item.kind === "album")) add("Filename", String(location).split(/[\\/]/).pop());
+    if(kind === "playlist"){
+      add("Type", item.smart ? "Smart playlist" : null);
+      add("Folder", item.sub_label);
+    }
+    // "Library" says nothing: it is where every one of these rows comes from.
+    if(String(item.source || "").toLowerCase() !== "library") add("Source", wordText(item.source_label || item.source));
+    if(item.root && item.root.id !== "__all__") add("Folder", item.root.name);
+    if(item.root && /^(root|folder_source)$/.test(kind)) add("Location", item.root.path);
+    add("Provider", item.provider || item.service);
+    add("Indexer", item.indexer);
+    add("Category", item.category);
+    add("Availability", item.availability ?? (item.available === false ? "Unavailable" : null));
+    if(kind === "folder_sources") add("Folders", (stateFor()?.roots || []).length);
     const numeric = typeof global.numericSettingState === "function" ? global.numericSettingState(item, stateFor()?.sel) : null;
     add("Value", numeric ? numeric.value : item.setting_state ?? item.settingValue);
     if(numeric) add("Range", numeric.min+" – "+numeric.max);
-    add("Description", itemDescription(item));
-    const details = (item.pills || []).map(value=>typeof value === "object" ? value.text : value).filter(value=>value != null && String(value).trim());
-    add("Details", details.join(" · "));
     if(item.disabled) add("State", "Unavailable");
-    if(item.kind === "folder_sources") add("Folders", (stateFor()?.roots || []).length);
+    if(!PANEL_COMPLETE_KINDS.has(kind)){
+      // Whatever the row itself says that no line above covers, such as an error.
+      const texts = (item.pills || []).map(value=>value && typeof value === "object" ? value.text : value);
+      const rest = [];
+      for(const part of [item.sub_label, ...texts].flatMap(value=>String(value ?? "").split(/\s+·\s+/))){
+        const text = part.trim();
+        const key = text.toLowerCase();
+        if(!text || text === "✓" || text === "×" || key === "library" || seen.has(key)) continue;
+        seen.add(key);
+        rest.push(text);
+      }
+      if(rest.length) pairs.push(["", rest.join(" · "), "Details", false]);
+    }
     if(current && !pairs.length) add("Description", current.description || current.label);
     const rank = group => {const i = PANEL_GROUP_ORDER.indexOf(group); return i < 0 ? PANEL_GROUP_ORDER.length : i;};
     pairs.sort((a, b)=>rank(a[2]) - rank(b[2]));
@@ -434,18 +529,11 @@
     heading.className = "dpContextPanelHeading";
     setText(heading, title);
     inner.appendChild(heading);
-    let group = "";
-    for(const [label, value, entryGroup, isCurrent] of entries){
-      if(entryGroup && entryGroup !== group){
-        group = entryGroup;
-        const groupEl = document.createElement("div");
-        groupEl.className = "dpContextGroup";
-        setText(groupEl, group);
-        inner.appendChild(groupEl);
-      }
+    for(const [label, value, , isCurrent] of entries){
       const entry = document.createElement("div");
       entry.className = "dpContextEntry" + (isCurrent ? " isCurrent" : "");
-      if(label){
+      // A description reads as a sentence and needs no label.
+      if(label && label !== "Description"){
         const labelEl = document.createElement("span");
         labelEl.className = "dpContextLabel";
         setText(labelEl, label);

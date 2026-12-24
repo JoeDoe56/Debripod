@@ -1214,7 +1214,7 @@ async function goBack(){
         }
         const items = [];
         for(const c of (js.categories || [])){
-          items.push({kind:"metacat", label:c.label, cat:c.key, root: root, badge: js.building ? "indexing" : ""});
+          items.push({kind:"metacat", label:c.label, cat:c.key, root: root, badge: js.building ? "indexing" : "", count:c.count, smart_count:c.smart_count, playlist_names:c.playlist_names});
         }
         if(js.building){
           items.push({kind:"info", label:"Indexing media files in background..."});

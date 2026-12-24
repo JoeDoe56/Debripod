@@ -5,6 +5,7 @@ import re
 import shutil
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .row_metadata import video_totals
 from .roots import safe_path_join
 from ..media_types import (
     PLAYLISTS_FOLDER_NAME,
@@ -173,6 +174,67 @@ def scan_root_playlists(root_abs: str) -> List[dict]:
     return out
 
 
+def playlists_overview(root_paths: List[str], name_limit: int = 5) -> dict:
+    """How many playlists there are and the first names, for the Playlists item."""
+    rows = [row for path in root_paths if path for row in scan_root_playlists(path)]
+    rows.sort(key=lambda row: str(row.get('label') or '').lower())
+    return {
+        'count': len(rows),
+        'smart_count': sum(1 for row in rows if row.get('smart')),
+        'playlist_names': [str(row.get('label') or '') for row in rows[:name_limit]],
+    }
+
+
+def _playlist_file_entries(playlist_abs: str) -> List[str]:
+    """The raw entries of an M3U or PLS file, in order."""
+    ext = os.path.splitext(playlist_abs)[1].lower()
+    try:
+        with open(playlist_abs, 'r', encoding='utf-8-sig', errors='ignore') as f:
+            lines = [line.strip() for line in f.read().splitlines()]
+    except Exception:
+        return []
+    if ext in {'.m3u', '.m3u8'}:
+        return [line for line in lines if line and not line.startswith('#')]
+    if ext == '.pls':
+        matches = (re.match(r'(?i)file\d+\s*=\s*(.+)$', line) for line in lines)
+        return [match.group(1).strip() for match in matches if match]
+    return []
+
+
+def playlist_totals(root_abs: str, playlist: dict, data: Optional[dict], is_loved: Optional[Callable[[str, str, str], bool]] = None) -> dict:
+    """Item count, runtime and size of a playlist row, for its side panel.
+
+    Uses only the index that is already loaded: no media file is read, and a
+    smart playlist's saved file is left alone.
+    """
+    playlist_rel = str(playlist.get('rel') or '')
+    tracks = list((data or {}).get('tracks') or []) + list((data or {}).get('videos') or [])
+    if playlist.get('smart'):
+        if data is None:
+            return {}
+        ok, _err, info = load_smart_playlist_rules(root_abs, playlist_rel)
+        if not ok:
+            return {}
+        try:
+            rules = parse_smart_playlist_rules_text(str((info or {}).get('text') or '')).get('root') or {}
+        except Exception:
+            return {}
+        loved_check = is_loved or (lambda _artist, _title, _album: False)
+        records = [track for track in tracks if track.get('rel') and _smart_group_match(rules, track, loved_check)]
+    else:
+        try:
+            playlist_abs = safe_path_join(root_abs, playlist_rel)
+        except ValueError:
+            return {}
+        episodes = [episode for show in (data or {}).get('shows') or [] if isinstance(show, dict) for episode in show.get('episodes') or []]
+        videos = list((data or {}).get('movies') or []) + episodes
+        by_rel = {str(record.get('rel') or '').replace('\\', '/'): record for record in videos + tracks if isinstance(record, dict)}
+        resolved = (_playlist_resolve_entry(root_abs, playlist_abs, entry) for entry in _playlist_file_entries(playlist_abs))
+        rels = dict.fromkeys(rel for rel in resolved if rel)
+        records = [by_rel.get(str(rel).replace('\\', '/'), {}) for rel in rels]
+    return {'item_count': len(records), **video_totals(records)}
+
+
 def playlist_tracks_for_root(root_abs: str, playlist_rel: str, is_loved: Optional[Callable[[str, str, str], bool]] = None) -> List[dict]:
     if is_smart_playlist_rel(playlist_rel):
         try:
@@ -187,28 +249,7 @@ def playlist_tracks_for_root(root_abs: str, playlist_rel: str, is_loved: Optiona
     if not os.path.exists(playlist_abs) or not os.path.isfile(playlist_abs) or not is_playlist_file(playlist_abs):
         return []
 
-    ext = os.path.splitext(playlist_abs)[1].lower()
-    raw_entries: List[str] = []
-    try:
-        with open(playlist_abs, 'r', encoding='utf-8-sig', errors='ignore') as f:
-            lines = f.read().splitlines()
-    except Exception:
-        return []
-
-    if ext in {'.m3u', '.m3u8'}:
-        for line in lines:
-            s = (line or '').strip()
-            if not s or s.startswith('#'):
-                continue
-            raw_entries.append(s)
-    elif ext == '.pls':
-        for line in lines:
-            s = (line or '').strip()
-            if not s:
-                continue
-            m = re.match(r'(?i)file\d+\s*=\s*(.+)$', s)
-            if m:
-                raw_entries.append((m.group(1) or '').strip())
+    raw_entries = _playlist_file_entries(playlist_abs)
 
     items: List[dict] = []
     seen = set()

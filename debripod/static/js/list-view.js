@@ -1735,10 +1735,20 @@ function vibeTick(){
       // in/out navigation), and the new page then lands above or below where the pill was.
       try{ resetList._dpLiveAnchorY = selectedRowViewportY(); }catch(e){ resetList._dpLiveAnchorY = null; }
       // The selected-row glass is drawn by the WebGL layer, outside the list's
-      // snapshot. Hide it for the swap; it fades back in on the new row as the
-      // new page arrives instead of sliding across from the old one.
-      try{ if(typeof suspendLibSelectionVisual === "function") suspendLibSelectionVisual(); }catch(e){}
-      try{ (typeof replaceListAnimated === "function" ? replaceListAnimated(overlays, ()=>{ ran = true; resetList(items); }, {still:true}) : overlays.replace(libList, ()=>{ ran = true; resetList(items); }, {still:true})); }
+      // snapshot. Inside the swap (after the old page's snapshot is taken) it
+      // starts its own fade: out at the old row, in on the new one.
+      let endFade = null;
+      const swap = ()=>{
+        ran = true;
+        try{ if(typeof fadeOutLibSelectionVisual === "function") endFade = fadeOutLibSelectionVisual(); }catch(e){}
+        resetList(items);
+      };
+      try{
+        const animated = typeof replaceListAnimated === "function"
+          ? replaceListAnimated(overlays, swap, {still:true})
+          : overlays.replace(libList, swap, {still:true});
+        if(animated === false && endFade) endFade();
+      }
       catch(e){}
       finally{ resetList._dpSwapping = false; resetList._dpLiveAnchorY = undefined; }
       if(ran) return;
@@ -1840,14 +1850,18 @@ function vibeTick(){
     if(libList){
       libList.classList.toggle("dpLibraryRoot", !!(state.current && state.current.kind === "roots"));
       const entryAnchorY = state.current && state.current.entryAnchorY;
-      requestedAnchorY = returningView
-        ? resolveListAnchorY(restoreAnchorY, entryAnchorY, liveAnchorY)
-        : resolveListAnchorY(liveAnchorY, restoreAnchorY, entryAnchorY);
+      // m23243: a new page starts at the top of the list. Only Back, or a refresh
+      // around a row further down, keeps the selected row at its height.
+      if(state.sel > 0){
+        requestedAnchorY = returningView
+          ? resolveListAnchorY(restoreAnchorY, entryAnchorY, liveAnchorY)
+          : resolveListAnchorY(liveAnchorY, restoreAnchorY, entryAnchorY);
+      }
       if(Number.isFinite(requestedAnchorY)){
         const style = window.getComputedStyle ? window.getComputedStyle(libList) : null;
         const paddingTop = style ? (parseFloat(style.paddingTop || "0") || 0) : 0;
         // Refreshing a page around a selected row leaves the pill alone.
-        if(returningView || state.sel === 0){
+        if(returningView){
           const paddingBottom = style ? (parseFloat(style.paddingBottom || "0") || 0) : 0;
           requestedAnchorY = limitListAnchorY(requestedAnchorY, paddingTop, libList.clientHeight - paddingBottom,
             arr.slice(state.sel, state.sel + 4).map(estimatedItemHeight));
@@ -1857,7 +1871,8 @@ function vibeTick(){
         // even when that row is not the first item in a short destination.
         let selectedPrefix = 0;
         for(let i = 0; i < Math.max(0, state.sel); i++) selectedPrefix += estimatedItemHeight(arr[i]);
-        state.pageAnchorOffset = Math.max(0, requestedAnchorY - paddingTop - selectedPrefix);
+        // Never push the rows down: a row near the top sits at its natural place.
+        requestedAnchorY = Math.min(requestedAnchorY, paddingTop + selectedPrefix);
         state.pageAnchorBottomSlack = Math.max(0, paddingTop + selectedPrefix - requestedAnchorY) + 48;
         // Keep the selected row at the same viewport coordinate for every
         // destination size. The spacer is laid out before the new rows, so

@@ -4,12 +4,14 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 
 
-def test_new_pages_anchor_their_first_selection_to_the_originating_row():
+def test_new_pages_start_at_the_top_and_back_restores_the_saved_place():
     source = (REPO / "debripod" / "static" / "js" / "list-view.js").read_text(encoding="utf-8")
     assert "function selectedRowViewportY()" in source
     assert "view.entryAnchorY = entryAnchorY" in source
     assert "appendPageAnchorSpacer(itemsLayer)" in source
-    assert "state.pageAnchorOffset = Math.max(0, requestedAnchorY - paddingTop - selectedPrefix)" in source
+    assert "state.pageAnchorOffset = 0;" in source
+    assert "state.pageAnchorOffset = Math.max(0, requestedAnchorY" not in source
+    assert "state.pageAnchorOffset = savedPosition.savedPageAnchorOffset" in source
     assert "!renderOptions.preserveEntryAnchor" in source
     assert "savedAnchorY" in source
     assert 'getElementById("libListSelectedGlass")' in source
