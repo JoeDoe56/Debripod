@@ -3018,8 +3018,8 @@ async function libDoSearch(engine, q){
     if(pill){ pill.classList.remove("infoPillHidden"); pill.classList.add("rangeEditorFeedback"); pill.style.pointerEvents = "none"; pill.setAttribute("data-sf-transition-exempt", ""); }
     if(wrap) wrap.style.display = "block";
     if(fill) fill.style.width = (stateValue.progress * 100).toFixed(2) + "%";
-    if(cur) cur.textContent = rangeEditorValueLabel(stateValue.value, view.rangeMeta);
-    if(tech){ tech.textContent = String(view.label || "Value"); tech.dataset.progressText = tech.textContent; }
+    if(cur) cur.textContent = rangeEditorValueLabel(stateValue.min, view.rangeMeta);
+    if(tech){ tech.textContent = rangeEditorValueLabel(stateValue.value, view.rangeMeta); tech.dataset.progressText = tech.textContent; }
     if(dur) dur.textContent = rangeEditorValueLabel(stateValue.max, view.rangeMeta);
     try{ if(typeof forceInfoPillGlassRender === "function") forceInfoPillGlassRender("numeric adjustment", false); }catch(e){}
   }
