@@ -1277,6 +1277,27 @@ async function viewLibTasks(push){
   }, push);
 }
 
+// Every state a download can report (task or file, any source), as shown in its row.
+const DOWNLOAD_STATE_LABELS = {
+  queued:"Queued", adding:"Adding to debrid", waiting:"Waiting for debrid", requesting:"Requesting link",
+  connecting:"Connecting", initializing:"Connecting", downloading:"Downloading", uploading:"Uploading",
+  paused:"Paused", incomplete:"Interrupted, retrying", interrupted:"Interrupted", canceling:"Canceling",
+  canceled:"Canceled", cancelled:"Canceled", aborted:"Canceled", failed:"Failed", error:"Failed",
+  complete:"Done", completed:"Done", done:"Done"
+};
+
+function downloadStateLabel(value){
+  const key = String(value || "queued").toLowerCase();
+  return DOWNLOAD_STATE_LABELS[key] || key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+// The left icon of a download row: "done", "failed" and "canceled" have their own symbol.
+function downloadProgressFor(value, percent){
+  const label = downloadStateLabel(value);
+  const state = ["Done", "Failed", "Canceled"].indexOf(label) >= 0 ? label.toLowerCase() : "active";
+  return {state:state, percent:percent};
+}
+
 function libTasksBuildItems(){
   var tasks = Array.isArray(state.libTasks.tasks) ? state.libTasks.tasks : [];
   var items = [];
@@ -1288,23 +1309,12 @@ function libTasksBuildItems(){
     const stLower = String(t.state || "").toLowerCase();
     const pills = [];
     pills.push(src === "soulseek" ? "Soulseek" : (src === "youtube" ? "YouTube" : "Debrid"));
-    if(t.paused) pills.push({text:"paused", tone:"warn"});
-    if(stLower){
-      let tone = "";
-      if(stLower === "done") tone = "ok";
-      else if(stLower === "error" || stLower === "canceled") tone = "warn";
-      pills.push({text: stLower, tone: tone});
-    }
-    // light overall percent indicator when available
-    try{
-      const ot = Number(t.overall_total || 0);
-      const od = Number(t.overall_done || 0);
-      if(ot > 0){
-        const pct = Math.max(0, Math.min(100, Math.floor((od / ot) * 100)));
-        pills.push(String(pct) + "%");
-      }
-    }catch(e){}
-    items.push({kind:"libtask_entry", label:title, task_id:id, pills:pills});
+    const finished = ["done", "error", "canceled", "canceling"].indexOf(stLower) >= 0;
+    const shown = t.paused && !finished ? "paused" : stLower;
+    pills.push(downloadStateLabel(shown));
+    if(stLower === "error" && t.message) pills.push(String(t.message));
+    items.push({kind:"libtask_entry", label:title, task_id:id, pills:pills,
+      downloadProgress:downloadProgressFor(shown, t.overall_percent == null ? null : Number(t.overall_percent))});
   }
   if(tasks.length === 0){
     items.push({kind:"info", label:"No tasks"});
@@ -1377,6 +1387,7 @@ function libTaskBuildItemsForView(view){
   var canRestart = ["interrupted", "error", "failed", "canceled", "queued"].indexOf(taskState) >= 0;
 
   items.push({kind:"libtask_action", label:"Pause selected", action:"pause_selected", badge: selCount ? String(selCount) : ""});
+  items.push({kind:"libtask_action", label:"Resume selected", action:"resume_selected", badge: selCount ? String(selCount) : ""});
   items.push({kind:"libtask_action", label:"Cancel selected", action:"cancel_selected", badge: selCount ? String(selCount) : ""});
   if(canRestart) items.push({kind:"libtask_action", label:"Restart task", action:"restart_task", pills:["New attempt"]});
   items.push({kind:"libtask_action", label:"Select all", action:"selectall"});
@@ -1409,33 +1420,10 @@ function libTaskBuildItemsForView(view){
     const done = Number((f && f.done) || 0);
     const total = Number((f && f.total) || 0);
 
-    let pct = 0;
-    let bar = 0;
-    let pctText = "?";
-    if(total > 0){
-      pct = Math.max(0, Math.min(100, Math.floor((done / total) * 100)));
-      bar = pct / 100;
-      pctText = String(pct) + "%";
-    }else if(stLower === "complete" || stLower === "done"){
-      pct = 100;
-      bar = 1;
-      pctText = "100%";
-    }else{
-      pct = 0;
-      bar = 0;
-      pctText = "0%";
-    }
-
-    let stTone = "";
-    if(stLower === "complete" || stLower === "done") stTone = "ok";
-    else if(stLower === "failed" || stLower === "error" || stLower === "canceled" || stLower === "aborted" || stLower === "incomplete" || stLower === "paused") stTone = "warn";
-
-    const stLabel = slskDownloadLabel(stLower) || String(stLower || "").toUpperCase();
-    const pills = [
-      {text: stLabel, tone: stTone},
-      {text: pctText, tone: ""},
-      {text: "", tone: "", bar: bar}
-    ];
+    const progress = downloadProgressFor(stLower, total > 0 ? Math.max(0, Math.min(100, Math.floor((done / total) * 100))) : 0);
+    const pills = [downloadStateLabel(stLower)];
+    const error = String((f && f.error) || "").trim();
+    if(error && (progress.state === "failed" || stLower === "incomplete")) pills.push(error);
 
     const item = {
       kind:"libtask_file",
@@ -1444,7 +1432,8 @@ function libTaskBuildItemsForView(view){
       file_id:fid,
       selectable:true,
       selected:(view && view.selected && fid) ? view.selected.has(fid) : false,
-      pills:pills
+      pills:pills,
+      downloadProgress:progress
     };
     item.onToggle = ()=>{
       if(!view.selected) view.selected = new Set();

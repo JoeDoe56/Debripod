@@ -179,9 +179,61 @@
     return values.slice(0, 3).join("  ·  ");
   }
 
+  // What the left icon depends on, so live updates redraw it only when needed.
+  function iconKey(item){
+    return JSON.stringify([item.downloadProgress || null, !!item.selected, !!item.active, item.symbol || "", !!(item.playing || item.is_playing)]);
+  }
+
+  // Downloads: a circle that fills up around the percentage, then a check mark.
+  function drawDownload(slot, item){
+    const state = String(item.downloadProgress.state || "");
+    const known = item.downloadProgress.percent != null;
+    const percent = state === "done" ? 100 : clamp(Math.floor(Number(item.downloadProgress.percent) || 0), 0, 99);
+    const symbol = state === "done" ? "checkmark" : (state === "failed" || state === "canceled" ? "xmark" : "");
+    const text = known ? percent + "%" : "…";
+    const label = state === "done" ? "Done" : state === "failed" ? "Failed" : state === "canceled" ? "Canceled" : known ? text : "Waiting";
+    let ring = slot.querySelector(":scope > .dpDownloadRing");
+    if(ring){
+      root.uiPrimitives.setRing(ring, percent / 100, 0, 1, {role:"img", label:label});
+    }else{
+      ring = createRing(percent / 100, {label:label, className:"dpDownloadRing"});
+      if(!ring) return;
+      slot.replaceChildren(ring);
+    }
+    ring.classList.toggle("dpDownloadSelected", !!item.selected);
+    if(ring.dataset.symbol !== symbol || !ring.querySelector(":scope > .dpRowSymbol, :scope > .dpRowNumber")){
+      ring.querySelectorAll(":scope > .dpRowSymbol, :scope > .dpRowNumber").forEach(old=>old.remove());
+      ring.dataset.symbol = symbol;
+      if(symbol) ring.appendChild(makeSymbol(symbol, label));
+      else{
+        ring.appendChild(document.createElement("span"));
+        ring.lastChild.className = "dpRowNumber";
+      }
+    }
+    if(!symbol) ring.querySelector(":scope > .dpRowNumber").textContent = text;
+  }
+
+  // Bring the left icon of a row that is already on screen up to date.
+  function updateIcon(row, item){
+    const slot = row && row.querySelector(".dpRowIconArea");
+    if(!slot || !item) return;
+    item = Object.assign({}, item.raw || {}, item.queueItem || {}, item);
+    const key = iconKey(item);
+    if(slot._dpIconKey === key) return;
+    if(item.downloadProgress){
+      slot._dpIconKey = key;
+      drawDownload(slot, item);
+    }else slot.replaceWith(rowIcon(row, item));
+  }
+
   function rowIcon(row, item){
     const slot = document.createElement("span");
     slot.className = "dpRowIconArea";
+    slot._dpIconKey = iconKey(item);
+    if(item.downloadProgress){
+      drawDownload(slot, item);
+      return slot;
+    }
     const number = itemNumber(item);
     const quality = itemQuality(item);
     const progress = itemProgress(item);
@@ -536,7 +588,7 @@
     createRing,
     createSelectedState,
     decorateList,
-    secondaryText,
+    updateIcon:updateIcon, secondaryText,
     updatePanel,
     setPanelProgress,
     setPanelOpen,

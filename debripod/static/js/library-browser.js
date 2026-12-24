@@ -2034,11 +2034,11 @@ if(it.kind === "libtask_action"){
     return;
   }
 
-  if(it.action === "pause_selected" || it.action === "cancel_selected"){
+  if(it.action === "pause_selected" || it.action === "resume_selected" || it.action === "cancel_selected"){
     if(!view.selected || view.selected.size === 0){
       return;
     }
-    const action = (it.action === "pause_selected") ? "pause" : "cancel";
+    const action = it.action.replace("_selected", "");
     for(const fid of Array.from(view.selected)){
       try{
         await apiPost("/api/tasks/file_action", {task_id: tid, file_id: String(fid), action: action});

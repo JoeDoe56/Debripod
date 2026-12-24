@@ -356,6 +356,7 @@
           const text = it.sub_label ? String(it.sub_label) : (rowSystem && rowSystem.secondaryText ? rowSystem.secondaryText(it, listRowPillTexts(it)) : null);
           if(text != null && secondary.getAttribute("data-text") !== text) setGlassText(secondary, text);
         }
+        if(rowSystem && rowSystem.updateIcon) rowSystem.updateIcon(row, it);
         row.classList.toggle("disabled", !!it.disabled);
       }catch(e){}
     });
