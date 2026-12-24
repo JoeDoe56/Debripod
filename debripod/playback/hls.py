@@ -46,8 +46,10 @@ JOB_IDLE_SECONDS = 90.0
 VIDEO_MAX_AHEAD = 20          # segments a video job may run ahead of the player (about 2 minutes)
 AUDIO_MAX_AHEAD = 10 ** 6     # audio is cheap: finish the whole track so a weak signal can't starve it
 RESTART_REACH = 3             # wait for the running job if it is at most this many segments behind
-CACHE_MAX_AGE_SECONDS = 7 * 24 * 3600
-CACHE_MAX_BYTES = 20 * 1024 ** 3
+CACHE_MAX_AGE_SECONDS = 24 * 3600
+CACHE_MAX_BYTES = 2 * 1024 ** 3
+IN_USE_SECONDS = 600.0        # a folder whose player asked for something this recently is never deleted
+SWEEP_INTERVAL_SECONDS = 300.0
 CUT_TOLERANCE = 0.2
 # Copied video keeps the source's own timestamps (-copyts), shifted by this much so none go negative.
 COPY_TS_OFFSET = 10.0
@@ -830,7 +832,7 @@ class Session:
 
 _SESSIONS: Dict[str, Session] = {}
 _SESSIONS_LOCK = threading.Lock()
-_LAST_SWEEP = 0.0
+_LAST_SWEEP = float("-inf")
 
 
 def session_for(path: str) -> Optional[Session]:
@@ -880,19 +882,40 @@ def _folder_bytes(path: str) -> int:
     return total
 
 
+def _delete_folder(key: str, path: str) -> bool:
+    """Delete a cache folder unless its player is active; True when it is gone. A session kept in memory makes its
+    segments again when asked, but only once its job has ended: a running job counts segments it already wrote as
+    available."""
+    with _SESSIONS_LOCK:
+        s = _SESSIONS.get(key)
+    if s is not None:
+        if time.monotonic() - s.touched < IN_USE_SECONDS:
+            return False
+        s.stop()
+        for st in s.states.values():
+            if st.job:
+                st.job.thread.join(5.0)   # it holds ffmpeg.log open, which blocks deletion on Windows
+    shutil.rmtree(path, ignore_errors=True)
+    return not os.path.exists(path)
+
+
+def sweep_cache() -> None:
+    """Keep the cache within its limits; called at startup and on a timer."""
+    _sweep()
+
+
 def _sweep() -> None:
-    """Forget idle sessions; delete folders unused for a week; then delete the least recently used
-    non-live folders until the cache is under its size cap. Live sessions' folders are never deleted."""
+    """Forget idle sessions; delete folders unused for a day; then delete the least recently used
+    folders until the cache is under its size cap. Folders being played are never deleted."""
     global _LAST_SWEEP
     now = time.monotonic()
-    if now - _LAST_SWEEP < 300:
+    if now - _LAST_SWEEP < SWEEP_INTERVAL_SECONDS:
         return
     _LAST_SWEEP = now
     with _SESSIONS_LOCK:
         idle = [k for k, s in _SESSIONS.items() if now - s.touched > 6 * 3600]
         for k in idle:
             _SESSIONS.pop(k).stop()
-        live = set(_SESSIONS)
     base = _cache_dir_provider()
     try:
         names = os.listdir(base)
@@ -906,8 +929,7 @@ def _sweep() -> None:
             if not os.path.isdir(p):
                 continue
             last = _last_used(p)
-            if name not in live and last < cutoff:
-                shutil.rmtree(p, ignore_errors=True)
+            if last < cutoff and _delete_folder(name, p):
                 continue
             kept.append((last, name, _folder_bytes(p), p))
         except OSError:
@@ -917,10 +939,8 @@ def _sweep() -> None:
     for last, name, size, p in sorted(kept):   # least recently used first
         if total <= cap:
             break
-        if name in live:
-            continue
-        shutil.rmtree(p, ignore_errors=True)
-        total -= size
+        if _delete_folder(name, p):
+            total -= size
 
 
 # --------------------------------------------------------------- playlists

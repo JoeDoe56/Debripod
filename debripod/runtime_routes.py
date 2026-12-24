@@ -3729,6 +3729,16 @@ async def _library_reconciliation_loop() -> None:
         await asyncio.sleep(6 * 60 * 60)
 
 
+async def _hls_cache_loop() -> None:
+    """Keep the HLS cache within its limits from startup on, also when nothing new is played."""
+    while True:
+        try:
+            await asyncio.to_thread(hls_play.sweep_cache)
+        except Exception:
+            logging.getLogger(__name__).exception("HLS cache cleanup failed")
+        await asyncio.sleep(hls_play.SWEEP_INTERVAL_SECONDS + 1)
+
+
 async def _application_services(app: web.Application):
     services = app[SERVICES_KEY]
     restore_persisted_tasks()
@@ -3746,9 +3756,13 @@ async def _application_services(app: web.Application):
     services.library_reconciliation_task = asyncio.create_task(
         _library_reconciliation_loop(), name="library-native-watcher-reconciliation"
     )
+    hls_cache_task = asyncio.create_task(_hls_cache_loop(), name="hls-cache-cleanup")
     try:
         yield
     finally:
+        hls_cache_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await hls_cache_task
         if services.library_reconciliation_task is not None:
             services.library_reconciliation_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

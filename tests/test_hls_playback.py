@@ -714,3 +714,16 @@ def test_restart_after_a_cut_without_a_fragment_does_not_repeat_it(hls_env, mkv_
         return [hls.fragment_time(b[o:o + n], tracks, ref) for t, o, n, _h in hls._boxes(b, 0, len(b)) if t == b"moof"]
 
     assert not set(round(x, 3) for x in times(first)) & set(round(x, 3) for x in times(second))
+
+
+def test_session_makes_segments_again_after_its_folder_is_deleted(tone_flac):
+    s = hls.session_for(tone_flac)
+    assert s.wait_segment("aac256", 0)
+    folder = os.path.join(hls._cache_dir_provider(), s.plan.key)
+    assert not hls._delete_folder(s.plan.key, folder)   # being played
+    assert os.path.isdir(folder)
+    s.touched -= hls.IN_USE_SECONDS + 1                  # paused for a while
+    assert hls._delete_folder(s.plan.key, folder)
+    assert not os.path.exists(folder)
+    assert s.wait_segment("aac256", 0, timeout=20)
+    assert s.wait_init("aac256", timeout=20)

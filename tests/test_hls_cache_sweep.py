@@ -64,6 +64,58 @@ def test_live_folder_is_never_removed_for_the_cap(cache):
     assert (cache / "c").exists()
 
 
+def test_idle_session_folder_is_removed_after_its_job_stops(cache):
+    folder = _folder(cache, "paused", SIZE, age=1000)
+    _folder(cache, "b", SIZE, age=200)
+    _folder(cache, "c", SIZE, age=100)
+    events = []
+    job = SimpleNamespace(thread=SimpleNamespace(join=lambda timeout: events.append(("join", folder.exists()))))
+    hls._SESSIONS["paused"] = SimpleNamespace(
+        touched=time.monotonic() - hls.IN_USE_SECONDS - 1,
+        stop=lambda: events.append(("stop", folder.exists())),
+        states={"v0": SimpleNamespace(job=job)},
+    )
+    hls._sweep()
+    assert events == [("stop", True), ("join", True)]   # both before the folder goes
+    assert not folder.exists()
+    assert "paused" in hls._SESSIONS                     # resuming finds its session and makes the segments again
+    assert (cache / "b").exists()
+    assert (cache / "c").exists()
+
+
+def test_cleanup_runs_at_startup_and_repeats(monkeypatch):
+    import asyncio
+
+    from debripod import runtime_routes
+
+    calls = []
+
+    def sweep():
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("locked")   # one failure must not end the timer
+
+    monkeypatch.setattr(hls, "sweep_cache", sweep)
+    monkeypatch.setattr(hls, "SWEEP_INTERVAL_SECONDS", -1.0)   # the loop adds 1 s: no wait
+
+    async def run():
+        task = asyncio.create_task(runtime_routes._hls_cache_loop())
+        for _ in range(200):
+            if len(calls) >= 2:
+                break
+            await asyncio.sleep(0.01)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+    assert len(calls) >= 2
+
+
+def test_default_limits_stay_small():
+    assert hls.CACHE_MAX_BYTES <= 2 * 1024 ** 3
+    assert hls.CACHE_MAX_AGE_SECONDS <= DAY
+
+
 def test_week_old_folder_is_removed_even_under_cap(cache):
     _folder(cache, "stale", 100, age=8 * DAY)
     _folder(cache, "fresh", 100, age=60)
