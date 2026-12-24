@@ -1926,7 +1926,7 @@
 .pathPill.pathPillExpanded.pathPillNowPlaying .pathPillPathRow{display:none;}
 .pathPill.pathPillExpanded.pathPillNowPlaying .pathPillRows{grid-template-rows:auto;row-gap:0;align-content:center;}
 .pathPill.pathPillExpanded.pathPillNowPlaying .pathPillNowText{font-size:var(--dp-row-primary-size,15px);}
-.pathPillNowPlaying .pathPillSongName{color:var(--dp-text-selected-row);}
+.pathPillSongName{color:var(--dp-text-selected-row);}
 .infoPill .npBarArea{flex-shrink:0;}
 
 /* Match the CSS surface and optical mask, with semicircular pill ends. */

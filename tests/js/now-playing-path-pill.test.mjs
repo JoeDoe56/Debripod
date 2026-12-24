@@ -20,11 +20,11 @@ test("the song name is marked separately from artist and album, and escaped", ()
   assert.ok(context.playbackTitleHtml({title:"Sheep"}).includes('<span class="pathPillSongName">Sheep</span>'));
 });
 
-test("Now Playing hides the path line and gives the song the selected row color", ()=>{
+test("Now Playing hides the path line, and the song has the selected row color in both modes", ()=>{
   const css = read("debripod.css");
   assert.match(css, /\.pathPillNowPlaying \.pathPillPathRow\{display:none;\}/);
   assert.match(css, /\.pathPillNowPlaying \.pathPillNowText\{font-size:var\(--dp-row-primary-size,15px\);\}/);
-  assert.match(css, /\.pathPillNowPlaying \.pathPillSongName\{color:var\(--dp-text-selected-row\);\}/);
+  assert.match(css, /^\.pathPillSongName\{color:var\(--dp-text-selected-row\);\}/m);
   assert.match(read("js/playback-sync.js"), /classList\.toggle\("pathPillNowPlaying", !!on\)/);
 });
 
