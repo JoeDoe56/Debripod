@@ -55,7 +55,7 @@
       result: result || {},
       source: src,
       selected: selected,
-      downloadQueued: !!(prev && prev.downloadQueued),
+      downloadRequest: (prev && prev.downloadRequest) || null,
       filter: ((state.libSearch && state.libSearch.filter) ? state.libSearch.filter : ""),
       loadingBrowse: (prev && prev.loadingBrowse) ? true : false
     };
@@ -76,9 +76,6 @@
         streamPills.push(countPill);
         downloadPills.push({text: String(selCount), tone: ""});
       }
-      if(target.downloadQueued){
-        downloadPills.push({text: "Queued", tone: "warn"});
-      }
       const streamMsg = statusMsg.toLowerCase();
       if(streamMsg && rr.stream_available && (streamMsg.includes("stream") || streamMsg.includes("prepare"))){
         streamPills.push({text: statusMsg, tone: statusTone || ""});
@@ -90,7 +87,7 @@
         items.push({kind:"libsearch_file_action", label:"Stream selected", action:"result_stream", pills: streamPills});
       }
       if(rr.download_available !== false){
-        items.push({kind:"libsearch_file_action", label:"Download selected", action:"result_download", pills: downloadPills});
+        items.push({kind:"libsearch_file_action", label:"Download selected", action:"result_download", pills: downloadPills, downloadProgress:searchRequestIcon(target)});
       }
       items.push({kind:"libsearch_file_action", label:"Select all", action:"result_selectall"});
       items.push({kind:"libsearch_file_action", label:"Clear selection", action:"result_clear"});
@@ -123,13 +120,16 @@
         if(ff.quality) pills.push(String(ff.quality));
         if(ff.bitrate) pills.push(String(ff.bitrate));
         if(Number(ff.size || 0) > 0) pills.push(humanBytes(Number(ff.size || 0)));
-        if(dlState) pills.push({text: slskDownloadLabel(dlState), tone: slskDownloadTone(dlState)});
+        const download = searchDownloadProgress(target, key, dlState);
+        const locked = !!dlState || !!(download && download.state === "active");
+        if(download && download.note) pills.unshift(download.note);
         items.push({
           kind:"libsearch_file",
           label:name,
           source:src,
-          selectable: !dlState,
-          selected: !dlState && target.selected.has(key),
+          selectable: !locked,
+          selected: !locked && target.selected.has(key),
+          downloadProgress: download,
           pills:pills,
           remote_path: remotePath,
           file_id: identifierText(ff.file_id),
@@ -146,7 +146,8 @@
           source_url: String(ff.source_url || rr.source_url || rr.original_url || rr.canonical_url || rr.url || ""),
           source: fileSource || src,
           onToggle: ()=>{
-            if(dlState) return;
+            if(locked) return;
+            searchDownloadTouched(target);
             if(target.selected.has(key)) target.selected.delete(key);
             else target.selected.set(key, {key:key, remote_path:remotePath, file_id:identifierText(ff.file_id), size:Number(ff.size || 0), name:name, label:name, source:String(ff.source || src || ""), ext:String(ff.ext || ""), quality:String(ff.quality || ""), quality_target:String(ff.quality_target || ""), audio_extract:!!ff.audio_extract, duration:Number(ff.duration || 0), bitrate:String(ff.bitrate || ""), media:String(ff.media || rr.media || ""), root_id:String(ff.root_id || rr.root_id || ""), rel:String(ff.rel || ""), source_url:String(ff.source_url || rr.source_url || rr.original_url || rr.canonical_url || rr.url || ""), url:String((target.result && (target.result.url || target.result.original_url || target.result.canonical_url)) || "")});
           }
@@ -333,21 +334,22 @@
 
   async function viewYtdlpResultDirectory(result,push){
     showNowPlaying(false);
-    const target={source:"youtube",result:Object.assign({},result,{stream_available:true}),selected:new Map(),entries:[],quality:"best",downloadQueued:false};
+    const target={source:"youtube",result:Object.assign({},result,{stream_available:true}),selected:new Map(),entries:[],quality:"best",downloadRequest:null};
     const action=(label,action,badge)=>({kind:"libsearch_file_action",label,action,badge:badge||""});
     target.buildItems=()=>{
       const page=state.current&&state.current._ytdlpPage;
       if(page==="quality")return ["best","2160p","1440p","1080p","720p","480p","360p","audio"].map(quality=>({
         kind:"libsearch_file",label:quality==="audio"?"Audio Only":quality==="best"?"Best available":quality,selectable:true,selected:target.quality===quality,
-        onToggle:()=>{target.quality=quality;for(const [key,item] of target.selected)target.selected.set(key,ytdlpCollectionSelection(target.entries.find(entry=>String(entry.webpage_url||entry.canonical_url||entry.url||"")===key)||item,quality));target.downloadQueued=false;}
+        onToggle:()=>{target.quality=quality;for(const [key,item] of target.selected)target.selected.set(key,ytdlpCollectionSelection(target.entries.find(entry=>String(entry.webpage_url||entry.canonical_url||entry.url||"")===key)||item,quality));searchDownloadTouched(target);}
       }));
       if(page==="items")return [action("Select all","collection_all"),action("Clear selection","collection_clear"),...target.entries.map(entry=>{
         const item=ytdlpCollectionSelection(entry,target.quality),key=item.source_url;
-        return Object.assign({},item,{kind:"libsearch_file",selectable:true,selected:target.selected.has(key),onToggle:()=>{if(target.selected.has(key))target.selected.delete(key);else target.selected.set(key,item);target.downloadQueued=false;}});
+        const download=searchDownloadProgress(target,key,""),locked=!!(download&&download.state==="active");
+        return Object.assign({},item,{kind:"libsearch_file",selectable:!locked,selected:!locked&&target.selected.has(key),downloadProgress:download,onToggle:()=>{if(locked)return;if(target.selected.has(key))target.selected.delete(key);else target.selected.set(key,item);searchDownloadTouched(target);}});
       })];
       return [action("Select items","collection_items",String(target.selected.size)+" / "+target.entries.length),
         action("Selected quality","collection_quality",target.quality==="audio"?"Audio Only":target.quality==="best"?"Best available":target.quality),
-        action("Stream selected","result_stream",String(target.selected.size)),action("Download selected","result_download",target.downloadQueued?"Queued":String(target.selected.size))];
+        action("Stream selected","result_stream",String(target.selected.size)),Object.assign(action("Download selected","result_download",String(target.selected.size)),{downloadProgress:searchRequestIcon(target)})];
     };
     await setView({kind:"libsearch_result_detail",label:result.title||"Items",source:"youtube",_searchResult:target,_ytdlpPage:"menu",load:async function(){
       if(target.loaded){resetList(target.buildItems());return;}
@@ -369,23 +371,11 @@
     return s;
   }
 
-  function slskDownloadTone(v){
-    const s = normalizeSlskDownloadState(v);
-    if(s === "complete") return "ok";
-    if(s === "failed" || s === "incomplete" || s === "aborted" || s === "paused") return "warn";
-    return "";
-  }
-
-  function slskDownloadLabel(v){
-    const s = normalizeSlskDownloadState(v);
-    return s ? s.toUpperCase() : "";
-  }
-
   function libBuildFileItemsFromSlsk(user, directory, files){
     const view = state.current;
     const prev = view._slsk || null;
     const prevSel = (prev && prev.selected instanceof Map) ? prev.selected : new Map();
-    view._slsk = {user: user, directory: directory, files: files || [], selected: prevSel, downloadQueued: !!(prev && prev.downloadQueued), filter: ((state.libSearch && state.libSearch.filter) ? state.libSearch.filter : ""), loadingBrowse: (prev && prev.loadingBrowse) ? true : false};
+    view._slsk = {user: user, directory: directory, files: files || [], selected: prevSel, downloadRequest: (prev && prev.downloadRequest) || null, filter: ((state.libSearch && state.libSearch.filter) ? state.libSearch.filter : ""), loadingBrowse: (prev && prev.loadingBrowse) ? true : false};
 
     const build = ()=>{
       const f = libParseFilter(view._slsk.filter || "");
@@ -394,11 +384,10 @@
       const statusMsg = String(view._fileStatus || "");
       const downloadPills = [];
       if(selCount) downloadPills.push({text: String(selCount)});
-      if(view._slsk.downloadQueued) downloadPills.push({text:"Queued", tone:"warn"});
 
       if(statusMsg) items.push({kind:"info", label: statusMsg});
       items.push({kind:"libsearch_file_action", label:"Browse user share", action:"slsk_browse_user", badge: view._slsk.loadingBrowse ? "Loading user shares" : ""});
-      items.push({kind:"libsearch_file_action", label:"Download selected", action:"slsk_download", pills: downloadPills});
+      items.push({kind:"libsearch_file_action", label:"Download selected", action:"slsk_download", pills: downloadPills, downloadProgress:searchRequestIcon(view._slsk)});
       items.push({kind:"libsearch_file_action", label:"Select all", action:"slsk_selectall"});
       items.push({kind:"libsearch_file_action", label:"Clear selection", action:"slsk_clear"});
 
@@ -427,18 +416,22 @@
         if(ff.bitrate) pills.push(String(ff.bitrate) + " kbps");
         if(size) pills.push(humanBytes(size));
         if(ff.codec) pills.push(String(ff.codec));
-        if(dlState) pills.push({text: slskDownloadLabel(dlState), tone: slskDownloadTone(dlState)});
+        const download = searchDownloadProgress(view._slsk, remote, dlState);
+        const locked = !!dlState || !!(download && download.state === "active");
+        if(download && download.note) pills.unshift(download.note);
         items.push({
           kind:"libsearch_file",
           label:name,
           source:"soulseek",
           remote_path:remote,
           size:size,
-          selectable:!dlState,
-          selected:!dlState && view._slsk.selected.has(remote),
+          selectable:!locked,
+          selected:!locked && view._slsk.selected.has(remote),
+          downloadProgress:download,
           pills:pills,
           onToggle: ()=>{
-            if(dlState) return;
+            if(locked) return;
+            searchDownloadTouched(view._slsk);
             if(view._slsk.selected.has(remote)) view._slsk.selected.delete(remote);
             else view._slsk.selected.set(remote, {remote_path: remote, size: size});
           }
@@ -466,7 +459,7 @@
       current_dir: String(currentDir || ""),
       selected_path: String(selectedPath || ""),
       selected: prevSel,
-      downloadQueued: !!(prev && prev.downloadQueued),
+      downloadRequest: (prev && prev.downloadRequest) || null,
       filter: ((state.libSearch && state.libSearch.filter) ? state.libSearch.filter : "")
     };
 
@@ -510,14 +503,13 @@
       const statusMsg = String(view._fileStatus || "");
       const downloadPills = [];
       if(selCount) downloadPills.push({text: String(selCount)});
-      if(view._slskbrowse.downloadQueued) downloadPills.push({text:"Queued", tone:"warn"});
 
       if(statusMsg) items.push({kind:"info", label: statusMsg});
       if(cur){
         items.push({kind:"libsearch_file_action", label:"..", action:"slsk_browse_up"});
       }
       if(files.length){
-        items.push({kind:"libsearch_file_action", label:"Download selected", action:"slsk_download", pills: downloadPills});
+        items.push({kind:"libsearch_file_action", label:"Download selected", action:"slsk_download", pills: downloadPills, downloadProgress:searchRequestIcon(view._slskbrowse)});
         items.push({kind:"libsearch_file_action", label:"Select all", action:"slsk_selectall"});
         items.push({kind:"libsearch_file_action", label:"Clear selection", action:"slsk_clear"});
       }
@@ -561,18 +553,22 @@
         if(ff.bitrate) pills.push(String(ff.bitrate) + " kbps");
         if(size) pills.push(humanBytes(size));
         if(ff.codec) pills.push(String(ff.codec));
-        if(dlState) pills.push({text: slskDownloadLabel(dlState), tone: slskDownloadTone(dlState)});
+        const download = searchDownloadProgress(view._slskbrowse, remote, dlState);
+        const locked = !!dlState || !!(download && download.state === "active");
+        if(download && download.note) pills.unshift(download.note);
         items.push({
           kind:"libsearch_file",
           label:name,
           source:"soulseek",
           remote_path:remote,
           size:size,
-          selectable:!dlState,
-          selected:!dlState && view._slskbrowse.selected.has(remote),
+          selectable:!locked,
+          selected:!locked && view._slskbrowse.selected.has(remote),
+          downloadProgress:download,
           pills:pills,
           onToggle: ()=>{
-            if(dlState) return;
+            if(locked) return;
+            searchDownloadTouched(view._slskbrowse);
             if(view._slskbrowse.selected.has(remote)) view._slskbrowse.selected.delete(remote);
             else view._slskbrowse.selected.set(remote, {remote_path: remote, size: size});
           }

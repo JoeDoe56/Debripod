@@ -1298,6 +1298,124 @@ function downloadProgressFor(value, percent){
   return {state:state, percent:percent};
 }
 
+// Files queued from search results. Their rows follow the real download by task id.
+const searchDownloads = new Map();
+
+function searchDownloadKey(target, key){
+  const result = target.result || {};
+  const source = String(target.source || "soulseek");
+  const scope = source === "soulseek" ? (target.user || result.user) : (result.result_id || target.result_id || result.canonical_url || result.url);
+  return [source, String(scope || ""), String(key || "")].join("\n");
+}
+
+function searchDownloadFile(mark){
+  const files = libTaskFilesForTask(mark.task);
+  if(mark.index != null) return files[mark.index];
+  if(mark.file_id) return files.find(f=>identifierText(f && f.file_id) === mark.file_id);
+  const path = value=>String(value || "").replace(/\//g, "\\").toLowerCase();
+  return files.find(f=>path(f && f.remote_path) === path(mark.remote_path));
+}
+
+// The left icon of a search result file, or null when it was never queued.
+function searchDownloadProgress(target, key, serverState){
+  const mark = searchDownloads.get(searchDownloadKey(target, key));
+  if(!mark) return serverState ? downloadProgressFor(serverState, null) : null;
+  if(!mark.task) return {state:"active", percent:null};
+  const task = mark.task;
+  const whole = downloadProgressFor(task.state, task.overall_percent == null ? null : Number(task.overall_percent));
+  const file = searchDownloadFile(mark);
+  if(!file){
+    if(whole.state === "failed" && task.message) whole.note = String(task.message);
+    return whole;
+  }
+  const total = Number(file.total || 0), done = Number(file.done || 0);
+  const waiting = ["queued", "requesting", "initializing"].indexOf(String(file.state || "queued").toLowerCase()) >= 0;
+  const progress = downloadProgressFor(file.state, waiting && !done ? null : (total > 0 ? Math.max(0, Math.min(100, Math.floor(done / total * 100))) : 0));
+  // A task that ended early leaves files behind that never started.
+  if(progress.state === "active" && (whole.state === "failed" || whole.state === "canceled")) progress.state = whole.state;
+  if(progress.state === "failed") progress.note = String(file.error || task.message || "Failed");
+  return progress;
+}
+
+// The left icon of "Download selected": busy until the task really starts, then a check mark.
+function searchRequestIcon(target){
+  const request = target && target.downloadRequest;
+  if(!request) return null;
+  if(request.state === "failed") return {state:"failed", percent:null};
+  if(request.state === "sending") return {state:"busy"};
+  if(request.mark && request.mark.gone) return null;
+  const task = request.mark && request.mark.task;
+  const value = String(task && task.state || "queued").toLowerCase();
+  if(["queued", "adding", "waiting"].indexOf(value) >= 0) return {state:"busy"};
+  const state = downloadProgressFor(value, null).state;
+  return {state:state === "active" ? "done" : state, percent:null};
+}
+
+function searchDownloadSending(target){
+  return !!(target.downloadRequest && target.downloadRequest.state === "sending");
+}
+
+// The selection changed: the last request's icon no longer describes it.
+function searchDownloadTouched(target){
+  if(target && !searchDownloadSending(target)) target.downloadRequest = null;
+}
+
+function searchDownloadTarget(){
+  const view = state.current || {};
+  const target = view._searchResult || view._slsk || view._slskbrowse;
+  return target && typeof target.buildItems === "function" ? target : null;
+}
+
+function searchDownloadsRefresh(){
+  const target = searchDownloadTarget();
+  if(target) updateListItemsInPlace(target.buildItems(), {animate:true, reason:"search downloads"});
+}
+
+function searchDownloadBegin(target){
+  const request = target.downloadRequest = {state:"sending", mark:null};
+  if(state.current && state.current._fileStatus) libSetFileStatus("", "");
+  else searchDownloadsRefresh();
+  return request;
+}
+
+// marks: [selection key, how to find the file in the task] for every file sent.
+function searchDownloadQueued(target, request, taskId, marks){
+  for(const [key, how] of marks){
+    const mark = Object.assign({task_id:String(taskId || ""), task:null}, how);
+    searchDownloads.set(searchDownloadKey(target, key), mark);
+    if(!request.mark) request.mark = mark;
+    target.selected.delete(key);
+  }
+  request.state = "queued";
+  searchDownloadsRefresh();
+  scheduleLibTasksPoll(500);
+}
+
+function searchDownloadFailed(request){
+  request.state = "failed";
+  searchDownloadsRefresh();
+}
+
+function searchDownloadsActive(){
+  return Array.from(searchDownloads.values()).some(mark=>!mark.task || ["done", "error", "canceled"].indexOf(String(mark.task.state || "")) < 0);
+}
+
+async function searchDownloadsPollTick(){
+  if(!searchDownloads.size || !searchDownloadTarget()) return;
+  const marks = Array.from(searchDownloads.entries());   // only files queued before this answer
+  const js = await apiGet("/api/tasks", {networkOnly:true});
+  if(!js || !Array.isArray(js.tasks)) return;
+  for(const [key, mark] of marks){
+    const task = js.tasks.find(t=>String(t.id || "") === mark.task_id);
+    if(task) mark.task = task;
+    else{
+      mark.gone = true;
+      if(searchDownloads.get(key) === mark) searchDownloads.delete(key);
+    }
+  }
+  searchDownloadsRefresh();
+}
+
 function libTasksBuildItems(){
   var tasks = Array.isArray(state.libTasks.tasks) ? state.libTasks.tasks : [];
   var items = [];
@@ -1526,7 +1644,8 @@ function scheduleLibTasksPoll(delay){
     if(window.dpLibTasksTimer) clearTimeout(window.dpLibTasksTimer);
     window.dpLibTasksTimer = setTimeout(async ()=>{
       try{ await libTasksPollTick(); }catch(e){}
-      const visible = !!(state.current && (state.current.kind === "libtasks" || state.current.kind === "libtask"));
+      try{ await searchDownloadsPollTick(); }catch(e){}
+      const visible = !!(state.current && (state.current.kind === "libtasks" || state.current.kind === "libtask")) || searchDownloadsActive();
       const base = Number(window.DEBRIPOD_TASKS_POLL_MS || 1200);
       const next = visible ? base : Math.max(15000, base * 6);
       scheduleLibTasksPoll(document.hidden ? Math.max(30000, next) : next);

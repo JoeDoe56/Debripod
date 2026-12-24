@@ -187,11 +187,12 @@
   // Downloads: a circle that fills up around the percentage, then a check mark.
   function drawDownload(slot, item){
     const state = String(item.downloadProgress.state || "");
+    const busy = state === "busy";
     const known = item.downloadProgress.percent != null;
-    const percent = state === "done" ? 100 : clamp(Math.floor(Number(item.downloadProgress.percent) || 0), 0, 99);
+    const percent = state === "done" ? 100 : busy ? 25 : clamp(Math.floor(Number(item.downloadProgress.percent) || 0), 0, 99);
     const symbol = state === "done" ? "checkmark" : (state === "failed" || state === "canceled" ? "xmark" : "");
-    const text = known ? percent + "%" : "…";
-    const label = state === "done" ? "Done" : state === "failed" ? "Failed" : state === "canceled" ? "Canceled" : known ? text : "Waiting";
+    const text = busy ? "" : known ? percent + "%" : "…";
+    const label = state === "done" ? "Done" : state === "failed" ? "Failed" : state === "canceled" ? "Canceled" : busy ? "In progress" : known ? text : "Waiting";
     let ring = slot.querySelector(":scope > .dpDownloadRing");
     if(ring){
       root.uiPrimitives.setRing(ring, percent / 100, 0, 1, {role:"img", label:label});
@@ -201,6 +202,7 @@
       slot.replaceChildren(ring);
     }
     ring.classList.toggle("dpDownloadSelected", !!item.selected);
+    ring.classList.toggle("dpDownloadBusy", busy);
     if(ring.dataset.symbol !== symbol || !ring.querySelector(":scope > .dpRowSymbol, :scope > .dpRowNumber")){
       ring.querySelectorAll(":scope > .dpRowSymbol, :scope > .dpRowNumber").forEach(old=>old.remove());
       ring.dataset.symbol = symbol;

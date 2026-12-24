@@ -120,6 +120,8 @@
 .dpValueRing .dpRowNumber{z-index:1;font-size:12px;}
 .dpDownloadRing .dpRowNumber{font-size:11px;letter-spacing:-.02em;}
 .dpRowIconArea .dpDownloadRing{border-radius:50%;}
+.dpDownloadBusy .uiRingSvg{animation:dpDownloadBusy 1s linear infinite;}
+@keyframes dpDownloadBusy{from{transform:rotate(-90deg);}to{transform:rotate(270deg);}}
 .dpDownloadSelected{background:color-mix(in srgb, currentColor 28%, transparent);}
 
 @media (prefers-reduced-motion:reduce){

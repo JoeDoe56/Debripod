@@ -1718,7 +1718,7 @@ if(it.kind === "libsearch_history_action"){
         if(it.action==="collection_items"||it.action==="collection_quality")return await viewYtdlpCollectionPage(target,it.action==="collection_items"?"items":"quality",true);
         if(it.action==="collection_clear")target.selected.clear();
         if(it.action==="collection_all")for(const entry of target.entries){const item=ytdlpCollectionSelection(entry,target.quality);target.selected.set(item.source_url,item);}
-        target.downloadQueued=false;libSearchRebuildFilesList(target.buildItems());return;
+        searchDownloadTouched(target);libSearchRebuildFilesList(target.buildItems());return;
       }
       if((it.action === "result_selectall" || it.action === "result_clear" || it.action === "result_download" || it.action === "result_browse" || it.action === "result_stream") && view._searchResult){
         const target = view._searchResult;
@@ -1746,7 +1746,7 @@ if(it.kind === "libsearch_history_action"){
             const key = src === "torrent" ? ("file:" + firstIdentifierText(v.file_id, v.label)) : (src === "youtube" ? ("quality:" + firstIdentifierText(v.file_id, v.label)) : (src === "library" ? ("library:" + String(v.root_id || (target.result && target.result.root_id) || "") + ":" + String(v.rel || "")) : String(v.remote_path || v.label || "")));
             if(key && !target.selected.has(key)){ anyUnsel = true; break; }
           }
-          target.downloadQueued = false;
+          searchDownloadTouched(target);
           if(anyUnsel){
             for(const v of visible){
               const key = src === "torrent" ? ("file:" + firstIdentifierText(v.file_id, v.label)) : (src === "youtube" ? ("quality:" + firstIdentifierText(v.file_id, v.label)) : (src === "library" ? ("library:" + String(v.root_id || (target.result && target.result.root_id) || "") + ":" + String(v.rel || "")) : String(v.remote_path || v.label || "")));
@@ -1764,7 +1764,7 @@ if(it.kind === "libsearch_history_action"){
         }
         if(it.action === "result_clear"){
           target.selected = new Map();
-          target.downloadQueued = false;
+          searchDownloadTouched(target);
           libSearchRebuildFilesList(target.buildItems());
           return;
         }
@@ -1808,7 +1808,9 @@ if(it.kind === "libsearch_history_action"){
             libSetFileStatus("Select files", "warn");
             return;
           }
-          libSetFileStatus("Queuing", "");
+          if(searchDownloadSending(target)) return;
+          const request = searchDownloadBegin(target);
+          let taskId = "", marks = [];
           try{
             if(src === "torrent"){
               const ids = Array.from(target.selected.values()).map(x=>identifierText(x.file_id)).filter(Boolean);
@@ -1816,6 +1818,8 @@ if(it.kind === "libsearch_history_action"){
               const res = await apiPost("/api/debrid/enqueue_selected", {provider: rr.provider || "", debrid_task_id: rr.debrid_task_id || "", file_ids: ids, title: rr.title || "Torrent", magnet: rr.magnet || ""});
               const js = (res && res.json) ? res.json : {};
               if(!res || !res.ok || !js.ok) throw new Error((js && js.error) ? js.error : "Failed to queue download");
+              taskId = js.task_id;
+              marks = Array.from(target.selected.entries()).map(([key, x])=>[key, {file_id:identifierText(x.file_id)}]);
             }else if(src === "youtube"){
               const rr = target.result || {};
               const sel = Array.from(target.selected.values()).map(x=>({
@@ -1830,6 +1834,8 @@ if(it.kind === "libsearch_history_action"){
                 url:String(x.url || rr.url || rr.original_url || rr.canonical_url || ""),
                 size:Number(x.size || 0)
               })).filter(x=>x.file_id || x.url);
+              const sentKeys = Array.from(target.selected.entries())
+                .filter(([, x])=>x.file_id || x.url || rr.url || rr.original_url || rr.canonical_url).map(([key])=>key);
               const res = await apiPost("/api/youtube/enqueue", {
                 title: rr.title || rr.directory_title || rr.name || rr.source_label || "Media",
                 source: src,
@@ -1839,7 +1845,9 @@ if(it.kind === "libsearch_history_action"){
               });
               const js = (res && res.json) ? res.json : {};
               if(!res || !res.ok || !js.ok) throw new Error((js && js.error) ? js.error : "Failed to queue download");
-              target.downloadQueued = true;
+              taskId = js.task_id;
+              // The server keeps the order of the request.
+              marks = sentKeys.map((key, index)=>[key, {index:index}]);
             }else if(src === "soulseek"){
               const rr = target.result || {};
               const sel = Array.from(target.selected.values()).map(x=>({remote_path:x.remote_path, size:x.size || 0})).filter(x=>x.remote_path);
@@ -1849,21 +1857,12 @@ if(it.kind === "libsearch_history_action"){
               const res = await apiPost("/api/soulseek/enqueue", {user: rr.user || "", directory: dirPath, title: title, files: sel});
               const js = (res && res.json) ? res.json : {};
               if(!res || !res.ok || !js.ok) throw new Error((js && js.error) ? js.error : "Failed to queue download");
-              for(const x of sel){
-                const key = String(x.remote_path || "");
-                if(!key) continue;
-                target.selected.set(key, {key:key, remote_path:key, size:Number(x.size || 0), download_state:"queued"});
-                try{
-                  const srcFiles = Array.isArray(rr.files) ? rr.files : [];
-                  const hit = srcFiles.find(fx => String((fx && fx.remote_path) || "") === key);
-                  if(hit) hit.download_state = "queued";
-                }catch(e){}
-              }
+              taskId = js.task_id;
+              marks = sel.map(x=>[String(x.remote_path), {remote_path:String(x.remote_path)}]);
             }
-            libSetFileStatus("", "");
-            libSearchRebuildFilesList(target.buildItems());
+            searchDownloadQueued(target, request, taskId, marks);
           }catch(e){
-            libSetFileStatus("Error", "warn");
+            searchDownloadFailed(request);
             reportUiStatus(String(e && e.message ? e.message : e), "warn");
           }
           return;
@@ -1889,7 +1888,7 @@ if(it.kind === "libsearch_history_action"){
       }
       if(it.action === "slsk_selectall" && (view._slsk || view._slskbrowse)){
         const target = view._slsk || view._slskbrowse;
-        target.downloadQueued = false;
+        searchDownloadTouched(target);
         const visible = (state.items || []).filter(x=>x && x.kind === "libsearch_file");
         let anyUnsel = false;
         for(const v of visible){
@@ -1916,7 +1915,7 @@ if(it.kind === "libsearch_history_action"){
       if(it.action === "slsk_clear" && (view._slsk || view._slskbrowse)){
         const target = view._slsk || view._slskbrowse;
         target.selected = new Map();
-        target.downloadQueued = false;
+        searchDownloadTouched(target);
         libSearchRebuildFilesList(target.buildItems());
         return;
       }
@@ -1926,7 +1925,8 @@ if(it.kind === "libsearch_history_action"){
           libSetFileStatus("Select files", "warn");
           return;
         }
-        libSetFileStatus("Queuing", "");
+        if(searchDownloadSending(target)) return;
+        const request = searchDownloadBegin(target);
         try{
           const sel = Array.from(target.selected.values()).map(x=>({remote_path: x.remote_path, size: x.size || 0}));
           const dirPath = String((target.directory || target.current_dir) || "");
@@ -1937,11 +1937,9 @@ if(it.kind === "libsearch_history_action"){
           if(!res || !res.ok || !js.ok){
             throw new Error((js && js.error) ? js.error : "Failed to queue download");
           }
-          target.downloadQueued = true;
-          if(typeof target.buildItems === "function") libSearchRebuildFilesList(target.buildItems());
-          libSetFileStatus("", "");
+          searchDownloadQueued(target, request, js.task_id, sel.map(x=>[String(x.remote_path || ""), {remote_path:String(x.remote_path || "")}]));
         }catch(e){
-          libSetFileStatus("Error", "warn");
+          searchDownloadFailed(request);
           reportUiStatus(String(e && e.message ? e.message : e), "warn");
         }
         return;

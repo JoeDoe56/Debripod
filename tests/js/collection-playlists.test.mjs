@@ -13,6 +13,9 @@ function fixture(){
     async loadConfig(){return {roots:[{id:'real-root',name:'Media'}]};},
     async apiPost(url,payload){calls.push({url,payload});return {ok:true,json:{ok:true,rel:'new.m3u8'}};},
     async viewMetaList(){},renderList(){},updateWheelLabels(){},document:{getElementById(){return null;}}});
+  // The page also loads the download row helpers from settings-ui.js.
+  const settings=fs.readFileSync('debripod/static/js/settings-ui.js','utf8');
+  vm.runInContext(settings.slice(settings.indexOf('// Every state a download can report'),settings.indexOf('async function viewLibTask(')),ctx);
   vm.runInContext(fs.readFileSync('debripod/static/js/search-tasks-ui.js','utf8'),ctx);
   return {ctx,state,calls};
 }
