@@ -1389,6 +1389,7 @@
     try{
       if(window.DebriPod && DebriPod.rowSystem && typeof DebriPod.rowSystem.decorateList === "function"){
         DebriPod.rowSystem.decorateList(libList, state);
+        if(typeof syncListTopEdge === "function") syncListTopEdge();
       }
     }catch(e){}
     measureRenderedRowHeights();
@@ -1507,11 +1508,19 @@
     libList.addEventListener("scroll",()=>{
       const programmatic=!scroll.isDirectScrolling() && (libList._dpRenderingList || libList._dpScrollAnimTarget!=null || performance.now()<Number(libList._dpProgrammaticUntil||0));
       scroll.onScroll(libList.scrollTop,{programmatic,inputActive:!!libList._dpTouchHeld});
+      syncListTopEdge();
       libList._dpScrollVelocity=Math.abs(scroll.velocity());
       scheduleVirtualListRender();
     },{passive:true});
     libList.addEventListener("scrollend",()=>{if(!libList._dpTouchHeld) scroll.settle("native-scrollend");},{passive:true});
   }
+
+// At the very top nothing scrolls under the screen's edge, so the blur and
+// fade there are switched off to keep the first row sharp.
+function syncListTopEdge(){
+  const content = libList && libList.closest ? libList.closest(".ipodScreenContent") : null;
+  if(content) content.classList.toggle("dpListAtTop", libList.scrollTop <= 1);
+}
 
 function vibeTick(){
   try{
