@@ -1,4 +1,15 @@
 (function(){
+  // Browsers refuse passkeys on an IP address. On this computer, localhost is
+  // the same server, so switch before a one-time token is spent here.
+  const host = window.location.hostname;
+  if(/^127(\.\d{1,3}){3}$/.test(host) || host === "[::1]"){
+    const url = new URL(window.location.href);
+    url.hostname = "localhost";
+    window.location.replace(url.href);
+    return;
+  }
+  const isIpAddress = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith("[");
+
   function b64urlToBuffer(value){
     let text = String(value || "").replace(/-/g, "+").replace(/_/g, "/");
     while(text.length % 4) text += "=";
@@ -113,8 +124,10 @@
     errorNode.textContent = bootstrap.error || "";
     if(!window.isSecureContext){
       errorNode.textContent = "Passkeys need a secure connection (HTTPS or localhost). Open DebriPod over its HTTPS address to sign in with a passkey.";
+    }else if(isIpAddress){
+      errorNode.textContent = "Passkeys don't work on an IP address. Open DebriPod by its name, such as its Tailscale HTTPS address.";
     }
-    const supported = !!(window.PublicKeyCredential && navigator.credentials && bootstrap.passkey);
+    const supported = !!(window.PublicKeyCredential && navigator.credentials && bootstrap.passkey && !isIpAddress);
     passkeyButton.hidden = !supported;
     passkeyButton.addEventListener("click", ()=>signInWithPasskey(false));
     // Right after logout, wait for the user to tap the button instead of

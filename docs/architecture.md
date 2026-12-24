@@ -73,10 +73,12 @@ Last.fm requires every request to be signed with a secret that cannot ship in a 
 ## Tests
 
 ```bash
-python -m pip install -r requirements-dev.txt
+python -m pip install -r requirements.txt -r requirements-dev.txt
 node --test tests/js/*.test.mjs
 python -m pytest
 ```
+
+The Python tests use a temporary database and keep secrets in memory, so they don't touch your DebriPod data or the system password store.
 
 The normal tests are offline. To opt into live yt-dlp smoke tests, run with `DEBRIPOD_RUN_NETWORK_TESTS=1`. The loopback media integration test also runs without external network access when ffmpeg, ffprobe, and yt-dlp are installed; set `FFMPEG_PATH` and `FFPROBE_PATH` if the media tools are outside PATH.
 

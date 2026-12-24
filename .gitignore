@@ -58,6 +58,7 @@ lastfm_loved.json
 *.migrated.local
 *.json
 !debripod/static/icons/app-icon-assets.json
+!tests/fixtures/**/*.json
 .env
 .env.*
 

@@ -5,6 +5,14 @@ Commits use Conventional Commits.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-24
+
+### Fixed
+- Creating a passkey on a new local install no longer fails with "The operation is insecure". Browsers refuse passkeys on an IP address, so the installers, startup message and guides now give `http://localhost:8083`, and the login page moves from `127.0.0.1` to `localhost` by itself. On any other IP address, DebriPod explains the problem.
+- The system folder and file picker opens on macOS. It uses the Mac's own dialog, so Tkinter isn't needed there.
+- The app reports its release number instead of `vdev`.
+- The Python tests pass from a fresh clone and no longer use the system password store.
+
 ## [1.0.0] - 2026-12-23
 
 ### Added

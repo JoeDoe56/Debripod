@@ -87,7 +87,7 @@ curl -fsSL https://raw.githubusercontent.com/JoeDoe56/Debripod/main/install/debr
 Confirm that the host can open DebriPod locally at:
 
 ```text
-http://127.0.0.1:8083
+http://localhost:8083
 ```
 
 If you selected another port with `--port` or `DEBRIPOD_PORT`, use that port in the next command instead of `8083`.
@@ -152,10 +152,10 @@ tailscale serve reset
 
 ## Troubleshooting
 
-If the service URL does not load, first confirm DebriPod loads locally on the host at `http://127.0.0.1:8083`. Then check `tailscale status`, `tailscale serve status --json`, the Services page in the Tailscale admin console, and the Access controls policy.
+If the service URL does not load, first confirm DebriPod loads locally on the host at `http://localhost:8083`. Then check `tailscale status`, `tailscale serve status --json`, the Services page in the Tailscale admin console, and the Access controls policy.
 
 If the command says the host needs approval, approve it in the Services page or add an `autoApprovers.services` rule for `svc:debripod` and the host tag.
 
-If login or passkeys act strangely through the service URL, use the exact HTTPS service URL shown by Tailscale. Passkeys are tied to the browser origin, so a passkey created at `http://127.0.0.1:8083` is not the same credential as one created at the Tailscale HTTPS name.
+If login or passkeys act strangely through the service URL, use the exact HTTPS service URL shown by Tailscale. Passkeys are tied to the browser origin, so a passkey created at `http://localhost:8083` is not the same credential as one created at the Tailscale HTTPS name.
 
 Do not use Tailscale Funnel for normal DebriPod access unless you intentionally want a public internet endpoint. Tailscale Serve keeps access inside your tailnet.

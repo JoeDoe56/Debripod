@@ -5,6 +5,20 @@
     return !!(window.PublicKeyCredential && navigator.credentials);
   }
 
+  // Browsers refuse passkeys on an IP address, with an error that doesn't say why.
+  function addressProblem(){
+    const host = String(window.location.hostname || "");
+    if(/^127(\.\d{1,3}){3}$/.test(host) || host === "[::1]"){
+      const url = new URL(window.location.href);
+      url.hostname = "localhost";
+      return "Passkeys don't work at " + host + ". Open " + url.origin + " and sign in there.";
+    }
+    if(/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith("[")){
+      return "Passkeys don't work on an IP address. Open DebriPod by its name, such as its Tailscale HTTPS address.";
+    }
+    return "";
+  }
+
   function b64urlToBuffer(value){
     var s = String(value || "").replace(/-/g, "+").replace(/_/g, "/");
     while(s.length % 4) s += "=";
@@ -86,6 +100,8 @@
     if(!isSupported()){
       return {ok:false, error:"Passkey sign in is not available in this browser."};
     }
+    const problem = addressProblem();
+    if(problem) return {ok:false, error:problem};
     const res = await root.apiClient.apiPost("/api/auth/passkey/register/options", {});
     const js = res && res.json ? res.json : {};
     if(!res || !res.ok || !js.ok){
@@ -130,7 +146,8 @@
     if(!status || !(status.logged_in || status.pending_registration)) return false;
     // A login token only opens a passkey-registration window: there is no "Not Now".
     const required = !!status.pending_registration && !status.logged_in;
-    if(!isSupported() && !required) return false;
+    const problem = addressProblem();
+    if((!isSupported() || problem) && !required) return false;
     const username = String(status.username || "");
     const skipKey = "debripod.passkeyOfferSkipped." + username;
     if(!required){
@@ -147,13 +164,15 @@
     els.gate.hidden = false;
     setGateError("");
     setGateBusy(false);
-    if(required && !isSupported()){
-      // Passkeys need HTTPS or localhost; without them this session cannot finish signing in.
+    if(required && (!isSupported() || problem)){
+      // Passkeys need HTTPS or localhost, by name; without them this session cannot finish signing in.
       els.add.hidden = true;
       els.skip.hidden = false;
       els.skip.textContent = "Back to Log In";
       els.skip.onclick = function(){ window.location.replace("/login"); };
-      setGateError("Passkeys need a secure connection (HTTPS or localhost). Open DebriPod over its HTTPS address to finish signing in.");
+      setGateError(isSupported()
+        ? problem + " You need a new login token: restart DebriPod, or run debripod --issue-login-token " + username
+        : "Passkeys need a secure connection (HTTPS or localhost). Open DebriPod over its HTTPS address to finish signing in.");
       return await new Promise(()=>{});
     }
     els.skip.hidden = required;
@@ -192,6 +211,8 @@
     if(!isSupported()){
       return {ok:false, error:"Passkey sign in is not available in this browser."};
     }
+    const problem = addressProblem();
+    if(problem) return {ok:false, error:problem};
     const res = await root.apiClient.apiPost("/api/auth/passkey/login/options", {});
     const js = res && res.json ? res.json : {};
     if(js.available === false){

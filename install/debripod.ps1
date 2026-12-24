@@ -203,7 +203,7 @@ function Check-Updates($VenvPython) {
 }
 
 function Start-App($VenvPython) {
-    Say "Starting DebriPod on http://127.0.0.1:$Port"
+    Say "Starting DebriPod on http://localhost:$Port"
     & $VenvPython -m debripod.app --port $Port
 }
 

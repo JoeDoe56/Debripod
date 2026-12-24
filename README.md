@@ -37,7 +37,7 @@ irm https://raw.githubusercontent.com/JoeDoe56/Debripod/main/install/debripod.ps
 curl -fsSL https://raw.githubusercontent.com/JoeDoe56/Debripod/main/install/debripod.sh | sh
 ```
 
-Then open <http://127.0.0.1:8083>.
+Then open <http://localhost:8083>.
 
 On Windows the script uses winget. If winget is missing, install App Installer from the Microsoft Store and run the command again in a new PowerShell window. To set everything up yourself, follow the [manual install guide](install/manual_install.MD).
 

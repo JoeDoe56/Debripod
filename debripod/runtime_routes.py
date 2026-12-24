@@ -1982,9 +1982,9 @@ async def api_settings_pick_path(request: web.Request):
         return json_response({"ok": False, "error": "Only the owner can pick server folders.", "manual": True}, status=403)
     data = await request.json() or {}
     kind = str(data.get("kind") or "directory")
-    # Tk dialog: runs on a worker thread so the event loop stays responsive.
+    # The dialog runs on a worker thread so the event loop stays responsive.
     # Tk root is created and destroyed inside pick_system_path, so all Tk calls stay on that thread.
-    # Note: macOS Tk requires the main thread; this offload is not safe there.
+    # macOS Tk requires the main thread, so pick_system_path uses osascript there instead.
     try:
         path = await asyncio.to_thread(pick_system_path, kind)
     except Exception:
