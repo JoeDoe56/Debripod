@@ -578,6 +578,7 @@ class _VariantState:
         self.job: Optional[_Job] = None
         self.last_request = 0
         self.last_request_at = time.monotonic()
+        self.request_seq = 0
         self.error = ""
 
     def init_path(self) -> str:
@@ -602,7 +603,10 @@ class _Job:
         # Copied video: a restarted job reads from one segment earlier and writes nothing before start_index. Which
         # segment a fragment goes into depends on the segment before it (a segment with no fragment of its own takes
         # the next one), so a job that saw that segment assigns fragments exactly like the job that made it.
-        self.lead_index = start_index - 1 if (copy_ts and start_index > 0) else start_index
+        # The last audio segment also reads from one earlier: ffmpeg 9 can't seek to the last moments of a FLAC file
+        # and writes nothing.
+        last_audio = plan.kind == "audio" and start_index == len(plan.starts) - 1
+        self.lead_index = start_index - 1 if ((copy_ts or last_audio) and start_index > 0) else start_index
         seek = plan.seek_for(self.lead_index)
         args = [_ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error"]
         if copy_ts:
@@ -691,7 +695,7 @@ class _Job:
                         if plan.ts_lead is not None:
                             delta = plan.ts_lead - COPY_TS_OFFSET
                         else:
-                            delta = plan.starts[self.start_index] - t
+                            delta = plan.starts[self.lead_index] - t
                     if (plan.ts_lead is not None and not pending and idx == self.lead_index
                             and t + delta < plan.starts[idx] - CUT_TOLERANCE):
                         moof = None   # the seek landed on an earlier keyframe: belongs to segments already made
@@ -804,11 +808,17 @@ class Session:
         with st.cond:
             st.last_request = index
             st.last_request_at = time.monotonic()
+            st.request_seq += 1
+            seq = st.request_seq
             st.cond.notify_all()
             while not os.path.exists(path):
                 job = st.job
                 usable = job is not None and job.alive() and job.start_index <= index <= job.current + RESTART_REACH
                 if not usable:
+                    # Only the newest request may move ffmpeg. After a seek the player has dropped its old request,
+                    # but it still waits here; both restarting ffmpeg would cancel each other until they timed out.
+                    if seq != st.request_seq:
+                        return None
                     if job is not None and job.finished and job.start_index <= index and restarts >= 1:
                         return None   # a fresh job already ended without making it
                     if job is not None:

@@ -15,6 +15,9 @@ Commits use Conventional Commits.
 - Settings lists show a change right after it is saved, such as a new library folder.
 - Text inputs no longer have a blue highlight or a box around them. Only the typing cursor shows on the row.
 - First-run setup has one Debrid token row that detects the service, like Settings, instead of a row for each service.
+- Finishing first-run setup opens the library instead of starting setup again, and reloading during setup no longer leaves rows that do nothing when selected.
+- Skipping to a later point in a video no longer stalls for up to 45 seconds. The request for the part you left kept restarting ffmpeg against the new one.
+- The end of a FLAC song plays with ffmpeg 9, which can't seek to the last moments of a FLAC file.
 - The app reports its release number instead of `vdev`.
 - The Python tests pass from a fresh clone and no longer use the system password store.
 

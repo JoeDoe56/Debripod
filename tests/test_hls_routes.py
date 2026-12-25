@@ -58,6 +58,15 @@ def _ffmpeg(*args: str, out: Path) -> Path:
 
 def _ffmpeg_pids_using(path: Path) -> list[int]:
     found = []
+    if not os.path.isdir("/proc"):   # macOS
+        listing = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True,
+                                 errors="replace", check=True, timeout=10).stdout
+        for line in listing.splitlines():
+            pid, _, command = line.strip().partition(" ")
+            program = command.split(" -", 1)[0].strip()
+            if os.path.basename(program).startswith("ffmpeg") and str(path) in command:
+                found.append(int(pid))
+        return found
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
