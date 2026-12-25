@@ -22,13 +22,52 @@ def configure_library_roots(
         _download_folders_provider = download_folders_provider
 
 
+def _clean_typed_path(path: Any) -> str:
+    """Drop quotes around a typed path and expand a leading ~."""
+    return os.path.expanduser(str(path or "").strip().strip('"').strip("'"))
+
+
+def clean_library_folders(value: Any) -> Any:
+    """Clean the paths of a LIBRARY_FOLDERS value and drop repeated folders."""
+    if not isinstance(value, list):
+        return value
+    out = []
+    seen = set()
+    for item in value:
+        if isinstance(item, dict):
+            path = _clean_typed_path(item.get("path"))
+            if path in seen:
+                continue
+            seen.add(path)
+            item = {**item, "path": path}
+        out.append(item)
+    return out
+
+
+def new_library_folder_problem(value: Any, current: Any) -> str:
+    """Why a newly added folder can't be used, or "". Saved folders may be missing, such as on an unplugged drive."""
+    if not isinstance(value, list):
+        return ""
+    known = {_clean_typed_path(item.get("path")) for item in (current or []) if isinstance(item, dict)}
+    for item in value:
+        path = str(item.get("path") or "") if isinstance(item, dict) else ""
+        if not path or path in known:
+            continue
+        if not os.path.isabs(path):
+            example = "C:\\Users\\you\\Music" if os.name == "nt" else "/Users/you/Music or ~/Music"
+            return f"Enter the full folder path, such as {example}."
+        if not os.path.isdir(path):
+            return f"Folder not found: {path}"
+    return ""
+
+
 def _parse_library_folder_spec(spec: Any) -> Optional[Tuple[str, str, str]]:
     if not isinstance(spec, dict):
         return None
     path = str(spec.get("path") or "").strip()
     if not path:
         return None
-    path = (path or "").strip().strip('"').strip("'")
+    path = _clean_typed_path(path)
     if not path or not os.path.isabs(path):
         return None
 

@@ -110,6 +110,9 @@
 .ipodItem.dpStandardRow.sel .hScrollTextScrollable[data-scroll-away="true"]{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 18px);mask-image:linear-gradient(90deg,transparent 0,#000 18px);}
 .dpRowText:has(.libInlineInput){overflow:visible;}
 .ipodItem.dpStandardRow .dpRowEditing{grid-template-rows:18px 20px;}
+/* Text editor rows have no icon. Their text starts where the labels of the other rows do. */
+.ipodItem.editing:not(.dpStandardRow){flex-direction:row;align-items:center;min-height:var(--dp-row-height);box-sizing:border-box;padding-left:60px;}
+.ipodItem.editing:not(.dpStandardRow) .libInlineInput{font-size:var(--dp-row-primary-size);font-weight:500;}
 .dpRowEditing .libInlineInput{min-width:0;width:100%;height:20px;padding:0;border:0;font-size:13px;line-height:20px;}
 .dpRowContent > .ipodExpandedMain{display:contents;}
 .dpRowContent > .ipodExpandedSub{display:none;}
@@ -135,6 +138,7 @@
 }
 @media (max-width:520px){
   .dpStandardRow{padding-left:8px !important;padding-right:8px !important;}
+  .ipodItem.editing:not(.dpStandardRow){padding-left:53px;padding-right:8px;}
   .dpRowContent{grid-template-columns:36px minmax(0,1fr) auto;column-gap:9px;}
   .dpRowIconArea{width:36px;height:36px;}
 }

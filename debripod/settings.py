@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
 from typing import Any
 
@@ -396,8 +397,32 @@ def executable_status(name_or_path: str) -> dict[str, Any]:
     }
 
 
+def _pick_macos_path(kind: str) -> str:
+    """Open the macOS dialog in its own process: Tk only works on the main thread there."""
+    if kind == "file":
+        choose = 'choose file with prompt "Choose path" with invisibles'
+    else:
+        choose = 'choose folder with prompt "Choose folder"'
+    result = subprocess.run(
+        ["/usr/bin/osascript", "-e", "try", "-e", "activate", "-e", "end try", "-e", f"POSIX path of ({choose})"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        errors="surrogateescape",
+    )
+    if result.returncode != 0:
+        # -128 is AppleScript's "User canceled", whatever the system language.
+        if "(-128)" in result.stderr:
+            return ""
+        raise RuntimeError("The macOS picker could not be opened.")
+    path = result.stdout.removesuffix("\n")
+    return os.path.abspath(path) if path else ""
+
+
 def pick_system_path(kind: str = "directory") -> str:
     kind = (kind or "directory").strip().lower()
+    if sys.platform == "darwin":
+        return _pick_macos_path(kind)
     try:
         import tkinter as tk
         from tkinter import filedialog

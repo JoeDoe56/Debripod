@@ -45,7 +45,8 @@ async def create_app() -> web.Application:
 
 def _print_startup_banner(_aiohttp_message: str) -> None:
     version = str(state.VERSION_INFO.get("short_commit") or state.VERSION_INFO.get("display_version") or state.VERSION or "dev")
-    local_url = f"http://127.0.0.1:{state.PORT}"
+    # Browsers refuse passkeys on an IP address, so people are sent to the name.
+    local_url = f"http://localhost:{state.PORT}"
     users = ensure_startup_security_config().get("USERS") or []
     usable_users = [user for user in users if isinstance(user, dict) and str(user.get("username") or "").strip()]
 

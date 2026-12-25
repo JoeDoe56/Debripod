@@ -1616,6 +1616,15 @@ if(it.kind === "libtasks_entry"){
       if(!picked){
         if(setupReturnPage && typeof viewSetupEditor === "function"){
           await viewSetupEditor({label:"Add folder", value:"", directory:true, libraryPath:true, returnPage:setupReturnPage}, true);
+        }else if(!setupReturnPage){
+          await viewSettingsEditor({label:"Add folder", description:"Enter a local folder path." + manualFolderHint(), value:"", onSave:async function(value){
+            const typed = String(value).trim();
+            if(!typed){ reportUiStatus("Enter a folder path first.", "warn"); return false; }
+            await settingsSave({LIBRARY_FOLDERS:libraryFolders().concat([{path:typed, mode:"meta"}])}, {});
+            await goBack();
+            await viewSettingsLibrary(false);
+            return true;
+          }}, true);
         }
         return;
       }

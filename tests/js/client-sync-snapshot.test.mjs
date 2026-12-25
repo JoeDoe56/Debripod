@@ -108,3 +108,18 @@ test("actual client-sync snapshot saves and restores all 2100 logical rows", asy
   assert.equal(context.state.sel, 1777);
   assert.equal(context.state.items[context.state.sel].rel, "track-1776");
 });
+
+test("startup does not restore a saved setup page", async () => {
+  const source = readFileSync("debripod/static/js/client-sync.js", "utf8");
+  const startup = extractFunction(source, "async function restoreStartupViewState()");
+  for(const kind of ["setupwizard", "setupwizard_confirm", "setup_editor"]){
+    let restores = 0;
+    const context = {
+      scope: "test-user",
+      get: async (_store, key) => key.endsWith("last-view") ? {value: {current: {kind}, items: [{kind: "libinfo_action", label: "Continue"}]}} : null,
+      restoreCachedView: async () => { restores += 1; return true; },
+    };
+    assert.equal(await vm.runInNewContext(startup + "\nrestoreStartupViewState()", context), false, kind);
+    assert.equal(restores, 0, kind);
+  }
+});

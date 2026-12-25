@@ -83,8 +83,8 @@
     try{ await maybeStartSetupWizard(); }catch(e){}
   }
 
-  async function settingsLoad(){
-    const js = await apiGet("/api/settings");
+  async function settingsLoad(options){
+    const js = await apiGet("/api/settings", options);
     state.settingsData = js || {};
     state.appSettings = Object.assign({}, (js && js.settings) || {});
     if(window.DebriPod && DebriPod.uiSettings && DebriPod.uiSettings.setDeviceSettingsUserId){
@@ -128,7 +128,8 @@
     if(!res || !res.ok || !js.ok){
       throw new Error((js && js.error) ? js.error : "Failed to save settings");
     }
-    await settingsLoad();
+    // A saved copy would still have the values from before this save.
+    await settingsLoad({networkOnly:true});
     return js;
   }
 
@@ -144,7 +145,8 @@
 
   async function setupStatusLoad(){
     try{
-      const js = await apiGet("/api/setup/status");
+      // A saved copy would miss what the previous setup step just changed.
+      const js = await apiGet("/api/setup/status", {networkOnly:true});
       state.setupStatus = js || {};
       return js || {};
     }catch(e){
@@ -236,6 +238,21 @@
     {id:"premiumize", label:"Premiumize", key:"PREMIUMIZE_API_KEY"},
     {id:"torbox", label:"TorBox", key:"TORBOX_API_KEY"}
   ];
+
+  // One row for every debrid service, shared by Settings and first-run setup.
+  function debridTokenRow(activeProvider, connectedLabel){
+    return {
+      kind:"debrid_token",
+      label:"Debrid token",
+      placeholder:"Paste RealDebrid, AllDebrid, Torbox, or Premiumize token",
+      // Standard rows drop pills, so the connection state has to be the
+      // visible secondary line.
+      sub_label:activeProvider ? ("Connected to " + connectedLabel + " · Select to replace token") : "Not connected · Paste RealDebrid, AllDebrid, Torbox, or Premiumize token",
+      active:!!activeProvider,
+      panel:{description:"API token from your debrid service. DebriPod detects which service it belongs to.", current:activeProvider ? ("Connected to " + connectedLabel) : "Not connected", accepts:"A Real Debrid, AllDebrid, TorBox or Premiumize token"},
+      pills:[activeProvider ? {text:"Connected to " + connectedLabel, tone:"ok"} : {text:"Not connected", tone:"warn"}]
+    };
+  }
 
   // Only worth a line when Soulseek runs on another port than the saved one.
   function portInUseText(saved, inUse){
@@ -600,7 +617,7 @@
       load: async function(){
         await settingsLoad();
         let services = {};
-        if(category === "services") try{ const js = await apiGet("/api/services/status"); services = (js && js.services) || {}; }catch(e){}
+        if(category === "services") try{ const js = await apiGet("/api/services/status", {networkOnly:true}); services = (js && js.services) || {}; }catch(e){}
         const debrid = (services && services.debrid) || (state.connectionStatus && state.connectionStatus.DEBRID) || {};
         const activeProvider = String(debrid.active_provider || "");
         const activeInfo = (debrid.providers || {})[activeProvider] || {};
@@ -611,17 +628,7 @@
         if(category === "services"){
           rows.unshift({kind:"libinfo_action",label:"Torrent Sources",action:"torrent_sources",pills:["Local + 7 remote"]});
           const connectedLabel = String(activeInfo.label || activeProvider || "");
-          rows.unshift({
-            kind:"debrid_token",
-            label:"Debrid token",
-            placeholder:"Paste RealDebrid, AllDebrid, Torbox, or Premiumize token",
-            // Standard rows drop pills, so the connection state has to be the
-            // visible secondary line.
-            sub_label:activeProvider ? ("Connected to " + connectedLabel + " · Select to replace token") : "Not connected · Paste RealDebrid, AllDebrid, Torbox, or Premiumize token",
-            active:!!activeProvider,
-            panel:{description:"API token from your debrid service. DebriPod detects which service it belongs to.", current:activeProvider ? ("Connected to " + connectedLabel) : "Not connected", accepts:"A Real Debrid, AllDebrid, TorBox or Premiumize token"},
-            pills:[activeProvider ? {text:"Connected to " + connectedLabel, tone:"ok"} : {text:"Not connected", tone:"warn"}]
-          });
+          rows.unshift(debridTokenRow(activeProvider, connectedLabel));
           rows.push(lastfmAccountRow(await lastfmConnection()));
           rows.push({kind:"libui_action", label:"Limits and ports", sub_label:"Soulseek, YouTube, Last.fm and debrid connection limits", action:"advanced_category:service_limits", pills:[String(advancedRowsForCategory("service_limits").length)], forceTwoLine:true});
           const mcpCount = advancedRowsForCategory("mcp").length;
@@ -681,7 +688,8 @@
       if(!res || !res.ok || !js.ok) throw new Error(String(js.error || "Could not connect the debrid token."));
       view.debridTokenValue = "";
       view.debridTokenEditing = false;
-      await viewSettingsCategory("services", false);
+      if(view.kind === "setupwizard") await viewSetupWizardPage("debrid", false);
+      else await viewSettingsCategory("services", false);
     }catch(e){
       view.debridTokenSubmitting = false;
       view.debridTokenEditing = true;
@@ -795,7 +803,6 @@
       setupEditorIsDirectory:!!options.directory,
       setupEditorLibraryPath:!!options.libraryPath,
       setupEditorExtraSettings:options.extraSettings || {},
-      setupEditorProvider:String(options.provider || ""),
       editorValue:current,
       load: async function(){
         libControlsHide();
@@ -818,19 +825,23 @@
     if(cur.setupEditorLibraryPath){
       if(!canEditLibraryFolders()) return false;
       if(!value){
-        libSetStatus("Enter a folder path first.", "warn");
+        reportUiStatus("Enter a folder path first.", "warn");
         return false;
       }
       const folders = libraryFolders();
       if(!folders.some(item=>String((item && item.path) || "").toLowerCase() === value.toLowerCase())) folders.push({path:value, mode:"meta"});
-      await settingsSave({LIBRARY_FOLDERS:folders}, {});
+      try{
+        await settingsSave({LIBRARY_FOLDERS:folders}, {});
+      }catch(e){
+        reportUiStatus(String(e && e.message ? e.message : e), "warn");
+        return false;
+      }
       await viewSetupWizardPage(returnPage, false);
       return true;
     }
     const key = String(cur.setupEditorKey || "");
     if(!key) return false;
     const updates = {[key]: value};
-    if(cur.setupEditorProvider) updates.DEBRID_PROVIDER = String(cur.setupEditorProvider);
     Object.assign(updates, cur.setupEditorExtraSettings || {});
     await settingsSave(updates, {});
     await viewSetupWizardPage(returnPage, false);
@@ -1991,15 +2002,9 @@ async function libDoSearch(engine, q){
           items.push(lastfmAccountRow(lastfm));
           items.push({kind:"libinfo_action", label:soulLastDone ? "Finish Soulseek and Last.fm" : "Skip Soulseek and Last.fm", sub_label:soulLastDone ? "Continue to Debrid." : "Skipping keeps these features unavailable until you set them up in Services settings.", action:soulLastDone ? "setup_page:debrid" : "setup_page:skip_soulseek_lastfm_confirm", pills:[soulLastDone ? "Finish" : "Optional"], forceTwoLine:true});
         }else if(setupPage === "debrid"){
-          items.push({kind:"info", label:"Debrid", sub_label:"Choose one debrid provider for streaming and downloads. Only one provider can be active at a time.", forceTwoLine:true});
+          items.push({kind:"info", label:"Debrid", sub_label:"Connect one debrid service for streaming and downloads. DebriPod detects which service the token belongs to.", forceTwoLine:true});
           const activeLabel = String(((providerRows[activeProvider] || {}).label) || activeProvider);
-          DEBRID_PROVIDER_ROWS.forEach((p)=>{
-            const info = providerRows[p.id] || {};
-            const isActive = p.id === activeProvider;
-            const isConfigured = !!info.configured;
-            const isDisabled = !!activeProvider && !isActive;
-            items.push({kind:"libinfo_action", label:p.label + " token", sub_label:isActive ? "Active provider" : (isDisabled ? ("Disabled because " + activeLabel + " is active.") : (isConfigured ? "Configured" : "Missing")), action:isDisabled ? "" : ("setup_debrid_provider:" + p.id + ":" + p.key + ":" + p.label), disabled:isDisabled, forceTwoLine:true});
-          });
+          items.push(debridTokenRow(activeProvider, activeLabel));
           items.push({kind:"libinfo_action", label:"Debrid folder", sub_label:setupDisplayPath(settings.DOWNLOAD_DIR), action:"setup_dir:DOWNLOAD_DIR:Debrid folder:debrid", pills:[debridDir ? "Configured" : {text:"Missing", tone:"warn"}], forceTwoLine:true});
           items.push(anyProviderConfigured ? {kind:"libinfo_action", label:"Finish setup", action:"setup_finish", forceTwoLine:true} : {kind:"libinfo_action", label:"Skip Debrid", action:"setup_page:skip_debrid_confirm", forceTwoLine:true});
         }else if(setupPage === "skip_tools_confirm"){
@@ -2688,14 +2693,6 @@ async function libDoSearch(engine, q){
     }
     if(String(action || "").indexOf("setup_page:") === 0){
       await viewSetupWizardPage(String(action).split(":")[1] || "library", true);
-      return true;
-    }
-    if(String(action || "").indexOf("setup_debrid_provider:") === 0){
-      const parts = String(action).split(":");
-      const provider = parts[1] || "";
-      const key = parts[2] || "";
-      const label = parts.slice(3).join(":") || "Debrid provider";
-      await viewSetupEditor({key:key, label:label + " token", returnPage:"debrid", secret:true, provider:provider}, true);
       return true;
     }
     if(String(action || "").indexOf("setup_edit:") === 0 || String(action || "").indexOf("setup_secret:") === 0){

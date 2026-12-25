@@ -300,7 +300,7 @@ check_updates() {
 }
 
 start_app() {
-  say "Starting DebriPod on http://127.0.0.1:$PORT"
+  say "Starting DebriPod on http://localhost:$PORT"
   python -m debripod.app --port "$PORT"
 }
 

@@ -6,6 +6,8 @@ import subprocess
 from functools import lru_cache
 from typing import Any, Dict, List
 
+# The release number. Keep it the same as the version in pyproject.toml.
+APP_VERSION = "1.0.1"
 BASE_NUMERIC_VERSION = 194
 VERSION_FLOOR_COMMIT = "ff2b1d13748ede3d1cce9956d710545d8ec5ae76"
 
@@ -164,8 +166,8 @@ def _generated_version_info() -> Dict[str, Any] | None:
 @lru_cache(maxsize=1)
 def app_version_info() -> Dict[str, Any]:
     info = _git_version_info() or _generated_version_info()
-    # Clones without the version floor commit (e.g. the GitHub history) still show their
-    # real commit on the Info row and the startup banner instead of "unknown commit".
+    # Clones without the version floor commit (e.g. the GitHub history) use the release
+    # number, with their real commit on the Info row and the startup banner.
     ids = None if (info and info.get("short_commit")) else _git_commit_ids()
     if info:
         if ids:
@@ -173,8 +175,8 @@ def app_version_info() -> Dict[str, Any]:
         return info
     if ids:
         return {
-            "version": "dev",
-            "display_version": "vdev",
+            "version": APP_VERSION,
+            "display_version": f"v{APP_VERSION}",
             "numeric_version": None,
             "source": "git-commit",
             "short_commit": ids[1],
@@ -185,10 +187,10 @@ def app_version_info() -> Dict[str, Any]:
             "version_floor_commit": VERSION_FLOOR_COMMIT,
         }
     return {
-        "version": "dev",
-        "display_version": "vdev",
+        "version": APP_VERSION,
+        "display_version": f"v{APP_VERSION}",
         "numeric_version": None,
-        "source": "vdev",
+        "source": "release",
         "short_commit": "",
         "full_commit": "",
         "branch": "",

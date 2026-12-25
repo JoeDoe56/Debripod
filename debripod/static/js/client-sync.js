@@ -638,6 +638,9 @@
       const last = await get("kv", scope + "::last-view");
       const cur = last && last.value && last.value.current ? last.value.current : null;
       if(!cur || !cur.kind) return false;
+      // A saved setup page has rows without their actions, and setup may be finished by now.
+      // Startup opens the wizard itself when it is still needed.
+      if(/^setup/.test(cur.kind)) return false;
       if(await restoreCachedView(cur)) return true;
       const rootObj = sanitizeRoot({id: cur.rootId || "", name: cur.rootName || "", mode: cur.rootMode || ""}) || {id: String(cur.rootId || "")};
       if(cur.kind === "folder" && typeof viewFolder === "function"){

@@ -8,6 +8,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -545,10 +547,10 @@ def test_flac_multiple_of_441_keeps_rate_and_grid(hls_env, tmp_path, rate):
 
 
 def test_aac_src_label_and_ladder(tmp_path):
-    path = _make(tmp_path, "src256.m4a", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=20",
-                                          "-c:a", "aac", "-b:a", "256k"])
+    path = _make(tmp_path, "src128.m4a", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=20",
+                                          "-c:a", "aac", "-b:a", "128k"])
     plan = hls.build_plan(path)
-    # A source at or below 160 kb/s skips aac128; this one probes at ~130 kb/s, so only src remains.
+    # A source at or below 160 kb/s skips aac128, so only src remains.
     assert [v.name for v in plan.variants] == ["src"]
     assert plan.variant("src").label.startswith("AAC ")
 
@@ -727,3 +729,47 @@ def test_session_makes_segments_again_after_its_folder_is_deleted(tone_flac):
     assert not os.path.exists(folder)
     assert s.wait_segment("aac256", 0, timeout=20)
     assert s.wait_init("aac256", timeout=20)
+
+
+def test_a_seek_is_not_held_up_by_an_abandoned_request(hls_env, monkeypatch, ts_encode):
+    # The player drops its old request on a seek, but the server is still waiting on it. The two used to
+    # restart ffmpeg over each other until both timed out.
+    started = []
+
+    class SlowJob:
+        def __init__(self, state, start_index):
+            self.start_index = self.current = start_index
+            self.stopped = self.finished = False
+            started.append(start_index)
+            if start_index == 3:
+                threading.Timer(0.5, self._write, (state,)).start()
+
+        def _write(self, state):
+            if self.stopped:
+                return
+            os.makedirs(state.dir, exist_ok=True)
+            hls._write_atomic(state.segment_path(3), b"segment")
+            with state.cond:
+                state.cond.notify_all()
+
+        def alive(self):
+            return not self.stopped
+
+        def stop(self):
+            self.stopped = True
+
+    monkeypatch.setattr(hls, "_Job", SlowJob)
+    monkeypatch.setattr(hls, "RESTART_REACH", 0)
+    s = hls.session_for(ts_encode)
+    name = s.plan.variants[0].name
+    abandoned = []
+    old = threading.Thread(target=lambda: abandoned.append(s.wait_segment(name, 0, 10)))
+    old.start()
+    deadline = time.monotonic() + 5
+    while not started and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert s.wait_segment(name, 3, 5)
+    old.join(timeout=3)
+    s.stop()
+    assert abandoned == [None]
+    assert started == [0, 3]
